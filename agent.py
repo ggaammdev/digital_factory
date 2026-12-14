@@ -13,11 +13,18 @@ truth: the graph state only carries the conversation, checkpointed per session.
 
 import logging
 import os
-from typing import Optional
+from dataclasses import dataclass, field
+from typing import Any, Dict, Iterator, List, Optional
 
 from langchain_anthropic import ChatAnthropic
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.messages import (
+    AIMessage,
+    BaseMessage,
+    HumanMessage,
+    SystemMessage,
+    ToolMessage,
+)
 from langchain_core.tools import StructuredTool
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, MessagesState, StateGraph
@@ -28,7 +35,33 @@ from tools import AFMTools
 # Override with the AFM_MODEL environment variable (e.g. claude-sonnet-5-5).
 DEFAULT_MODEL = "claude-opus-5-5"
 
+REFUSAL_TEXT = "The model declined to answer this request."
+
 logger = logging.getLogger(__name__)
+
+
+@dataclass
+class AgentEvent:
+    """One step of a turn, as `FactoryAgent.stream_message` reports it.
+
+    kind is one of:
+      "text"        a piece of Claude's reply (`text`)
+      "tool_call"   Claude called a tool (`tool_call_id`, `tool_name`, `tool_args`)
+      "tool_result" that tool's result (`tool_call_id`, `tool_name`, `text`, `is_error`)
+      "refusal"     Claude declined the request (`text`)
+      "error"       the turn failed (`text`); the clock did not advance
+    """
+
+    kind: str
+    text: str = ""
+    tool_call_id: str = ""
+    tool_name: str = ""
+    tool_args: Dict[str, Any] = field(default_factory=dict)
+    is_error: bool = False
+
+
+def is_refusal(message: BaseMessage) -> bool:
+    return message.response_metadata.get("stop_reason") == "refusal"
 
 
 def _report_tool_error(e: Exception) -> str:
@@ -76,6 +109,7 @@ class FactoryAgent:
             # or an `ant auth login` profile) on the first request.
             llm = ChatAnthropic(model=model, max_tokens=16000, effort="medium")
             logger.info("FactoryAgent using %s via LangGraph.", model)
+        self.model_name = getattr(llm, "model", type(llm).__name__)
         self.llm = llm.bind_tools(self.lc_tools)
 
         self.graph = self._build_graph()
@@ -110,6 +144,10 @@ class FactoryAgent:
         self.tools.state.tick()
         return {}
 
+    @staticmethod
+    def _config(user_id: str, session_id: str) -> dict:
+        return {"configurable": {"thread_id": f"{user_id}:{session_id}"}}
+
     def send_message(
         self,
         message: str,
@@ -117,7 +155,7 @@ class FactoryAgent:
         session_id: str = "session_default",
     ) -> str:
         """Sends a message to the agent and returns its final text response."""
-        config = {"configurable": {"thread_id": f"{user_id}:{session_id}"}}
+        config = self._config(user_id, session_id)
         try:
             result = self.graph.invoke({"messages": [HumanMessage(message)]}, config)
         except Exception as e:
@@ -125,6 +163,71 @@ class FactoryAgent:
             return f"System Error: {e}"
 
         reply = result["messages"][-1]
-        if reply.response_metadata.get("stop_reason") == "refusal":
-            return "The model declined to answer this request."
+        if is_refusal(reply):
+            return REFUSAL_TEXT
         return reply.text
+
+    def stream_message(
+        self,
+        message: str,
+        user_id: str = "user_default",
+        session_id: str = "session_default",
+        message_id: Optional[str] = None,
+    ) -> Iterator[AgentEvent]:
+        """Runs one turn like `send_message`, yielding its steps as they happen.
+
+        Claude's reply arrives as "text" pieces while it is written, with a
+        "tool_call" and "tool_result" pair for each tool it uses. `message_id`
+        sets the id of the stored user message, so a caller can find the turn
+        again in `history`.
+        """
+        config = self._config(user_id, session_id)
+        user_message = HumanMessage(message, id=message_id)
+        try:
+            for mode, data in self.graph.stream(
+                {"messages": [user_message]},
+                config,
+                stream_mode=["messages", "updates"],
+            ):
+                if mode == "messages":
+                    # Claude's reply, token by token as it is generated.
+                    chunk, metadata = data
+                    if (
+                        metadata.get("langgraph_node") == "agent"
+                        and isinstance(chunk, AIMessage)
+                        and chunk.text
+                    ):
+                        yield AgentEvent("text", text=chunk.text)
+                    continue
+
+                # Each node's finished output: tool calls and their results.
+                for update in data.values():
+                    for msg in (update or {}).get("messages", []):
+                        if isinstance(msg, AIMessage):
+                            if is_refusal(msg):
+                                yield AgentEvent("refusal", text=REFUSAL_TEXT)
+                            for call in msg.tool_calls:
+                                yield AgentEvent(
+                                    "tool_call",
+                                    tool_call_id=call["id"],
+                                    tool_name=call["name"],
+                                    tool_args=call["args"],
+                                )
+                        elif isinstance(msg, ToolMessage):
+                            yield AgentEvent(
+                                "tool_result",
+                                text=msg.text,
+                                tool_call_id=msg.tool_call_id,
+                                tool_name=msg.name or "",
+                                is_error=msg.status == "error",
+                            )
+        except Exception as e:
+            logger.error("Error during agent execution: %s", e)
+            yield AgentEvent("error", text=str(e))
+
+    def history(
+        self, user_id: str = "user_default", session_id: str = "session_default"
+    ) -> List[BaseMessage]:
+        """The session's conversation so far: user, assistant and tool messages."""
+        snapshot = self.graph.get_state(self._config(user_id, session_id))
+        return list(snapshot.values.get("messages", []))
