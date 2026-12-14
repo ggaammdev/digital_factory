@@ -25,7 +25,17 @@ from langchain_core.messages import (
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 from pydantic import Field
 
-from agent import REFUSAL_TEXT, FactoryAgent
+import httpx2
+from anthropic import DefaultHttpxClient
+
+from agent import (
+    COMPACTION_BETA,
+    COMPACTION_TRIGGER_TOKENS,
+    DEFAULT_MODEL,
+    REFUSAL_TEXT,
+    FactoryAgent,
+    make_claude,
+)
 from state_engine import FactoryState
 from tools import AFMTools
 
@@ -151,7 +161,7 @@ class TestFactoryAgent(unittest.TestCase):
 
         for messages in self.llm.calls:
             self.assertIsInstance(messages[0], SystemMessage)
-            self.assertEqual(messages[0].content, SYSTEM)
+            self.assertEqual(messages[0].text, SYSTEM)
             self.assertEqual(sum(isinstance(m, SystemMessage) for m in messages), 1)
 
     def test_session_remembers_earlier_turns(self):
@@ -162,7 +172,7 @@ class TestFactoryAgent(unittest.TestCase):
         agent.send_message("The priority order is ORDER_7", session_id="s1")
         agent.send_message("Which order is the priority?", session_id="s1")
 
-        second_call = [m.content for m in self.llm.calls[1]]
+        second_call = [m.text for m in self.llm.calls[1]]
         self.assertEqual(
             second_call,
             [
@@ -182,8 +192,8 @@ class TestFactoryAgent(unittest.TestCase):
         agent.send_message("second", user_id="u1", session_id="s2")
         agent.send_message("third", user_id="u2", session_id="s1")
 
-        self.assertEqual([m.content for m in self.llm.calls[1]], [SYSTEM, "second"])
-        self.assertEqual([m.content for m in self.llm.calls[2]], [SYSTEM, "third"])
+        self.assertEqual([m.text for m in self.llm.calls[1]], [SYSTEM, "second"])
+        self.assertEqual([m.text for m in self.llm.calls[2]], [SYSTEM, "third"])
 
     def test_each_completed_turn_advances_the_clock_by_one_tick(self):
         agent = self.make_agent(
@@ -372,6 +382,168 @@ class TestStreamMessage(unittest.TestCase):
         self.assertEqual(history[0].id, "m1")
         self.assertEqual(history[-1].text, "All good.")
         self.assertEqual(agent.history(session_id="other"), [])
+
+
+SUMMARY = {"type": "compaction", "content": "Earlier: ORDER_1 started.", "signature": "sig_c", "tool_changes": []}
+
+
+class MockClaudeAPI:
+    """A stand-in for the Anthropic Messages API, for the real Claude model class.
+
+    Each reply is a list of content blocks. Streaming requests get them as
+    server-sent events, shaped as the API sends them; others get plain JSON.
+    Every request body and its headers are recorded.
+    """
+
+    def __init__(self, replies):
+        self.replies = list(replies)
+        self.requests = []
+
+    def client(self):
+        return DefaultHttpxClient(transport=httpx2.MockTransport(self.handle))
+
+    def handle(self, request):
+        body = json.loads(request.content)
+        self.requests.append({"body": body, "headers": dict(request.headers)})
+        content = self.replies.pop(0)
+        stop = "tool_use" if any(b["type"] == "tool_use" for b in content) else "end_turn"
+        message = {
+            "id": f"msg_{len(self.requests)}", "type": "message", "role": "assistant",
+            "model": body["model"], "stop_sequence": None,
+            "usage": {"input_tokens": 10, "output_tokens": 5},
+        }
+        if not body.get("stream"):
+            return httpx2.Response(200, json={**message, "content": content, "stop_reason": stop})
+        events = [{"type": "message_start", "message": {**message, "content": [], "stop_reason": None}}]
+        for i, block in enumerate(content):
+            if block["type"] == "text":
+                events.append({"type": "content_block_start", "index": i, "content_block": {"type": "text", "text": ""}})
+                events.append({"type": "content_block_delta", "index": i,
+                               "delta": {"type": "text_delta", "text": block["text"]}})
+            elif block["type"] == "tool_use":
+                events.append({"type": "content_block_start", "index": i,
+                               "content_block": {**block, "input": {}}})
+                events.append({"type": "content_block_delta", "index": i,
+                               "delta": {"type": "input_json_delta", "partial_json": json.dumps(block["input"])}})
+            elif block["type"] == "compaction" and "signature" in block:
+                # The whole block on the start event, no delta: what the API
+                # sent for on-demand compaction in live checks.
+                events.append({"type": "content_block_start", "index": i, "content_block": block})
+            elif block["type"] == "compaction":
+                # Only the type on the start event, the summary in a delta: what
+                # it sent for threshold compaction on Claude Opus 5.5 and Haiku 5.5.
+                events.append({"type": "content_block_start", "index": i,
+                               "content_block": {"type": "compaction"}})
+                events.append({"type": "content_block_delta", "index": i,
+                               "delta": {"type": "compaction_delta", "content": block["content"],
+                                         "encrypted_content": None}})
+            events.append({"type": "content_block_stop", "index": i})
+        events.append({"type": "message_delta", "delta": {"stop_reason": stop, "stop_sequence": None},
+                       "usage": {"output_tokens": 5}})
+        events.append({"type": "message_stop"})
+        sse = "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events)
+        return httpx2.Response(200, text=sse, headers={"content-type": "text/event-stream"})
+
+
+class TestClaudeRequests(unittest.TestCase):
+    """The real Claude model class, against a mocked API: what each request carries."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.state = FactoryState(db_path=os.path.join(tmp.name, "factory.db"))
+
+    def make_agent(self, replies):
+        self.api = MockClaudeAPI(replies)
+        llm = make_claude(DEFAULT_MODEL, api_key="mock-key", http_client=self.api.client())
+        return FactoryAgent(AFMTools(self.state), SYSTEM, llm=llm)
+
+    def test_requests_turn_on_caching_and_compaction(self):
+        agent = self.make_agent([[{"type": "text", "text": "Hi."}]])
+
+        agent.send_message("hello")
+
+        request = self.api.requests[0]
+        body = request["body"]
+        self.assertEqual(body["cache_control"], {"type": "ephemeral"})
+        self.assertEqual(
+            body["system"],
+            [{"type": "text", "text": SYSTEM, "cache_control": {"type": "ephemeral"}}],
+        )
+        self.assertEqual(
+            body["context_management"],
+            {"edits": [{"type": "compact_20260112",
+                        "trigger": {"type": "input_tokens", "value": COMPACTION_TRIGGER_TOKENS}}]},
+        )
+        self.assertIn(COMPACTION_BETA, request["headers"]["anthropic-beta"])
+
+    def test_each_request_repeats_the_previous_one_unchanged(self):
+        # The cache only helps if every request starts with the previous one,
+        # byte for byte. The same holds for streamed turns from the chat UI.
+        agent = self.make_agent(
+            [
+                [{"type": "text", "text": "Starting."},
+                 {"type": "tool_use", "id": "toolu_1", "name": "start_job",
+                  "input": {"order_id": "ORDER_1", "qty": 2}}],
+                [{"type": "text", "text": "ORDER_1 is running."}],
+                [{"type": "text", "text": "Still running."}],
+            ]
+        )
+
+        list(agent.stream_message("Start a job for 2 units"))
+        agent.send_message("How is it going?")
+
+        bodies = [r["body"] for r in self.api.requests]
+        for earlier, later in zip(bodies, bodies[1:]):
+            self.assertEqual(later["system"], earlier["system"])
+            self.assertEqual(later["tools"], earlier["tools"])
+            self.assertEqual(later["messages"][: len(earlier["messages"])], earlier["messages"])
+
+    def test_streamed_compaction_is_reported_and_sent_back_whole(self):
+        agent = self.make_agent(
+            [
+                [SUMMARY, {"type": "text", "text": "Picking up where we left off."}],
+                [{"type": "text", "text": "Done."}],
+            ]
+        )
+
+        events = list(agent.stream_message("Continue"))
+        agent.send_message("And now?")
+
+        self.assertEqual([e.kind for e in events], ["compaction", "text"])
+        self.assertEqual(events[1].text, "Picking up where we left off.")
+        echoed = self.api.requests[1]["body"]["messages"][1]["content"]
+        self.assertEqual(echoed[0], SUMMARY)
+
+    def test_streamed_compaction_sent_as_a_delta_is_sent_back_whole(self):
+        unsigned = {"type": "compaction", "content": "Earlier: ORDER_1 started."}
+        agent = self.make_agent(
+            [
+                [unsigned, {"type": "text", "text": "Picking up where we left off."}],
+                [{"type": "text", "text": "Done."}],
+            ]
+        )
+
+        events = list(agent.stream_message("Continue"))
+        agent.send_message("And now?")
+
+        self.assertEqual([e.kind for e in events], ["compaction", "text"])
+        echoed = self.api.requests[1]["body"]["messages"][1]["content"]
+        self.assertEqual(echoed[0], unsigned)
+
+    def test_non_streamed_compaction_is_sent_back_whole(self):
+        agent = self.make_agent(
+            [
+                [SUMMARY, {"type": "text", "text": "Picking up where we left off."}],
+                [{"type": "text", "text": "Done."}],
+            ]
+        )
+
+        self.assertEqual(agent.send_message("Continue"), "Picking up where we left off.")
+        agent.send_message("And now?")
+
+        echoed = self.api.requests[1]["body"]["messages"][1]["content"]
+        self.assertEqual(echoed[0], SUMMARY)
 
 
 if __name__ == "__main__":

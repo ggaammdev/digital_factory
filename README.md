@@ -7,8 +7,9 @@ The **Agent Factory Manager** is a dynamic simulation where an AI agent acts as 
 - **Agentic Controller**: Powered by Claude (Opus 5.5 by default) through LangChain, running as a LangGraph tool-calling loop.
 - **State Engine**: A Python-based digital twin simulation of a factory.
 - **Dynamic Forecasting**: Market demand and prices fluctuate based on a sine-wave model.
-- **Persistent Memory**: Factory state and job history are logged to a local SQLite database (`factory.db`).
+- **Persistent Memory**: Factory state and job history are logged to a local SQLite database (`factory.db`). Conversations are not stored there.
 - **Session Memory**: Each session's conversation is checkpointed by LangGraph, so the agent remembers earlier turns (in memory, for the life of the process).
+- **Long Sessions**: Every request resends the whole conversation, so the agent uses prompt caching (the repeated part is read from Anthropic's cache at a fraction of the price) and server-side compaction (once a request reaches 150,000 input tokens, Claude summarizes the earlier conversation and continues from the summary). Token and cache figures for each request are logged.
 
 ## How the agent works
 
