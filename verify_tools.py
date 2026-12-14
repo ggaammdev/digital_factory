@@ -18,7 +18,7 @@ def verify_tools():
     else:
         print("FAILURE: Some keys are not strings.")
         
-    # Verify JSON serialization (simulating ADK behavior)
+    # Verify JSON serialization (tool results are sent to the model as JSON)
     try:
         json_output = json.dumps(forecast)
         print("SUCCESS: JSON serialization worked.")

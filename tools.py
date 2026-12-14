@@ -12,8 +12,8 @@ class AFMTools:
 
     def start_job(self, order_id: str, qty: int) -> str:
         """
-        Starts production. 
-        Warning: Consumes Inventory & Cash. Damages Machine.
+        Starts a production job, which takes 5 ticks to complete.
+        Costs $50 per unit up front and wears the machine (5 health on the DAY shift, 8 on NIGHT).
         
         Args:
             order_id: Unique identifier for the order.
@@ -23,8 +23,8 @@ class AFMTools:
 
     def cancel_job(self, order_id: str) -> str:
         """
-        Stops a job immediately.
-        
+        Stops a running job immediately. Its cost is not refunded.
+
         Args:
             order_id: The ID of the job to cancel.
         """
@@ -39,14 +39,15 @@ class AFMTools:
 
     def change_shift(self) -> str:
         """
-        Toggles DAY/NIGHT crews.
-        Night shift causes more machine wear (-15%).
+        Toggles between the DAY and NIGHT crews.
+        On the night shift each job start wears the machine by 8 health instead of 5.
         """
-        return self.state.change_shift()
+        new_shift = "NIGHT" if self.state.current_shift == "DAY" else "DAY"
+        return self.state.change_shift(new_shift)
 
-    def get_status(self) -> Dict[str, Any]:
+    def get_status(self) -> str:
         """
-        Returns snapshot of Health, Cash, Inventory, and Jobs.
+        Returns a snapshot: tick, shift, cash, inventory, machine health and active job count.
         """
         return self.state.get_status()
 
@@ -58,7 +59,7 @@ class AFMTools:
 
     def get_market_forecast(self) -> Dict[str, Dict[str, Any]]:
         """
-        Returns list of products with high/low historical performance.
+        Returns the forecast demand and unit price for each of the next 5 ticks, keyed by tick number.
         Example: {"1": {"demand": 10, "price": 150}, ...}
         """
         return self.state.get_market_forecast()

@@ -73,8 +73,10 @@ class FactoryState:
         try:
             with sqlite3.connect(self.db_path) as conn:
                 cursor = conn.cursor()
+                # Every run restarts the clock at 0, so a tick logged by an
+                # earlier run is replaced rather than rejected as a duplicate.
                 cursor.execute('''
-                    INSERT INTO factory_history (tick, cash_balance, inventory, machine_health, active_jobs_count, shift)
+                    INSERT OR REPLACE INTO factory_history (tick, cash_balance, inventory, machine_health, active_jobs_count, shift)
                     VALUES (?, ?, ?, ?, ?, ?)
                 ''', (self.factory_clock, self.cash_balance, self.inventory, self.machine_health, len(self.active_jobs), self.current_shift))
                 conn.commit()
@@ -200,7 +202,7 @@ class FactoryState:
             
             # Revenue Calculation (Dynamic based on current market price)
             # For simplicity, we use the current tick's "spot price" from the forecast model
-            current_market = self.get_market_forecast(horizon=1)[self.factory_clock + 1]
+            current_market = self.get_market_forecast(horizon=1)[str(self.factory_clock + 1)]
             market_price = current_market['price']
             
             revenue = job['qty'] * market_price
