@@ -52,12 +52,23 @@ Before the turn ends, the `advance_clock` node moves the simulation on by one ti
 
 ## Usage
 
-Run the main application:
+### Chat UI
+
+```bash
+streamlit run app.py
+```
+
+This opens a chat page in your browser. Claude's replies stream in as they are written, and each tool call it makes (starting a job, checking the forecast, repairing the machine) appears as a step you can expand to see its input and result. The sidebar shows the factory after every message: tick, shift, cash, inventory, machine health, running jobs, and a chart of cash over time.
+
+Each browser tab gets its own factory and conversation; **New session** in the sidebar starts over.
+
+### Command line
+
 ```bash
 python3 main.py
 ```
 
-Interact with the agent via the command line. You can ask it to:
+Interact with the agent in the terminal. In either interface you can ask it to:
 - "Start a job for 10 units"
 - "Check factory status"
 - "Get market forecast"
@@ -65,18 +76,20 @@ Interact with the agent via the command line. You can ask it to:
 
 ## Components
 
-- `main.py`: Entry point for the simulation.
+- `app.py`: The chat UI (Streamlit).
+- `main.py`: The command-line interface.
 - `agent.py`: The AI agent: a LangGraph graph that drives Claude and the factory tools.
 - `state_engine.py`: The core logic of the factory simulation.
 - `tools.py`: The interface between the agent and the state engine.
 - `system_instruction.txt`: The agent's system prompt: its role and the rules of the factory.
 - `test_simulation.py`: Tests for the state engine and tools.
 - `test_agent.py`: Offline tests for the agent loop.
+- `test_app.py`: Tests for the chat UI, run headless.
 
 ## Tests
 
-Neither test file needs an API key or network access:
+None of the tests need an API key or network access: Claude is replaced by a scripted stand-in.
 
 ```bash
-python3 -m unittest test_simulation test_agent
+python3 -m unittest test_simulation test_agent test_app
 ```

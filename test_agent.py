@@ -5,17 +5,27 @@ or network access. They cover the graph wiring: tool calls reaching the
 factory, tool results going back to the model, and per-session memory.
 """
 
+import json
 import os
+import re
 import tempfile
+import time
 import unittest
 from typing import Any, List
 
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import AIMessage, BaseMessage, SystemMessage, ToolMessage
-from langchain_core.outputs import ChatGeneration, ChatResult
+from langchain_core.messages import (
+    AIMessage,
+    AIMessageChunk,
+    BaseMessage,
+    HumanMessage,
+    SystemMessage,
+    ToolMessage,
+)
+from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 from pydantic import Field
 
-from agent import FactoryAgent
+from agent import REFUSAL_TEXT, FactoryAgent
 from state_engine import FactoryState
 from tools import AFMTools
 
@@ -28,6 +38,8 @@ class ScriptedChatModel(BaseChatModel):
     replies: List[AIMessage]
     calls: List[List[BaseMessage]] = Field(default_factory=list)
     bound_tool_names: List[str] = Field(default_factory=list)
+    # Pause between streamed words, to watch streaming in the UI.
+    word_delay: float = 0.0
 
     @property
     def _llm_type(self) -> str:
@@ -40,6 +52,28 @@ class ScriptedChatModel(BaseChatModel):
     def _generate(self, messages, stop=None, run_manager=None, **kwargs) -> ChatResult:
         self.calls.append(list(messages))
         return ChatResult(generations=[ChatGeneration(message=self.replies.pop(0))])
+
+    def _stream(self, messages, stop=None, run_manager=None, **kwargs):
+        # Used instead of _generate when the reply is being streamed: the text
+        # word by word, then the tool calls, as a real chat model sends them.
+        self.calls.append(list(messages))
+        reply = self.replies.pop(0)
+        for word in re.findall(r"\S+\s*", reply.text):
+            time.sleep(self.word_delay)
+            chunk = ChatGenerationChunk(message=AIMessageChunk(content=word))
+            if run_manager:
+                run_manager.on_llm_new_token(word, chunk=chunk)
+            yield chunk
+        yield ChatGenerationChunk(
+            message=AIMessageChunk(
+                content="",
+                tool_call_chunks=[
+                    {"name": c["name"], "args": json.dumps(c["args"]), "id": c["id"], "index": i}
+                    for i, c in enumerate(reply.tool_calls)
+                ],
+                response_metadata=reply.response_metadata,
+            )
+        )
 
 
 def tool_call(name: str, args: dict, call_id: str = "call_1") -> AIMessage:
@@ -249,9 +283,95 @@ class TestFactoryAgent(unittest.TestCase):
             [AIMessage(content="", response_metadata={"stop_reason": "refusal"})]
         )
 
+        self.assertEqual(agent.send_message("hello"), REFUSAL_TEXT)
+
+    def test_session_continues_after_a_failed_turn(self):
+        agent = self.make_agent([])
+        agent.send_message("hello")  # no scripted reply -> the model call raises
+        self.llm.replies.append(AIMessage(content="Back again."))
+
+        self.assertEqual(agent.send_message("hello again"), "Back again.")
+        self.assertEqual(self.state.factory_clock, 1)
+
+
+class TestStreamMessage(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.state = FactoryState(db_path=os.path.join(tmp.name, "factory.db"))
+
+    def make_agent(self, replies):
+        self.llm = ScriptedChatModel(replies=replies)
+        return FactoryAgent(AFMTools(self.state), SYSTEM, llm=self.llm)
+
+    def test_turn_streams_text_tool_call_and_result_in_order(self):
+        first = tool_call("start_job", {"order_id": "ORDER_1", "qty": 2})
+        first.content = "Starting it now."
+        agent = self.make_agent([first, AIMessage(content="ORDER_1 is running.")])
+
+        events = list(agent.stream_message("Start a job for 2 units"))
+
+        kinds = [e.kind for e in events]
         self.assertEqual(
-            agent.send_message("hello"), "The model declined to answer this request."
+            kinds, ["text"] * 3 + ["tool_call", "tool_result"] + ["text"] * 3
         )
+        self.assertEqual("".join(e.text for e in events[:3]), "Starting it now.")
+        self.assertEqual("".join(e.text for e in events[5:]), "ORDER_1 is running.")
+        call, result = events[3], events[4]
+        self.assertEqual(call.tool_name, "start_job")
+        self.assertEqual(call.tool_args, {"order_id": "ORDER_1", "qty": 2})
+        self.assertEqual(result.tool_call_id, call.tool_call_id)
+        self.assertEqual(result.tool_name, "start_job")
+        self.assertIn("Job ORDER_1 started.", result.text)
+        self.assertFalse(result.is_error)
+        self.assertEqual(self.state.factory_clock, 1)
+
+    def test_failing_tool_is_streamed_as_an_error_result(self):
+        self.state.repair_machine = lambda: 1 / 0
+        agent = self.make_agent(
+            [tool_call("repair_machine", {}), AIMessage(content="It failed.")]
+        )
+
+        results = [e for e in agent.stream_message("Repair") if e.kind == "tool_result"]
+
+        self.assertEqual(len(results), 1)
+        self.assertTrue(results[0].is_error)
+        self.assertIn("ZeroDivisionError", results[0].text)
+
+    def test_model_failure_ends_with_an_error_event_and_no_tick(self):
+        agent = self.make_agent([])
+
+        events = list(agent.stream_message("hello"))
+
+        self.assertEqual([e.kind for e in events], ["error"])
+        self.assertIn("pop from empty list", events[0].text)
+        self.assertEqual(self.state.factory_clock, 0)
+
+    def test_refusal_event(self):
+        agent = self.make_agent(
+            [AIMessage(content="", response_metadata={"stop_reason": "refusal"})]
+        )
+
+        events = list(agent.stream_message("hello"))
+
+        self.assertEqual([e.kind for e in events], ["refusal"])
+        self.assertEqual(events[0].text, REFUSAL_TEXT)
+
+    def test_history_holds_the_whole_turn_under_the_given_message_id(self):
+        agent = self.make_agent(
+            [tool_call("get_status", {}), AIMessage(content="All good.")]
+        )
+
+        list(agent.stream_message("Status?", session_id="s1", message_id="m1"))
+
+        history = agent.history(session_id="s1")
+        self.assertEqual(
+            [type(m) for m in history],
+            [HumanMessage, AIMessage, ToolMessage, AIMessage],
+        )
+        self.assertEqual(history[0].id, "m1")
+        self.assertEqual(history[-1].text, "All good.")
+        self.assertEqual(agent.history(session_id="other"), [])
 
 
 if __name__ == "__main__":
