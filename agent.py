@@ -9,6 +9,17 @@ the `tools` node runs them against the factory and loops back. Once Claude
 answers in plain text its turn is over, and `advance_clock` moves the factory
 on by one tick. The digital twin (`FactoryState`) stays the single source of
 truth: the graph state only carries the conversation, checkpointed per session.
+
+Every request resends the whole session, so two API features keep long
+sessions affordable and working:
+
+- Prompt caching: each request repeats the previous one and adds to the end,
+  so the repeated part is read from Anthropic's cache at a fraction of the
+  price. The history is only ever appended to, never edited, which keeps the
+  cache valid (and keeps Claude's earlier thinking blocks valid too).
+- Server-side compaction: once a request passes COMPACTION_TRIGGER_TOKENS,
+  the API summarizes the earlier conversation into a compaction block at the
+  start of Claude's reply, and from then on ignores everything before it.
 """
 
 import logging
@@ -20,6 +31,7 @@ from langchain_anthropic import ChatAnthropic
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import (
     AIMessage,
+    AIMessageChunk,
     BaseMessage,
     HumanMessage,
     SystemMessage,
@@ -37,7 +49,88 @@ DEFAULT_MODEL = "claude-opus-5-5"
 
 REFUSAL_TEXT = "The model declined to answer this request."
 
+# Summarize the session once a request reaches this many input tokens. The
+# API's default; it accepts 50,000 at the lowest.
+COMPACTION_TRIGGER_TOKENS = 150_000
+COMPACTION_BETA = "compact-2026-01-12"
+
+CACHE = {"type": "ephemeral"}
+
 logger = logging.getLogger(__name__)
+
+
+class ClaudeChatModel(ChatAnthropic):
+    """ChatAnthropic that keeps a streamed compaction block whole.
+
+    langchain-anthropic 1.9 builds a streamed compaction block from its
+    `compaction_delta` event alone and ignores the block's start event. That
+    is enough for the threshold compaction this agent uses: in live checks
+    on Claude Opus 5.5 and Haiku 5.5 its start event carried only the block's
+    type. But the API also sends compaction blocks whole on the start event,
+    summary and `signature` included, with no delta (on-demand compaction
+    does, on both models), and LangChain then loses the block entirely. This
+    keeps whatever the start event carries, so the agent stays correct if
+    threshold blocks ever arrive that way too.
+    """
+
+    def _make_message_chunk_from_anthropic_event(
+        self, event, *, stream_usage, coerce_content_to_string, block_start_event
+    ):
+        if (
+            event.type == "content_block_start"
+            and getattr(event.content_block, "type", None) == "compaction"
+        ):
+            block = event.content_block.model_dump(exclude_none=True)
+            block["index"] = event.index
+            return AIMessageChunk(content=[block]), event
+
+        chunk, block_start_event = super()._make_message_chunk_from_anthropic_event(
+            event,
+            stream_usage=stream_usage,
+            coerce_content_to_string=coerce_content_to_string,
+            block_start_event=block_start_event,
+        )
+        if (
+            chunk is not None
+            and event.type == "content_block_delta"
+            and event.delta.type == "compaction_delta"
+            and getattr(getattr(block_start_event, "content_block", None), "content", None)
+        ):
+            # The start event already carried the summary: don't add it twice.
+            for block in chunk.content:
+                block.pop("content", None)
+        return chunk, block_start_event
+
+
+def make_claude(model: str, **overrides: Any) -> ClaudeChatModel:
+    """Claude with prompt caching and server-side compaction turned on."""
+    settings = dict(
+        model=model,
+        max_tokens=16000,
+        effort="medium",
+        betas=[COMPACTION_BETA],
+        context_management={
+            "edits": [
+                {
+                    "type": "compact_20260112",
+                    "trigger": {"type": "input_tokens", "value": COMPACTION_TRIGGER_TOKENS},
+                }
+            ]
+        },
+        # Automatic caching: the API puts a cache breakpoint on the last block
+        # of each request, so the next request reads everything before it.
+        model_kwargs={"cache_control": CACHE},
+    )
+    settings.update(overrides)
+    return ClaudeChatModel(**settings)
+
+
+def has_compaction(message: BaseMessage) -> bool:
+    """Whether this reply starts with a summary of the earlier conversation."""
+    return isinstance(message.content, list) and any(
+        isinstance(block, dict) and block.get("type") == "compaction"
+        for block in message.content
+    )
 
 
 @dataclass
@@ -49,6 +142,7 @@ class AgentEvent:
       "tool_call"   Claude called a tool (`tool_call_id`, `tool_name`, `tool_args`)
       "tool_result" that tool's result (`tool_call_id`, `tool_name`, `text`, `is_error`)
       "refusal"     Claude declined the request (`text`)
+      "compaction"  the earlier conversation was summarized to make room
       "error"       the turn failed (`text`); the clock did not advance
     """
 
@@ -107,7 +201,7 @@ class FactoryAgent:
             model = os.environ.get("AFM_MODEL", DEFAULT_MODEL)
             # Credentials are resolved by the Anthropic SDK (ANTHROPIC_API_KEY,
             # or an `ant auth login` profile) on the first request.
-            llm = ChatAnthropic(model=model, max_tokens=16000, effort="medium")
+            llm = make_claude(model)
             logger.info("FactoryAgent using %s via LangGraph.", model)
         self.model_name = getattr(llm, "model", type(llm).__name__)
         self.llm = llm.bind_tools(self.lc_tools)
@@ -132,11 +226,31 @@ class FactoryAgent:
         # The checkpointer is the session memory: one conversation per thread.
         return builder.compile(checkpointer=InMemorySaver())
 
-    def _call_model(self, state: MessagesState) -> dict:
+    def _model_input(self, state: MessagesState) -> List[BaseMessage]:
         # The system instruction is prepended on every call rather than stored
         # in the session, so the checkpointed history is only ever appended to.
-        messages = [SystemMessage(self.system_instruction), *state["messages"]]
-        return {"messages": [self.llm.invoke(messages)]}
+        # Its cache breakpoint covers the tools and system prompt, which never
+        # change, so they stay cached even when the conversation's entry moves.
+        system = SystemMessage(
+            [{"type": "text", "text": self.system_instruction, "cache_control": CACHE}]
+        )
+        return [system, *state["messages"]]
+
+    def _call_model(self, state: MessagesState) -> dict:
+        reply = self.llm.invoke(self._model_input(state))
+        usage = getattr(reply, "usage_metadata", None)
+        if usage:
+            details = usage.get("input_token_details", {})
+            logger.info(
+                "Claude request: %s input tokens (%s from cache, %s written to cache), %s output.",
+                usage.get("input_tokens"),
+                details.get("cache_read") or 0,
+                details.get("cache_creation") or 0,
+                usage.get("output_tokens"),
+            )
+        if has_compaction(reply):
+            logger.info("Earlier conversation was summarized (server-side compaction).")
+        return {"messages": [reply]}
 
     def _advance_clock(self, state: MessagesState) -> dict:
         # One tick per completed turn: running jobs progress, finished jobs
@@ -183,6 +297,7 @@ class FactoryAgent:
         """
         config = self._config(user_id, session_id)
         user_message = HumanMessage(message, id=message_id)
+        compactions_seen = set()
         try:
             for mode, data in self.graph.stream(
                 {"messages": [user_message]},
@@ -192,11 +307,18 @@ class FactoryAgent:
                 if mode == "messages":
                     # Claude's reply, token by token as it is generated.
                     chunk, metadata = data
-                    if (
-                        metadata.get("langgraph_node") == "agent"
-                        and isinstance(chunk, AIMessage)
-                        and chunk.text
+                    if metadata.get("langgraph_node") != "agent" or not isinstance(
+                        chunk, AIMessage
                     ):
+                        continue
+                    if has_compaction(chunk):
+                        # A streamed compaction block arrives in two pieces.
+                        key = (chunk.id, *(b.get("index") for b in chunk.content
+                                           if isinstance(b, dict) and b.get("type") == "compaction"))
+                        if key not in compactions_seen:
+                            compactions_seen.add(key)
+                            yield AgentEvent("compaction")
+                    if chunk.text:
                         yield AgentEvent("text", text=chunk.text)
                     continue
 

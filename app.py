@@ -20,12 +20,17 @@ import pandas as pd
 import streamlit as st
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
-from agent import REFUSAL_TEXT, FactoryAgent, is_refusal
+from agent import REFUSAL_TEXT, FactoryAgent, has_compaction, is_refusal
 from main import load_system_instruction
 from state_engine import FactoryState
 from tools import AFMTools
 
 INSTRUCTION_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "system_instruction.txt")
+
+COMPACTION_NOTE = (
+    "The conversation had grown long, so Claude summarized the earlier messages "
+    "and works from that summary now. They are still shown here."
+)
 
 SUGGESTIONS = [
     "What's the factory status?",
@@ -140,6 +145,8 @@ def queue_prompt(text: str = None) -> None:
 def render_turn_parts(ai_messages, tool_results) -> None:
     """Claude's side of one turn: its text and a step for each tool call."""
     for message in ai_messages:
+        if has_compaction(message):
+            st.caption(COMPACTION_NOTE)
         if is_refusal(message):
             st.warning(REFUSAL_TEXT, icon=":material/block:")
             continue
@@ -219,6 +226,9 @@ def run_turn(prompt: str) -> None:
                     step.update(label=f"{label} · failed", state="error")
                 else:
                     step.update(state="complete")
+            elif event.kind == "compaction":
+                text_slot = None  # later text goes below the note
+                st.caption(COMPACTION_NOTE)
             elif event.kind == "refusal":
                 if text_slot is not None:
                     text_slot.empty()  # a refused reply's partial text is discarded
