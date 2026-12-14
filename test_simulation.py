@@ -1,68 +1,202 @@
+"""Tests for the factory simulation: the state engine reached through the AFM tools."""
+
+import json
+import os
+import sqlite3
+import tempfile
 import unittest
+
 from state_engine import FactoryState
 from tools import AFMTools
 
+
 class TestFactorySystem(unittest.TestCase):
     def setUp(self):
-        self.state = FactoryState(initial_cash=1000.0, initial_inventory=0)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.db_path = os.path.join(tmp.name, "factory.db")
+        self.state = FactoryState(db_path=self.db_path)
         self.tools = AFMTools(self.state)
 
-    def test_initial_state(self):
-        status = self.tools.get_status()
-        self.assertEqual(status['Cash'], 1000.0)
-        self.assertEqual(status['Inventory'], 0)
-        self.assertEqual(status['Health'], 100.0)
-        self.assertEqual(status['Shift'], "DAY")
+    def query(self, sql):
+        conn = sqlite3.connect(self.db_path)
+        try:
+            return conn.execute(sql).fetchall()
+        finally:
+            conn.close()
 
-    def test_start_job(self):
-        # Start job: 10 units. Cost = 10 * 50 = 500. Wear = 10.
-        self.tools.start_job("ORDER_1", 10)
-        
-        # Immediate effects (Start + Finish in same tick)
-        # Cash: 1000 - 500 (Cost) + 1500 (Revenue) = 2000
-        self.assertEqual(self.state.cash_balance, 2000.0) 
-        self.assertEqual(self.state.machine_health, 90.0) # 100 - 10
-        self.assertEqual(len(self.state.active_jobs), 0) # Finished
-        
-        # Advance time (Tick 1 was called in start_job)
-        # Job progress should be 0 initially, then tick makes it 0 (wait, let's check logic)
-        # In start_job: adds to active_jobs with progress 0, THEN calls tick().
-        # In tick(): process_jobs() increments progress to 1.
-        # If progress >= 1, complete_job().
-        
-        # So job should be completed immediately in this simplified tick model?
-        # Let's check state_engine.py logic:
-        # start_job -> add job (progress 0) -> tick()
-        # tick() -> process_jobs() -> job.progress += 1 -> if >= 1: complete
-        
-        # So yes, it should be finished.
-        self.assertEqual(len(self.state.active_jobs), 0)
-        self.assertEqual(self.state.inventory, 10)
-        self.assertEqual(self.state.cash_balance, 500.0 + (10 * 150)) # 500 + 1500 = 2000
-        
-    def test_night_shift_wear(self):
-        self.tools.change_shift() # To NIGHT
+    def test_initial_state(self):
+        self.assertEqual(self.state.cash_balance, 1000.0)
+        self.assertEqual(self.state.inventory, 0)
+        self.assertEqual(self.state.machine_health, 100.0)
+        self.assertEqual(self.state.current_shift, "DAY")
+        self.assertEqual(self.state.factory_clock, 0)
+        self.assertEqual(
+            self.tools.get_status(),
+            "Tick: 0 | Shift: DAY | Cash: $1000.00 | Inventory: 0 | "
+            "Health: 100.0% | Active Jobs: 0",
+        )
+
+    def test_start_job_charges_up_front_and_wears_the_machine(self):
+        result = self.tools.start_job("ORDER_1", 10)
+
+        self.assertEqual(result, "Job ORDER_1 started. Cost: $500. Est. Duration: 5 ticks.")
+        self.assertEqual(self.state.cash_balance, 500.0)  # 1000 - 10 * $50
+        self.assertEqual(self.state.machine_health, 95.0)  # day shift wear: 5
+        self.assertEqual(len(self.state.active_jobs), 1)
+        self.assertEqual(self.state.inventory, 0)  # nothing produced yet
+
+    def test_start_job_without_enough_cash_changes_nothing(self):
+        result = self.tools.start_job("ORDER_BIG", 21)  # needs $1050
+
+        self.assertEqual(result, "Insufficient funds to start job.")
+        self.assertEqual(self.state.cash_balance, 1000.0)
+        self.assertEqual(self.state.machine_health, 100.0)
+        self.assertEqual(self.state.active_jobs, [])
+
+    def test_start_job_on_a_broken_machine_is_refused(self):
+        self.state.machine_health = 0.0
+
+        result = self.tools.start_job("ORDER_1", 1)
+
+        self.assertEqual(result, "Machine broken. Cannot start job.")
+        self.assertEqual(self.state.cash_balance, 1000.0)
+        self.assertEqual(self.state.active_jobs, [])
+
+    def test_change_shift_toggles_between_day_and_night(self):
+        self.assertEqual(self.tools.change_shift(), "Shift changed to NIGHT.")
         self.assertEqual(self.state.current_shift, "NIGHT")
-        
-        # Start job: 10 units. Cost 500. Wear = 10 * 1.5 = 15.
+
+        self.assertEqual(self.tools.change_shift(), "Shift changed to DAY.")
+        self.assertEqual(self.state.current_shift, "DAY")
+
+    def test_night_shift_wears_the_machine_more(self):
+        self.tools.change_shift()
+
         self.tools.start_job("ORDER_NIGHT", 10)
-        
-        self.assertEqual(self.state.machine_health, 85.0) # 100 - 15
+
+        self.assertEqual(self.state.machine_health, 92.0)  # night shift wear: 8
 
     def test_repair_machine(self):
         self.state.machine_health = 50.0
-        self.tools.repair_machine()
-        
+
+        result = self.tools.repair_machine()
+
+        self.assertEqual(result, "Machine repaired. Cost: $200. Health: 100%.")
         self.assertEqual(self.state.machine_health, 100.0)
-        self.assertEqual(self.state.cash_balance, 800.0) # 1000 - 200
+        self.assertEqual(self.state.cash_balance, 800.0)
 
-    def test_cancel_job(self):
-        # We need a job that DOESN'T finish instantly to test cancel.
-        # But our current logic finishes instantly.
-        # We can modify the test to inject a job manually or assume cancel works if job is active.
-        # For this test, let's just verify the method exists and returns expected string if not found.
-        result = self.tools.cancel_job("NON_EXISTENT")
-        self.assertEqual(result, "JOB_NOT_FOUND")
+    def test_repair_without_enough_cash_changes_nothing(self):
+        self.state.machine_health = 50.0
+        self.state.cash_balance = 199.0
 
-if __name__ == '__main__':
+        result = self.tools.repair_machine()
+
+        self.assertEqual(result, "Insufficient funds for repair.")
+        self.assertEqual(self.state.machine_health, 50.0)
+        self.assertEqual(self.state.cash_balance, 199.0)
+
+    def test_cancel_job_removes_it_without_a_refund(self):
+        self.tools.start_job("ORDER_1", 10)
+
+        result = self.tools.cancel_job("ORDER_1")
+
+        self.assertEqual(result, "Job ORDER_1 cancelled.")
+        self.assertEqual(self.state.active_jobs, [])
+        self.assertEqual(self.state.cash_balance, 500.0)
+
+    def test_cancel_unknown_job(self):
+        self.assertEqual(self.tools.cancel_job("NON_EXISTENT"), "Job not found.")
+
+    def test_job_completes_on_its_fifth_tick_and_is_sold(self):
+        self.tools.start_job("ORDER_1", 10)
+
+        for _ in range(4):
+            self.state.tick()
+
+        self.assertEqual(len(self.state.active_jobs), 1)
+        self.assertEqual(self.state.inventory, 0)
+        self.assertEqual(self.state.cash_balance, 500.0)
+
+        self.state.tick()
+
+        self.assertEqual(self.state.factory_clock, 5)
+        self.assertEqual(self.state.active_jobs, [])
+        self.assertEqual(self.state.inventory, 10)
+        # 10 units sold at the market price, which stays within $125-$175.
+        self.assertGreaterEqual(self.state.cash_balance, 500.0 + 10 * 125)
+        self.assertLessEqual(self.state.cash_balance, 500.0 + 10 * 175)
+
+    def test_cancelled_job_never_pays_out(self):
+        self.tools.start_job("ORDER_1", 10)
+        self.tools.cancel_job("ORDER_1")
+
+        for _ in range(6):
+            self.state.tick()
+
+        self.assertEqual(self.state.inventory, 0)
+        self.assertEqual(self.state.cash_balance, 500.0)
+
+    def test_market_forecast_covers_the_next_five_ticks(self):
+        self.state.tick()
+        self.state.tick()
+
+        forecast = self.tools.get_market_forecast()
+
+        self.assertEqual(list(forecast), ["3", "4", "5", "6", "7"])
+        for entry in forecast.values():
+            self.assertGreaterEqual(entry["demand"], 1)
+            self.assertGreaterEqual(entry["price"], 125)
+            self.assertLessEqual(entry["price"], 175)
+        json.dumps(forecast)  # must be serializable to reach the model
+
+    def test_financials(self):
+        self.tools.start_job("ORDER_1", 4)
+
+        self.assertEqual(
+            self.tools.get_financials(),
+            {"Cash Balance": 800.0, "Unit Cost": 50, "Unit Revenue (Est)": 150.0},
+        )
+
+    def test_log_issue(self):
+        self.assertEqual(self.tools.log_issue("ACCESS_DENIED", "Cannot refund"), "LOGGED")
+
+    def test_each_tick_is_logged_to_the_history_table(self):
+        self.tools.start_job("ORDER_1", 10)
+        self.state.tick()
+        self.state.tick()
+
+        self.assertEqual(
+            self.query("SELECT * FROM factory_history ORDER BY tick"),
+            [(1, 500.0, 0, 95.0, 1, "DAY"), (2, 500.0, 0, 95.0, 1, "DAY")],
+        )
+
+    def test_job_lifecycle_is_logged_to_the_job_table(self):
+        self.tools.start_job("ORDER_DONE", 2)
+        self.tools.start_job("ORDER_GONE", 2)
+        self.tools.cancel_job("ORDER_GONE")
+        for _ in range(5):
+            self.state.tick()
+
+        rows = dict(self.query("SELECT job_id, status FROM job_history"))
+        self.assertEqual(rows, {"ORDER_DONE": "COMPLETED", "ORDER_GONE": "CANCELLED"})
+        ((revenue, cost),) = self.query(
+            "SELECT revenue, cost FROM job_history WHERE job_id = 'ORDER_DONE'"
+        )
+        self.assertEqual(cost, 100.0)
+        self.assertGreaterEqual(revenue, 2 * 125)
+
+    def test_a_new_run_on_the_same_database_overwrites_earlier_ticks(self):
+        self.state.tick()
+
+        restarted = FactoryState(db_path=self.db_path)
+        restarted.cash_balance = 42.0
+        restarted.tick()
+
+        self.assertEqual(
+            self.query("SELECT tick, cash_balance FROM factory_history"), [(1, 42.0)]
+        )
+
+
+if __name__ == "__main__":
     unittest.main()

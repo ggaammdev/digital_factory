@@ -4,11 +4,21 @@ The **Agent Factory Manager** is a dynamic simulation where an AI agent acts as 
 
 ## Features
 
-- **Agentic Controller**: Powered by Google Gemini 2.5 Flash using the Google Agent Development Kit (ADK).
+- **Agentic Controller**: Powered by Claude (Opus 5.5 by default) through LangChain, running as a LangGraph tool-calling loop.
 - **State Engine**: A Python-based digital twin simulation of a factory.
 - **Dynamic Forecasting**: Market demand and prices fluctuate based on a sine-wave model.
 - **Persistent Memory**: Factory state and job history are logged to a local SQLite database (`factory.db`).
-- **Production-Ready**: Runs asynchronously with robust session management.
+- **Session Memory**: Each session's conversation is checkpointed by LangGraph, so the agent remembers earlier turns (in memory, for the life of the process).
+
+## How the agent works
+
+```
+START -> agent -> tools -> agent -> ... -> advance_clock -> END
+```
+
+The `agent` node sends the conversation to Claude together with the 8 factory tools. If Claude answers with tool calls, the `tools` node runs them against the state engine and hands the results back; when Claude answers with plain text, the turn ends and that text is the reply.
+
+Before the turn ends, the `advance_clock` node moves the simulation on by one tick (about one hour). So every message you send is one tick of factory time: a job started now completes, and is sold, five messages later.
 
 ## Setup
 
@@ -26,13 +36,18 @@ The **Agent Factory Manager** is a dynamic simulation where an AI agent acts as 
 
 3.  **Install dependencies**:
     ```bash
-    pip install google-adk google-generativeai
+    pip install -r requirements.txt
     ```
 
-4.  **Set up your API Key**:
-    Ensure you have a Google Cloud Project with the Gemini API enabled.
+4.  **Set up your Claude credentials**:
+    Sign in with the Anthropic CLI (`ant auth login`), or export an API key from the [Claude Console](https://platform.claude.com/):
     ```bash
-    export GOOGLE_API_KEY="your_api_key_here"
+    export ANTHROPIC_API_KEY="your_api_key_here"
+    ```
+
+5.  **(Optional) Choose a different Claude model**:
+    ```bash
+    export AFM_MODEL="claude-sonnet-5-5"
     ```
 
 ## Usage
@@ -51,6 +66,17 @@ Interact with the agent via the command line. You can ask it to:
 ## Components
 
 - `main.py`: Entry point for the simulation.
-- `agent.py`: The AI agent implementation using Google ADK.
+- `agent.py`: The AI agent: a LangGraph graph that drives Claude and the factory tools.
 - `state_engine.py`: The core logic of the factory simulation.
 - `tools.py`: The interface between the agent and the state engine.
+- `system_instruction.txt`: The agent's system prompt: its role and the rules of the factory.
+- `test_simulation.py`: Tests for the state engine and tools.
+- `test_agent.py`: Offline tests for the agent loop.
+
+## Tests
+
+Neither test file needs an API key or network access:
+
+```bash
+python3 -m unittest test_simulation test_agent
+```
