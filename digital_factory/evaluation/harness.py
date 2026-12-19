@@ -218,6 +218,9 @@ def _closed_loop(
             reason = guard.stop_reason(agent.usage)
         if reason:
             progress.stop_reason = reason
+            # A failed turn's actions may have been applied: record them.
+            error = next((e.text for e in events if e.kind == "error"), reason)
+            agent.record_unfinished_turn(f"The turn failed: {error}", session_id=session_id)
             break
     progress.ended = True
 

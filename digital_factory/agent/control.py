@@ -366,6 +366,9 @@ class FactoryAgent:
         self.tools = tools
         self.system_instruction = system_instruction
         self.decisions = decisions  # None: the agent's decisions aren't stored
+        # Whether a turn has begun and not yet been recorded: a failed turn's
+        # reads and actions carry over into the next recorded decision.
+        self._turn_open = False
         # The tokens of each request to Claude, and of each compaction, in order.
         self.usage: List[RequestUsage] = []
 
@@ -445,38 +448,55 @@ class FactoryAgent:
 
     def _begin_turn(self, state: MessagesState) -> dict:
         # The decision records the state the turn started from, and what the
-        # turn read and did from here on.
-        self.tools.begin_turn()
+        # turn read and did from here on. After a failed turn the clock hasn't
+        # moved, and what that turn did (its actions may have been applied)
+        # stays in the record of the turn that follows.
+        if not self._turn_open:
+            self.tools.begin_turn()
+            self._turn_open = True
         return {}
 
     def _advance_clock(self, state: MessagesState) -> dict:
         # The turn is over: record the decision just before the clock moves.
         # One tick per completed turn: running jobs progress, finished jobs
         # pay out, and the plant logs its state to its history, if it keeps one.
-        self._record_decision(state["messages"])
+        reply = state["messages"][-1]
+        self._record_decision(state["messages"], REFUSAL_TEXT if is_refusal(reply) else reply.text)
         self.tools.plant.tick()
         return {}
 
-    def _record_decision(self, messages: List[BaseMessage]) -> None:
+    def record_unfinished_turn(
+        self, note: str, user_id: str = "user_default", session_id: str = "session_default"
+    ) -> None:
+        """Record a turn that failed and won't be followed by another, such as the last of a run.
+
+        Its actions may have changed the plant, so they belong in the decision
+        log even though the clock didn't move. Does nothing if no turn is open.
+        """
+        if self._turn_open:
+            self._record_decision(self.history(user_id, session_id), note)
+
+    def _record_decision(self, messages: List[BaseMessage], note: str) -> None:
         """Store the turn that just ended in the decision log, if the agent has one."""
+        self._turn_open = False
         if self.decisions is None:
             return
-        start = next(m for m in reversed(messages) if isinstance(m, HumanMessage))
-        reply, turn = messages[-1], self.tools.turn
+        start = next((m for m in reversed(messages) if isinstance(m, HumanMessage)), None)
+        turn = self.tools.turn
         self.decisions.record(
             DecisionRecord(
                 who=f"agent:{self.model_name}",
                 mode=self._mode(start),
                 snapshot=turn.snapshot,
-                note=REFUSAL_TEXT if is_refusal(reply) else reply.text,
-                prompt=start.text,
+                note=note,
+                prompt=start.text if start is not None else None,
                 forecast=turn.forecast,
                 reads=turn.reads,
                 actions=turn.actions,
             )
         )
 
-    def _mode(self, start: BaseMessage) -> str:
+    def _mode(self, start: BaseMessage | None) -> str:
         """The decision's mode, from the plant and the message that started the turn."""
         if not self.tools.plant.applies_actions:
             return "shadow"

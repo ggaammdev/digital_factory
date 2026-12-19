@@ -26,8 +26,8 @@ class TestAgentDecisions(unittest.TestCase):
     def make_agent(self, replies, plant=None):
         self.plant = plant or EmulatedPlant(seed=1, history=History(self.path))
         self.log = DecisionLog(self.path)
-        llm = ScriptedChatModel(replies=replies)
-        return FactoryAgent(PlantTools(self.plant), SYSTEM, llm=llm, decisions=self.log)
+        self.llm = ScriptedChatModel(replies=replies)
+        return FactoryAgent(PlantTools(self.plant), SYSTEM, llm=self.llm, decisions=self.log)
 
     def test_a_persons_turn_that_starts_a_job_leaves_one_row(self):
         agent = self.make_agent(
@@ -77,6 +77,37 @@ class TestAgentDecisions(unittest.TestCase):
             (row["mode"], row["prompt"], row["note"]), ("closed-loop", prompt, "Waiting.")
         )
         self.assertEqual((row["reads"], row["forecast"], row["actions"]), ([], None, []))
+
+    def test_a_failed_turns_actions_go_into_the_next_decision(self):
+        job = {"order_id": "ORDER_1", "qty": 4}
+        # The script runs out after the tool call, so the turn fails with the job started.
+        agent = self.make_agent([tool_call("start_job", job)])
+        agent.send_message("Start a job for 4 units")
+        self.assertEqual(self.log.read(), [])
+
+        self.llm.replies.append(AIMessage(content="Carried on."))
+        agent.send_message("Carry on")
+
+        (row,) = self.log.read()
+        self.assertEqual((row["prompt"], row["note"]), ("Carry on", "Carried on."))
+        self.assertEqual([(a["kind"], a["args"]) for a in row["actions"]], [("start_job", job)])
+        self.assertEqual(row["snapshot"]["cash"], 5000)  # as the failed turn found it
+
+    def test_an_unfinished_turn_can_be_recorded(self):
+        agent = self.make_agent([tool_call("start_job", {"order_id": "ORDER_1", "qty": 4})])
+        prompt = autopilot_prompt(1, 3)
+        list(agent.stream_message(prompt, message_id=autopilot_message_id()))
+
+        agent.record_unfinished_turn("The turn failed: no reply.")
+        agent.record_unfinished_turn("Recorded once.")  # no turn is open now
+
+        (row,) = self.log.read()
+        self.assertEqual(
+            (row["mode"], row["prompt"], row["note"]),
+            ("closed-loop", prompt, "The turn failed: no reply."),
+        )
+        self.assertEqual([(a["kind"], a["applied"]) for a in row["actions"]], [("start_job", True)])
+        self.assertEqual(self.plant.factory_clock, 0)
 
     def test_in_shadow_mode_actions_are_recorded_as_not_applied(self):
         plant = EmulatedPlant(seed=1)
