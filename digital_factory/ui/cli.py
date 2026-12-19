@@ -1,23 +1,18 @@
 import argparse
 import json
-import os
 import signal
 import uuid
 
-from state_engine import FactoryState
-from tools import AFMTools
-from agent import FactoryAgent, autopilot_message_id, autopilot_prompt
+from digital_factory.agent.control import (
+    FactoryAgent,
+    autopilot_message_id,
+    autopilot_prompt,
+    load_system_instruction,
+)
+from digital_factory.agent.tools import AFMTools
+from digital_factory.plant.emulated import FactoryState
 
 AUTOPILOT_HELP = "Type 'autopilot N' to let the agent run the factory on its own for N ticks."
-
-
-def load_system_instruction(path: str) -> str:
-    try:
-        with open(path, 'r') as f:
-            return f.read()
-    except FileNotFoundError:
-        print(f"Error: System instruction file not found at {path}")
-        return "You are a helpful factory manager."
 
 
 def run_autopilot(agent: FactoryAgent, ticks: int, user_id: str, session_id: str) -> None:
@@ -85,7 +80,9 @@ def parse_autopilot_command(text: str):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Autonomous Factory Manager")
+    parser = argparse.ArgumentParser(
+        prog="python -m digital_factory", description="Autonomous Factory Manager"
+    )
     parser.add_argument(
         "--autopilot",
         type=int,
@@ -105,8 +102,7 @@ def main():
     tools = AFMTools(state)
 
     # 3. Load System Instruction
-    instruction_path = os.path.join(os.path.dirname(__file__), 'system_instruction.txt')
-    system_instruction = load_system_instruction(instruction_path)
+    system_instruction = load_system_instruction()
 
     # 4. Initialize Agent
     agent = FactoryAgent(tools, system_instruction)

@@ -28,7 +28,7 @@ from pydantic import Field
 import httpx2
 from anthropic import DefaultHttpxClient
 
-from agent import (
+from digital_factory.agent.control import (
     COMPACTION_BETA,
     COMPACTION_TRIGGER_TOKENS,
     DEFAULT_MODEL,
@@ -40,8 +40,8 @@ from agent import (
     is_autopilot,
     make_claude,
 )
-from state_engine import FactoryState
-from tools import AFMTools
+from digital_factory.agent.tools import AFMTools
+from digital_factory.plant.emulated import FactoryState
 
 SYSTEM = "You are the factory manager."
 

@@ -14,21 +14,12 @@ from unittest.mock import patch
 from langchain_core.messages import AIMessage
 from streamlit.testing.v1 import AppTest
 
-import agent
-from test_agent import SUMMARY, MockClaudeAPI, ScriptedChatModel, tool_call
+from digital_factory.agent import control as agent
+from digital_factory.ui.chat import COMPACTION_NOTE
+from tests.test_agent import SUMMARY, MockClaudeAPI, ScriptedChatModel, tool_call
 
-APP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "app.py")
-
-
-def app_module_note() -> str:
-    """The app's compaction note, read from app.py without running the page."""
-    import ast
-
-    tree = ast.parse(open(APP).read())
-    for node in tree.body:
-        if isinstance(node, ast.Assign) and node.targets[0].id == "COMPACTION_NOTE":
-            return ast.literal_eval(node.value)
-    raise AssertionError("COMPACTION_NOTE not found in app.py")
+# The launcher at the repository root, as `streamlit run app.py` starts it.
+APP = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app.py")
 
 
 class TestChatApp(unittest.TestCase):
@@ -44,7 +35,7 @@ class TestChatApp(unittest.TestCase):
         """Start the app with a scripted model that gives these replies in order."""
         self.llm = llm or ScriptedChatModel(replies=replies)
         # Replaces the real Claude: nothing here reaches the Anthropic API.
-        patcher = patch("agent.make_claude", lambda model, **kwargs: self.llm)
+        patcher = patch.object(agent, "make_claude", lambda model, **kwargs: self.llm)
         patcher.start()
         self.addCleanup(patcher.stop)
         app = AppTest.from_file(APP, default_timeout=30)
@@ -147,12 +138,12 @@ class TestChatApp(unittest.TestCase):
 
         self.send(app, "Continue")
 
-        notes = [c.value for c in app.caption if c.value == app_module_note()]
+        notes = [c.value for c in app.caption if c.value == COMPACTION_NOTE]
         self.assertEqual(len(notes), 1)
         self.assertIn("Picking up where we left off.", [m.value for m in app.markdown])
 
         self.send(app, "And now?")  # redrawn from the stored history
-        self.assertEqual(len([c for c in app.caption if c.value == app_module_note()]), 1)
+        self.assertEqual(len([c for c in app.caption if c.value == COMPACTION_NOTE]), 1)
         self.assertEqual(api.requests[1]["body"]["messages"][1]["content"][0], SUMMARY)
 
     def start_autopilot(self, app, ticks):

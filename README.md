@@ -108,13 +108,13 @@ Each browser tab gets its own emulated plant and conversation; **New session** i
 ### Command line
 
 ```bash
-python3 main.py
+python -m digital_factory
 ```
 
 Interact with the agent in the terminal. Type `autopilot 10` at the prompt to let it run the factory closed-loop for 10 ticks, or start with the autopilot:
 
 ```bash
-python3 main.py --autopilot 10
+python -m digital_factory --autopilot 10
 ```
 
 Ctrl+C stops the autopilot after the current tick (press it again to stop at once). In either interface you can also ask the agent to:
@@ -125,21 +125,27 @@ Ctrl+C stops the autopilot after the current tick (press it again to stop at onc
 
 ## Components
 
-- `app.py`: The chat UI (Streamlit), for supervised mode and the autopilot.
-- `main.py`: The command-line interface.
-- `agent.py`: The control logic: a LangGraph graph that drives Claude and the factory tools.
-- `state_engine.py`: The emulated plant: the factory simulation and its rules.
-- `tools.py`: The agent's state feed and write-back path: the interface between the agent and the plant.
-- `system_instruction.txt`: The agent's system prompt: its role and the rules of the factory.
-- `test_simulation.py`: Tests for the state engine and tools.
-- `test_agent.py`: Offline tests for the agent loop.
-- `test_app.py`: Tests for the chat UI, run headless.
-- `test_main.py`: Tests for the command line's autopilot.
+The code is in the `digital_factory` package:
+
+- `digital_factory/plant/emulated.py`: The emulated plant: the factory simulation and its rules.
+- `digital_factory/agent/control.py`: The control logic: a LangGraph graph that drives Claude and the factory tools.
+- `digital_factory/agent/tools.py`: The agent's state feed and write-back path: the interface between the agent and the plant.
+- `digital_factory/agent/system_instruction.txt`: The agent's system prompt: its role and the rules of the factory.
+- `digital_factory/ui/chat.py`: The chat UI (Streamlit), for supervised mode and the autopilot.
+- `digital_factory/ui/cli.py`: The command-line interface, run with `python -m digital_factory`.
+- `app.py`: A small launcher for the chat UI, for `streamlit run app.py`.
+
+The tests are in `tests/`:
+
+- `tests/test_simulation.py`: Tests for the state engine and tools.
+- `tests/test_agent.py`: Offline tests for the agent loop.
+- `tests/test_app.py`: Tests for the chat UI, run headless.
+- `tests/test_main.py`: Tests for the command line's autopilot.
 
 ## Tests
 
 None of the tests need an API key or network access: Claude is replaced by a scripted stand-in.
 
 ```bash
-python3 -m unittest test_simulation test_agent test_app test_main
+python -m unittest discover -s tests -t .
 ```

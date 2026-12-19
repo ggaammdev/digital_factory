@@ -1,5 +1,5 @@
 from typing import List, Dict, Any
-from state_engine import FactoryState
+from digital_factory.plant.emulated import FactoryState
 
 class AFMTools:
     """

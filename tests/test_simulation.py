@@ -9,10 +9,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from state_engine import FactoryState
-from tools import AFMTools
-
-INSTRUCTION = os.path.join(os.path.dirname(os.path.abspath(__file__)), "system_instruction.txt")
+from digital_factory.agent.control import SYSTEM_INSTRUCTION_PATH
+from digital_factory.agent.tools import AFMTools
+from digital_factory.plant.emulated import FactoryState
 
 
 class TestFactorySystem(unittest.TestCase):
@@ -310,7 +309,7 @@ class TestDescriptionsMatchTheEngine(unittest.TestCase):
     """The rules Claude reads must state the numbers the engine uses."""
 
     def setUp(self):
-        self.instruction = open(INSTRUCTION).read()
+        self.instruction = open(SYSTEM_INSTRUCTION_PATH).read()
         self.docs = " ".join(
             " ".join(getattr(AFMTools, name).__doc__.split())
             for name in ("start_job", "change_shift", "get_market_forecast")

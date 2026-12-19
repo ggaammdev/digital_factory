@@ -9,11 +9,11 @@ from contextlib import redirect_stdout
 
 from langchain_core.messages import AIMessage
 
-from agent import FactoryAgent, is_autopilot
-from main import parse_autopilot_command, run_autopilot
-from state_engine import FactoryState
-from test_agent import SYSTEM, ScriptedChatModel, tool_call
-from tools import AFMTools
+from digital_factory.agent.control import FactoryAgent, is_autopilot
+from digital_factory.agent.tools import AFMTools
+from digital_factory.plant.emulated import FactoryState
+from digital_factory.ui.cli import parse_autopilot_command, run_autopilot
+from tests.test_agent import SYSTEM, ScriptedChatModel, tool_call
 
 
 class InterruptedChatModel(ScriptedChatModel):

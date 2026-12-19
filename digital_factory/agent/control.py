@@ -48,7 +48,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 
-from tools import AFMTools
+from digital_factory.agent.tools import AFMTools
 
 # Override with the AFM_MODEL environment variable (e.g. claude-sonnet-5-5).
 DEFAULT_MODEL = "claude-opus-5-5"
@@ -62,7 +62,22 @@ COMPACTION_BETA = "compact-2026-01-12"
 
 CACHE = {"type": "ephemeral"}
 
+# The system instruction sits next to this module.
+SYSTEM_INSTRUCTION_PATH = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "system_instruction.txt"
+)
+
 logger = logging.getLogger(__name__)
+
+
+def load_system_instruction(path: str = SYSTEM_INSTRUCTION_PATH) -> str:
+    """The system instruction Claude reads, from the text file next to this module."""
+    try:
+        with open(path, 'r') as f:
+            return f.read()
+    except FileNotFoundError:
+        print(f"Error: System instruction file not found at {path}")
+        return "You are a helpful factory manager."
 
 
 class ClaudeChatModel(ChatAnthropic):
