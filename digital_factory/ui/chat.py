@@ -38,7 +38,8 @@ from digital_factory.agent.control import (
     load_system_instruction,
 )
 from digital_factory.agent.tools import PlantTools
-from digital_factory.plant.emulated import FactoryState
+from digital_factory.plant.emulated import EmulatedPlant
+from digital_factory.plant.interface import Snapshot
 
 # Each autopilot tick is a billed Claude turn, so a run is capped.
 DEFAULT_AUTOPILOT_TICKS = 10
@@ -138,13 +139,14 @@ def theme() -> dict:
 
 def start_new_session() -> None:
     """A fresh factory, agent and conversation for this browser session."""
-    state = FactoryState()
+    plant = EmulatedPlant()
     instruction = load_system_instruction()
-    st.session_state.factory = state
-    st.session_state.agent = FactoryAgent(PlantTools(state), instruction)
+    snapshot = plant.snapshot()
+    st.session_state.plant = plant
+    st.session_state.agent = FactoryAgent(PlantTools(plant), instruction)
     st.session_state.session_id = str(uuid.uuid4())
-    st.session_state.starting_cash = state.cash_balance
-    st.session_state.cash_history = [(state.factory_clock, state.cash_balance)]
+    st.session_state.starting_cash = snapshot.cash
+    st.session_state.cash_history = [(snapshot.tick, snapshot.cash)]
     st.session_state.cash_delta = None
     st.session_state.inventory_delta = None
     st.session_state.turn_errors = {}
@@ -222,15 +224,20 @@ class TurnRun:
         return self.message_id.startswith(AUTOPILOT_ID_PREFIX)
 
 
+def total_stock(snapshot: Snapshot) -> int:
+    return sum(snapshot.stock.values())
+
+
 def start_turn(prompt: str, message_id: str) -> TurnRun:
     ss = st.session_state
-    agent, session_id, state = ss.agent, ss.session_id, ss.factory
+    agent, session_id = ss.agent, ss.session_id
+    snapshot = ss.plant.snapshot()
     run = TurnRun(
         prompt,
         message_id,
         agent.history(session_id=session_id),
-        state.cash_balance,
-        state.inventory,
+        snapshot.cash,
+        total_stock(snapshot),
     )
 
     def work() -> None:  # no Streamlit calls in here: it isn't the script's thread
@@ -266,14 +273,14 @@ def start_next_turn():
 def finish_turn(run: TurnRun) -> None:
     """Record a finished turn's outcome, and stop the autopilot if it's time."""
     ss = st.session_state
-    state = ss.factory
+    snapshot = ss.plant.snapshot()
     errors = [event.text for event in run.events if event.kind == "error"]
     if errors:
         ss.turn_errors[run.message_id] = errors[-1]
-    if state.factory_clock > ss.cash_history[-1][0]:
-        ss.cash_history.append((state.factory_clock, state.cash_balance))
-    ss.cash_delta = state.cash_balance - run.cash_before
-    ss.inventory_delta = state.inventory - run.inventory_before
+    if snapshot.tick > ss.cash_history[-1][0]:
+        ss.cash_history.append((snapshot.tick, snapshot.cash))
+    ss.cash_delta = snapshot.cash - run.cash_before
+    ss.inventory_delta = total_stock(snapshot) - run.inventory_before
     ss.turn = None
 
     autopilot = ss.autopilot
@@ -435,12 +442,12 @@ def render_welcome() -> None:
 # --- Sidebar --------------------------------------------------------------------
 
 
-def render_health_meter(health: float) -> None:
+def render_health_meter(health: float, repair_cost: float) -> None:
     colors = theme()
     if health >= HEALTH_WARNING:
         color, icon, status = colors["accent"], "ok", "Running normally"
     elif health >= HEALTH_CRITICAL:
-        color, icon, status = WARNING, "warning", "Wearing down: plan a repair ($200)"
+        color, icon, status = WARNING, "warning", f"Wearing down: plan a repair (${repair_cost:g})"
     elif health > 0:
         color, icon, status = CRITICAL, "critical", "Repair needed soon"
     else:
@@ -473,20 +480,21 @@ def render_health_meter(health: float) -> None:
     )
 
 
-def render_jobs(state: FactoryState) -> None:
+def render_jobs(snapshot: Snapshot) -> None:
     st.markdown("**Production**")
-    st.caption(f"{state.units_in_production()} of {state.LINE_CAPACITY} units in production.")
-    if not state.active_jobs:
+    machine = snapshot.machines[0]
+    st.caption(f"{machine.in_production} of {machine.capacity} units in production.")
+    if not snapshot.jobs:
         return
     jobs = pd.DataFrame(
         [
             {
-                "Order": job["id"],
-                "Units": job["qty"],
-                "Ticks left": job["duration"],
-                "Cost": job["cost"],
+                "Order": job.id,
+                "Units": job.qty,
+                "Ticks left": job.ticks_left,
+                "Cost": job.cost,
             }
-            for job in state.active_jobs
+            for job in snapshot.jobs
         ]
     )
     st.dataframe(
@@ -606,7 +614,8 @@ def render_autopilot_controls() -> None:
 
 
 def render_sidebar() -> None:
-    state = st.session_state.factory
+    plant = st.session_state.plant
+    snapshot, config = plant.snapshot(), plant.config
     with st.sidebar:
         render_autopilot_controls()
 
@@ -614,31 +623,32 @@ def render_sidebar() -> None:
         tick, shift = st.columns(2)
         tick.metric(
             "Tick",
-            state.factory_clock,
+            snapshot.tick,
             help="One tick is about an hour. The clock moves on one tick per turn.",
         )
-        shift.metric("Shift", state.current_shift.title())
+        shift.metric("Shift", snapshot.shift.title())
 
         cash, inventory = st.columns(2)
         cash_delta = st.session_state.cash_delta
         inventory_delta = st.session_state.inventory_delta
         cash.metric(
             "Cash",
-            money(state.cash_balance),
+            money(snapshot.cash),
             delta=signed_money(cash_delta) if cash_delta else None,
-            help=f"${state.cash_balance:,.2f}. The change is over the last turn.",
+            help=f"${snapshot.cash:,.2f}. The change is over the last turn.",
         )
+        holding_cost = config.products[0].holding_cost_per_tick
         inventory.metric(
             "Stock",
-            f"{state.inventory} units",
+            f"{total_stock(snapshot)} units",
             delta=f"{inventory_delta:+d}" if inventory_delta else None,
             delta_color="off",
             help=(
-                f"Finished units waiting to sell. Each costs ${state.HOLDING_COST} "
+                f"Finished units waiting to sell. Each costs ${holding_cost:g} "
                 "per tick to store. The change is over the last turn."
             ),
         )
-        last = state.last_tick
+        last = snapshot.last_tick
         if last:
             st.caption(
                 md(
@@ -648,8 +658,8 @@ def render_sidebar() -> None:
                 )
             )
 
-        render_health_meter(state.machine_health)
-        render_jobs(state)
+        render_health_meter(snapshot.machines[0].health, config.machines[0].repair_cost)
+        render_jobs(snapshot)
         render_cash_chart()
 
         st.divider()

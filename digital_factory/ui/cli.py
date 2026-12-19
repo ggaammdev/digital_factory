@@ -10,7 +10,7 @@ from digital_factory.agent.control import (
     load_system_instruction,
 )
 from digital_factory.agent.tools import PlantTools
-from digital_factory.plant.emulated import FactoryState
+from digital_factory.plant.emulated import EmulatedPlant
 
 AUTOPILOT_HELP = "Type 'autopilot N' to let the agent run the factory on its own for N ticks."
 
@@ -37,7 +37,7 @@ def run_autopilot(agent: FactoryAgent, ticks: int, user_id: str, session_id: str
     print(f"[Autopilot] Running for {ticks} ticks. Press Ctrl+C to stop after the current tick.")
     try:
         for step in range(1, ticks + 1):
-            print(f"\n[Autopilot {step}/{ticks}] {agent.tools.state.get_status()}")
+            print(f"\n[Autopilot {step}/{ticks}] {agent.tools.plant.status_text()}")
             events = []
             print("Manager: ", end="", flush=True)
             for event in agent.stream_message(
@@ -68,7 +68,7 @@ def run_autopilot(agent: FactoryAgent, ticks: int, user_id: str, session_id: str
             print(f"[Autopilot] Finished {ticks} ticks.")
     finally:
         signal.signal(signal.SIGINT, previous_handler)
-    print(f"[Autopilot] {agent.tools.state.get_status()}")
+    print(f"[Autopilot] {agent.tools.plant.status_text()}")
 
 
 def parse_autopilot_command(text: str):
@@ -95,11 +95,11 @@ def main():
 
     print("Initializing Digital Factory...")
 
-    # 1. Initialize the emulated plant (state engine)
-    state = FactoryState()
+    # 1. Initialize the emulated plant
+    plant = EmulatedPlant()
 
     # 2. Initialize Tools
-    tools = PlantTools(state)
+    tools = PlantTools(plant)
 
     # 3. Load System Instruction
     system_instruction = load_system_instruction()
@@ -131,7 +131,7 @@ def main():
                 break
 
             if user_input.lower() == 'status':
-                print(f"DEBUG STATE: {state.get_status()}")
+                print(f"DEBUG STATE: {plant.status_text()}")
                 continue
 
             ticks = parse_autopilot_command(user_input)

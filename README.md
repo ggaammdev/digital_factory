@@ -127,6 +127,8 @@ Ctrl+C stops the autopilot after the current tick (press it again to stop at onc
 
 The code is in the `digital_factory` package:
 
+- `digital_factory/plant/interface.py`: The plant interface the agent and the UI use: snapshots, forecasts, actions and their results.
+- `digital_factory/plant/config.py`: The plant's numbers: its products, machines and costs.
 - `digital_factory/plant/emulated.py`: The emulated plant: the factory simulation and its rules.
 - `digital_factory/agent/control.py`: The control logic: a LangGraph graph that drives Claude and the factory tools.
 - `digital_factory/agent/tools.py`: The agent's state feed and write-back path: the interface between the agent and the plant.

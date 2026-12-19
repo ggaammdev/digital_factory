@@ -8,8 +8,9 @@ cycle: Claude reads the plant's state, acts on it, and the plant moves on.
 The `agent` node asks Claude what to do next; if it answered with tool calls,
 the `tools` node runs them against the factory and loops back. Once Claude
 answers in plain text its turn is over, and `advance_clock` moves the factory
-on by one tick. The emulated plant (`FactoryState`) stays the single source of
-truth: the graph state only carries the conversation, checkpointed per session.
+on by one tick. The plant, reached through its interface (`Plant`), stays the
+single source of truth: the graph state only carries the conversation,
+checkpointed per session.
 
 The loop runs in two modes. In supervised mode a person's message starts each
 turn. In closed-loop control (the autopilot, below) a standing message does,
@@ -49,6 +50,7 @@ from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 
 from digital_factory.agent.tools import PlantTools
+from digital_factory.plant.interface import Plant
 
 # Override with the DIGITAL_FACTORY_MODEL environment variable (e.g. claude-sonnet-5-5).
 DEFAULT_MODEL = "claude-opus-5-5"
@@ -218,6 +220,24 @@ def _report_tool_error(e: Exception) -> str:
     return f"Tool failed: {e!r}"
 
 
+def _stalled_reason(plant: Plant) -> Optional[str]:
+    """Why no money can come into the plant any more, or None if it still can.
+
+    That is when nothing is in production or in stock, and no job can start:
+    the machine is worn out with no cash to repair it, or there is no cash for
+    materials.
+    """
+    snapshot, config = plant.snapshot(), plant.config
+    if snapshot.jobs or any(snapshot.stock.values()):
+        return None
+    machine, health = config.machines[0], snapshot.machines[0].health
+    if health < min(machine.wear_per_unit.values()) and snapshot.cash < machine.repair_cost:
+        return "the machine is worn out and there isn't enough cash to repair it"
+    if snapshot.cash < config.products[0].unit_cost:
+        return "there isn't enough cash to start another job"
+    return None
+
+
 class FactoryAgent:
     """Controls the factory through the 8 plant tools, with Claude deciding."""
 
@@ -305,7 +325,7 @@ class FactoryAgent:
     def _advance_clock(self, state: MessagesState) -> dict:
         # One tick per completed turn: running jobs progress, finished jobs
         # pay out, and the state is logged to the history database.
-        self.tools.state.tick()
+        self.tools.plant.tick()
         return {}
 
     @staticmethod
@@ -412,14 +432,7 @@ class FactoryAgent:
             return "the turn failed"
         if any(e.kind == "refusal" for e in events):
             return "Claude declined the request"
-        state = self.tools.state
-        if not state.active_jobs and not state.inventory:
-            worn_out = state.machine_health < min(state.WEAR_PER_UNIT.values())
-            if worn_out and state.cash_balance < state.REPAIR_COST:
-                return "the machine is worn out and there isn't enough cash to repair it"
-            if state.cash_balance < state.UNIT_COST:
-                return "there isn't enough cash to start another job"
-        return None
+        return _stalled_reason(self.tools.plant)
 
     def history(
         self, user_id: str = "user_default", session_id: str = "session_default"

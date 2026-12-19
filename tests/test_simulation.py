@@ -1,4 +1,4 @@
-"""Tests for the factory simulation: the state engine reached through the plant tools."""
+"""Tests for the factory simulation: the emulated plant, through its interface and the tools."""
 
 import json
 import os
@@ -11,7 +11,9 @@ from unittest.mock import patch
 
 from digital_factory.agent.control import SYSTEM_INSTRUCTION_PATH
 from digital_factory.agent.tools import PlantTools
-from digital_factory.plant.emulated import FactoryState
+from digital_factory.plant.config import PlantConfig
+from digital_factory.plant.emulated import EmulatedPlant
+from digital_factory.plant.interface import Action, ActionResult, JobView, MachineView, MarketPoint
 
 
 class TestFactorySystem(unittest.TestCase):
@@ -19,7 +21,7 @@ class TestFactorySystem(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.db_path = os.path.join(tmp.name, "factory.db")
-        self.state = FactoryState(db_path=self.db_path)
+        self.state = EmulatedPlant(db_path=self.db_path)
         self.tools = PlantTools(self.state)
 
     def query(self, sql):
@@ -31,7 +33,8 @@ class TestFactorySystem(unittest.TestCase):
 
     def market(self, demand, price):
         """Fix the market at this demand and price for the ticks that follow."""
-        patcher = patch.object(self.state, "_market", lambda tick: {"demand": demand, "price": price})
+        point = MarketPoint(demand, price)
+        patcher = patch.object(self.state, "_market", lambda product, tick: point)
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -238,13 +241,14 @@ class TestFactorySystem(unittest.TestCase):
 
     def test_market_follows_a_daily_cycle(self):
         random.seed(0)
-        peak = [self.state._market(6) for _ in range(50)]  # sin peaks at tick 6 of 24
-        trough = [self.state._market(18) for _ in range(50)]
+        unit = self.state.product
+        peak = [self.state._market(unit, 6) for _ in range(50)]  # sin peaks at tick 6 of 24
+        trough = [self.state._market(unit, 18) for _ in range(50)]
 
-        self.assertTrue(all(5 <= m["demand"] <= 7 for m in peak))
-        self.assertTrue(all(1 <= m["demand"] <= 3 for m in trough))
-        self.assertTrue(all(m["price"] >= 165 for m in peak))
-        self.assertTrue(all(m["price"] <= 135 for m in trough))
+        self.assertTrue(all(5 <= m.demand <= 7 for m in peak))
+        self.assertTrue(all(1 <= m.demand <= 3 for m in trough))
+        self.assertTrue(all(m.price >= 165 for m in peak))
+        self.assertTrue(all(m.price <= 135 for m in trough))
 
     def test_financials(self):
         self.tools.start_job("ORDER_1", 4)
@@ -296,7 +300,7 @@ class TestFactorySystem(unittest.TestCase):
     def test_a_new_run_on_the_same_database_overwrites_earlier_ticks(self):
         self.state.tick()
 
-        restarted = FactoryState(db_path=self.db_path)
+        restarted = EmulatedPlant(db_path=self.db_path)
         restarted.cash_balance = 42.0
         restarted.tick()
 
@@ -305,8 +309,72 @@ class TestFactorySystem(unittest.TestCase):
         )
 
 
+class TestPlantInterface(unittest.TestCase):
+    """The emulated plant through `Plant`: actions, snapshots and forecasts."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.plant = EmulatedPlant(db_path=os.path.join(tmp.name, "factory.db"))
+
+    def test_apply_says_whether_the_plant_performed_or_refused_an_action(self):
+        start = Action("start_job", {"order_id": "ORDER_1", "qty": 4})
+        self.assertEqual(
+            self.plant.apply(start),
+            ActionResult(True, "Job ORDER_1 started. Cost: $200. Est. Duration: 5 ticks."),
+        )
+        self.assertEqual(
+            self.plant.apply(Action("start_job", {"order_id": "ORDER_2", "qty": 0})),
+            ActionResult(False, "Quantity must be at least 1."),
+        )
+        self.assertEqual(
+            self.plant.apply(Action("change_shift", {"shift": "NIGHT"})),
+            ActionResult(True, "Shift changed to NIGHT."),
+        )
+        self.assertFalse(self.plant.apply(Action("cancel_job", {"order_id": "NONE"})).ok)
+        self.assertEqual(
+            self.plant.apply(Action("sell_everything")),
+            ActionResult(False, "Unknown action: sell_everything."),
+        )
+
+    def test_snapshot_shows_the_state_of_the_line_its_jobs_and_stock(self):
+        self.plant.apply(Action("start_job", {"order_id": "ORDER_1", "qty": 4}))
+        self.plant.inventory = 3
+        self.plant.tick()
+
+        snapshot = self.plant.snapshot()
+
+        self.assertEqual(snapshot.tick, 1)
+        self.assertEqual(snapshot.shift, "DAY")
+        self.assertEqual(snapshot.cash, self.plant.cash_balance)
+        self.assertEqual(snapshot.stock, {"unit": self.plant.inventory})
+        self.assertEqual(
+            snapshot.machines,
+            (MachineView("line", 96.0, 4, 30, broken=False, current_product="unit"),),
+        )
+        self.assertEqual(snapshot.jobs, (JobView("ORDER_1", "unit", "line", 4, 4, 200),))
+        self.assertEqual(snapshot.last_tick, self.plant.last_tick)
+
+    def test_forecast_gives_a_market_point_per_tick_and_product(self):
+        self.plant.tick()
+
+        forecast = self.plant.forecast()
+
+        self.assertEqual(list(forecast), list(range(2, 10)))
+        for points in forecast.values():
+            self.assertEqual(list(points), ["unit"])
+            self.assertIsInstance(points["unit"], MarketPoint)
+
+    def test_the_simple_config_is_the_default(self):
+        self.assertEqual(self.plant.config, PlantConfig.simple())
+        self.assertTrue(self.plant.applies_actions)
+
+
 class TestDescriptionsMatchTheEngine(unittest.TestCase):
     """The rules Claude reads must state the numbers the engine uses."""
+
+    config = PlantConfig.simple()
+    product, machine = config.products[0], config.machines[0]
 
     def setUp(self):
         self.instruction = open(SYSTEM_INSTRUCTION_PATH).read()
@@ -316,38 +384,39 @@ class TestDescriptionsMatchTheEngine(unittest.TestCase):
         )
 
     def test_system_instruction_states_the_engine_numbers(self):
-        s = FactoryState
+        c, p, m = self.config, self.product, self.machine
         for fact in (
-            f"${s.UNIT_COST} per unit",
-            f"{s.JOB_DURATION} ticks later",
-            f"at most {s.LINE_CAPACITY} units in production",
-            f"${s.HOLDING_COST} per unit per tick",
-            f"${s.RUNNING_COST} per tick",
-            f"next {s.FORECAST_HORIZON} ticks",
-            f"cycle of {s.CYCLE_TICKS} ticks",
-            f"{s.WEAR_PER_UNIT['DAY']:g} health point on the day shift, "
-            f"{s.WEAR_PER_UNIT['NIGHT']:g} on the night shift",
-            f"repair costs ${s.REPAIR_COST}",
+            f"${p.unit_cost:g} per unit",
+            f"{p.job_duration} ticks later",
+            f"at most {m.capacity} units in production",
+            f"${p.holding_cost_per_tick:g} per unit per tick",
+            f"${c.running_cost_per_tick:g} per tick",
+            f"next {c.forecast_horizon} ticks",
+            f"cycle of {p.demand.cycle_ticks} ticks",
+            f"{m.wear_per_unit['DAY']:g} health point on the day shift, "
+            f"{m.wear_per_unit['NIGHT']:g} on the night shift",
+            f"repair costs ${m.repair_cost:g}",
         ):
             self.assertIn(fact, self.instruction)
 
     def test_tool_descriptions_state_the_engine_numbers(self):
-        s = FactoryState
+        c, p, m = self.config, self.product, self.machine
         for fact in (
-            f"${s.UNIT_COST} per unit",
-            f"{s.JOB_DURATION} ticks later",
-            f"at most {s.LINE_CAPACITY} units",
-            f"{s.WEAR_PER_UNIT['NIGHT']:g} health points instead of {s.WEAR_PER_UNIT['DAY']:g}",
-            f"next {s.FORECAST_HORIZON} ticks",
+            f"${p.unit_cost:g} per unit",
+            f"{p.job_duration} ticks later",
+            f"at most {m.capacity} units",
+            f"{m.wear_per_unit['NIGHT']:g} health points instead of {m.wear_per_unit['DAY']:g}",
+            f"next {c.forecast_horizon} ticks",
         ):
             self.assertIn(fact, self.docs)
 
     def test_stated_demand_and_price_ranges_hold(self):
-        s = FactoryState
+        d = self.product.demand
         low, high = map(int, re.search(r"demand between about (\d+) and (\d+)", self.instruction).groups())
-        self.assertEqual((low, high), (s.BASE_DEMAND - s.DEMAND_SWING - 1, s.BASE_DEMAND + s.DEMAND_SWING + 1))
+        self.assertEqual((low, high), (d.base - d.swing - d.noise, d.base + d.swing + d.noise))
         low, high = map(int, re.search(r"between \$(\d+) and \$(\d+)", self.instruction).groups())
-        self.assertEqual((low, high), (s.BASE_PRICE - s.PRICE_SWING - 5, s.BASE_PRICE + s.PRICE_SWING + 5))
+        spread = d.price_swing + d.price_noise
+        self.assertEqual((low, high), (d.base_price - spread, d.base_price + spread))
 
 
 if __name__ == "__main__":

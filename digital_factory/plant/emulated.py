@@ -4,8 +4,19 @@ import math
 import random
 from typing import Dict, List, Any
 
+from digital_factory.plant.config import MachineConfig, PlantConfig, ProductConfig
+from digital_factory.plant.interface import (
+    ACTION_KINDS,
+    Action,
+    ActionResult,
+    JobView,
+    MachineView,
+    MarketPoint,
+    Snapshot,
+)
 
-class FactoryState:
+
+class EmulatedPlant:
     """
     The emulated plant: one production line, its stock and its cash.
 
@@ -21,30 +32,25 @@ class FactoryState:
 
     An action that would break one of the plant's hard constraints (cash, line
     capacity, machine health) is refused, with a message saying why.
+
+    Its numbers come from its config (`PlantConfig.simple()` by default). It
+    runs one machine and one product for now.
     """
 
-    STARTING_CASH = 5000.0
-    UNIT_COST = 50  # $ of materials per unit, paid when a job starts
-    JOB_DURATION = 5  # ticks from starting a job to its finished units
-    LINE_CAPACITY = 30  # units the line can have in production at once
-    RUNNING_COST = 300  # $ per tick for wages, power and rent, busy or idle
-    HOLDING_COST = 2  # $ per unsold unit in stock, per tick
-    REPAIR_COST = 200  # $ per machine repair, back to 100% health
-    WEAR_PER_UNIT = {"DAY": 1.0, "NIGHT": 1.6}  # machine health lost per unit started
-    FORECAST_HORIZON = 8  # ticks covered by the market forecast
+    applies_actions = True
 
-    # The market follows a daily cycle: demand and price rise and fall together.
-    CYCLE_TICKS = 24
-    BASE_PRICE = 150.0
-    PRICE_SWING = 20.0
-    BASE_DEMAND = 4  # units per tick
-    DEMAND_SWING = 2
+    def __init__(self, config: PlantConfig | None = None, db_path: str = "factory.db"):
+        self.config = config or PlantConfig.simple()
+        if len(self.config.products) != 1 or len(self.config.machines) != 1:
+            raise ValueError("The emulated plant runs exactly one product and one machine.")
+        self.product: ProductConfig = self.config.products[0]
+        self.machine: MachineConfig = self.config.machines[0]
 
-    def __init__(self, db_path: str = "factory.db"):
         # --- Core State Variables ---
         self.inventory = 0  # Finished units in stock, not yet sold
-        self.cash_balance = self.STARTING_CASH
+        self.cash_balance = self.config.starting_cash
         self.machine_health = 100.0  # % (0-100)
+        self.last_product: str | None = None  # the product of the last job started
 
         # --- Time & Workforce ---
         self.factory_clock = 0  # Ticks (1 tick = 1 hour approx)
@@ -144,98 +150,122 @@ class FactoryState:
         except Exception as e:
             self.logger.error(f"Failed to log job: {e}")
 
+    # --- Actions: the write-back path ---
+    def apply(self, action: Action) -> ActionResult:
+        """Perform an action, or refuse it with a message saying why.
+
+        Each kind of action is handled by the method of the same name with a
+        leading underscore, called with the action's arguments.
+        """
+        if action.kind not in ACTION_KINDS:
+            return ActionResult(False, f"Unknown action: {action.kind}.")
+        return getattr(self, f"_{action.kind}")(**action.args)
+
     # --- 1. Maintenance Logic ---
-    def repair_machine(self) -> str:
-        cost = self.REPAIR_COST
+    def _repair_machine(self) -> ActionResult:
+        cost = self.machine.repair_cost
         if self.cash_balance >= cost:
             self.cash_balance -= cost
             self.machine_health = 100.0
-            return f"Machine repaired. Cost: ${cost}. Health: 100%."
+            return ActionResult(True, f"Machine repaired. Cost: ${cost}. Health: 100%.")
         else:
-            return "Insufficient funds for repair."
+            return ActionResult(False, "Insufficient funds for repair.")
 
     # --- 2. Production Logic ---
     def units_in_production(self) -> int:
         return sum(job["qty"] for job in self.active_jobs)
 
-    def start_job(self, job_id: str, qty: int) -> str:
+    def _start_refusal(self, qty: int) -> str | None:
+        """Why a job of `qty` units can't start now, or None if it can."""
         if qty < 1:
             return "Quantity must be at least 1."
 
         in_production = self.units_in_production()
-        free = self.LINE_CAPACITY - in_production
+        capacity = self.machine.capacity
+        free = capacity - in_production
         if qty > free:
             return (
-                f"Not enough line capacity: {in_production} of {self.LINE_CAPACITY} units "
+                f"Not enough line capacity: {in_production} of {capacity} units "
                 f"are already in production, so at most {free} more can start now."
             )
 
-        total_cost = self.UNIT_COST * qty
-        if self.cash_balance < total_cost:
+        if self.cash_balance < self.product.unit_cost * qty:
             return "Insufficient funds to start job."
         if self.machine_health <= 0:
             return "Machine broken. Cannot start job."
 
         # The machine wears with every unit it makes, more on the night shift.
-        wear = round(qty * self.WEAR_PER_UNIT[self.current_shift], 1)
+        wear = self._wear(qty)
         if wear > self.machine_health:
             return (
                 f"Machine health too low: {qty} units would wear it by {wear:g} points "
                 f"and it has {self.machine_health:g} left. Repair it or start fewer units."
             )
+        return None
 
+    def _wear(self, qty: int) -> float:
+        return round(qty * self.machine.wear_per_unit[self.current_shift], 1)
+
+    def _start_job(self, order_id: str, qty: int) -> ActionResult:
+        refusal = self._start_refusal(qty)
+        if refusal:
+            return ActionResult(False, refusal)
+
+        total_cost = self.product.unit_cost * qty
+        duration = self.product.job_duration
         self.cash_balance -= total_cost
-        self.machine_health = round(self.machine_health - wear, 1)
+        self.machine_health = round(self.machine_health - self._wear(qty), 1)
+        self.last_product = self.product.name
         job = {
-            "id": job_id,
+            "id": order_id,
             "qty": qty,
             "start_tick": self.factory_clock,
-            "duration": self.JOB_DURATION,
+            "duration": duration,
             "cost": total_cost,
         }
         self.active_jobs.append(job)
         self._log_job(job, "STARTED")
-        return f"Job {job_id} started. Cost: ${total_cost}. Est. Duration: {self.JOB_DURATION} ticks."
+        return ActionResult(
+            True, f"Job {order_id} started. Cost: ${total_cost}. Est. Duration: {duration} ticks."
+        )
 
-    def cancel_job(self, job_id: str) -> str:
+    def _cancel_job(self, order_id: str) -> ActionResult:
         for job in self.active_jobs:
-            if job['id'] == job_id:
+            if job['id'] == order_id:
                 self.active_jobs.remove(job)
                 # No refund in this strict model
                 self._log_job(job, "CANCELLED")
-                return f"Job {job_id} cancelled."
-        return "Job not found."
+                return ActionResult(True, f"Job {order_id} cancelled.")
+        return ActionResult(False, "Job not found.")
 
     # --- 3. Workforce Logic ---
-    def change_shift(self, new_shift: str) -> str:
-        if new_shift in ["DAY", "NIGHT"]:
-            self.current_shift = new_shift
-            return f"Shift changed to {new_shift}."
-        return "Invalid shift. Use DAY or NIGHT."
+    def _change_shift(self, shift: str) -> ActionResult:
+        if shift in ["DAY", "NIGHT"]:
+            self.current_shift = shift
+            return ActionResult(True, f"Shift changed to {shift}.")
+        return ActionResult(False, "Invalid shift. Use DAY or NIGHT.")
 
     # --- 4. Market Logic (Dynamic) ---
-    def _market(self, tick: int) -> Dict[str, Any]:
-        """Demand and price for one tick: the daily cycle plus some noise.
+    def _market(self, product: ProductConfig, tick: int) -> MarketPoint:
+        """Demand and price of a product at one tick: the daily cycle plus some noise.
 
         Each call draws its own noise, so a forecast and what the market
         actually does at that tick differ a little, like a real forecast.
         """
-        cycle = math.sin(tick * (2 * math.pi / self.CYCLE_TICKS))
-        demand = round(self.BASE_DEMAND + cycle * self.DEMAND_SWING + random.randint(-1, 1))
-        price = self.BASE_PRICE + cycle * self.PRICE_SWING + random.uniform(-5, 5)
-        return {"demand": max(0, demand), "price": round(price, 2)}
+        d = product.demand
+        cycle = math.sin(tick * (2 * math.pi / d.cycle_ticks))
+        demand = round(d.base + cycle * d.swing + random.randint(-d.noise, d.noise))
+        price = d.base_price + cycle * d.price_swing + random.uniform(-d.price_noise, d.price_noise)
+        return MarketPoint(demand=max(0, demand), price=round(price, 2))
 
-    def get_market_forecast(self, horizon: int = None) -> Dict[str, Dict[str, Any]]:
+    def forecast(self) -> dict[int, dict[str, MarketPoint]]:
         """Forecast demand (units buyers will take) and unit price for the coming ticks."""
-        horizon = horizon or self.FORECAST_HORIZON
-        # Tick numbers as strings, for JSON.
-        return {
-            str(self.factory_clock + t): self._market(self.factory_clock + t)
-            for t in range(1, horizon + 1)
-        }
+        ticks = range(self.factory_clock + 1, self.factory_clock + self.config.forecast_horizon + 1)
+        products = self.config.products
+        return {tick: {p.name: self._market(p, tick) for p in products} for tick in ticks}
 
     # --- Core Simulation Loop ---
-    def tick(self):
+    def tick(self) -> None:
         """
         Advances the simulation by one time step: jobs progress, finished units
         go into stock, stock sells up to this tick's demand, costs are paid,
@@ -254,32 +284,66 @@ class FactoryState:
 
         # Buyers take what they want this tick, as far as the stock goes; the
         # rest of the demand is lost.
-        market = self._market(self.factory_clock)
-        sold = min(self.inventory, market["demand"])
-        revenue = round(sold * market["price"], 2)
+        market = self._market(self.product, self.factory_clock)
+        sold = min(self.inventory, market.demand)
+        revenue = round(sold * market.price, 2)
         self.inventory -= sold
         self.cash_balance += revenue
 
         # Running costs are due every tick; storage for what is left unsold.
-        holding_cost = self.HOLDING_COST * self.inventory
-        self.cash_balance -= self.RUNNING_COST + holding_cost
+        running_cost = self.config.running_cost_per_tick
+        holding_cost = self.product.holding_cost_per_tick * self.inventory
+        self.cash_balance -= running_cost + holding_cost
 
         self.last_tick = {
             "tick": self.factory_clock,
-            "demand": market["demand"],
-            "price": market["price"],
+            "demand": market.demand,
+            "price": market.price,
             "units_sold": sold,
             "revenue": revenue,
-            "running_cost": self.RUNNING_COST,
+            "running_cost": running_cost,
             "holding_cost": holding_cost,
         }
         self._log_state()
 
-    def get_status(self) -> str:
+    # --- State feed ---
+    def snapshot(self) -> Snapshot:
+        """The plant's current state."""
+        machine = MachineView(
+            name=self.machine.name,
+            health=self.machine_health,
+            in_production=self.units_in_production(),
+            capacity=self.machine.capacity,
+            broken=self.machine_health <= 0,
+            current_product=self.last_product,
+        )
+        jobs = tuple(
+            JobView(
+                id=job["id"],
+                product=self.product.name,
+                machine=self.machine.name,
+                qty=job["qty"],
+                ticks_left=job["duration"],
+                cost=job["cost"],
+            )
+            for job in self.active_jobs
+        )
+        return Snapshot(
+            tick=self.factory_clock,
+            shift=self.current_shift,
+            cash=self.cash_balance,
+            stock={self.product.name: self.inventory},
+            machines=(machine,),
+            jobs=jobs,
+            last_tick=dict(self.last_tick),
+        )
+
+    def status_text(self) -> str:
+        """The one-line status Claude and the command line read."""
         status = (
             f"Tick: {self.factory_clock} | Shift: {self.current_shift} | "
             f"Cash: ${self.cash_balance:.2f} | Stock: {self.inventory} units unsold | "
-            f"In production: {self.units_in_production()} of {self.LINE_CAPACITY} units | "
+            f"In production: {self.units_in_production()} of {self.machine.capacity} units | "
             f"Health: {self.machine_health:g}% | Active Jobs: {len(self.active_jobs)}"
         )
         last = self.last_tick
@@ -291,16 +355,16 @@ class FactoryState:
             )
         return status
 
-    def get_financials(self) -> Dict[str, float]:
+    def financials(self) -> Dict[str, float]:
         """Returns the cash balance and the factory's cost structure."""
         return {
             "Cash Balance": self.cash_balance,
-            "Unit Cost": self.UNIT_COST,
-            "Typical Unit Price": self.BASE_PRICE,
-            "Running Cost per Tick": self.RUNNING_COST,
-            "Holding Cost per Unsold Unit per Tick": self.HOLDING_COST,
-            "Repair Cost": self.REPAIR_COST,
-            "Line Capacity (units in production at once)": self.LINE_CAPACITY,
+            "Unit Cost": self.product.unit_cost,
+            "Typical Unit Price": self.product.demand.base_price,
+            "Running Cost per Tick": self.config.running_cost_per_tick,
+            "Holding Cost per Unsold Unit per Tick": self.product.holding_cost_per_tick,
+            "Repair Cost": self.machine.repair_cost,
+            "Line Capacity (units in production at once)": self.machine.capacity,
             "Units in Production": self.units_in_production(),
         }
 

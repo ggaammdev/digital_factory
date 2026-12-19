@@ -11,7 +11,7 @@ from langchain_core.messages import AIMessage
 
 from digital_factory.agent.control import FactoryAgent, is_autopilot
 from digital_factory.agent.tools import PlantTools
-from digital_factory.plant.emulated import FactoryState
+from digital_factory.plant.emulated import EmulatedPlant
 from digital_factory.ui.cli import parse_autopilot_command, run_autopilot
 from tests.test_agent import SYSTEM, ScriptedChatModel, tool_call
 
@@ -32,7 +32,7 @@ class TestCliAutopilot(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.state = FactoryState(db_path=os.path.join(tmp.name, "factory.db"))
+        self.state = EmulatedPlant(db_path=os.path.join(tmp.name, "factory.db"))
 
     def run_autopilot(self, llm, ticks):
         self.llm = llm

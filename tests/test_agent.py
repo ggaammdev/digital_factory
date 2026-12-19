@@ -41,7 +41,8 @@ from digital_factory.agent.control import (
     make_claude,
 )
 from digital_factory.agent.tools import PlantTools
-from digital_factory.plant.emulated import FactoryState
+from digital_factory.plant.emulated import EmulatedPlant
+from digital_factory.plant.interface import MarketPoint
 
 SYSTEM = "You are the factory manager."
 
@@ -98,7 +99,7 @@ class TestFactoryAgent(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.state = FactoryState(db_path=os.path.join(self.tmp.name, "factory.db"))
+        self.state = EmulatedPlant(db_path=os.path.join(self.tmp.name, "factory.db"))
 
     def make_agent(self, replies):
         self.llm = ScriptedChatModel(replies=replies)
@@ -217,7 +218,7 @@ class TestFactoryAgent(unittest.TestCase):
         self.assertEqual(self.state.factory_clock, 2)
 
     def test_job_finishes_five_turns_after_it_starts_and_its_units_sell(self):
-        self.state._market = lambda tick: {"demand": 3, "price": 150.0}
+        self.state._market = lambda product, tick: MarketPoint(3, 150.0)
         replies = [
             tool_call("start_job", {"order_id": "ORDER_1", "qty": 4}),
             AIMessage(content="Started ORDER_1."),
@@ -250,10 +251,10 @@ class TestFactoryAgent(unittest.TestCase):
         self.assertEqual(self.state.factory_clock, 0)
 
     def test_failing_tool_is_reported_to_the_model_and_session_survives(self):
-        def broken():
+        def broken(action):
             raise RuntimeError("sensor offline")
 
-        self.state.repair_machine = broken
+        self.state.apply = broken
         agent = self.make_agent(
             [
                 tool_call("repair_machine", {}),
@@ -313,7 +314,7 @@ class TestStreamMessage(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.state = FactoryState(db_path=os.path.join(tmp.name, "factory.db"))
+        self.state = EmulatedPlant(db_path=os.path.join(tmp.name, "factory.db"))
 
     def make_agent(self, replies):
         self.llm = ScriptedChatModel(replies=replies)
@@ -342,7 +343,7 @@ class TestStreamMessage(unittest.TestCase):
         self.assertEqual(self.state.factory_clock, 1)
 
     def test_failing_tool_is_streamed_as_an_error_result(self):
-        self.state.repair_machine = lambda: 1 / 0
+        self.state.apply = lambda action: 1 / 0
         agent = self.make_agent(
             [tool_call("repair_machine", {}), AIMessage(content="It failed.")]
         )
@@ -393,7 +394,7 @@ class TestAutopilot(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.state = FactoryState(db_path=os.path.join(tmp.name, "factory.db"))
+        self.state = EmulatedPlant(db_path=os.path.join(tmp.name, "factory.db"))
         self.agent = FactoryAgent(PlantTools(self.state), SYSTEM, llm=ScriptedChatModel(replies=[]))
 
     def test_prompt_names_the_tick_and_the_run_length(self):
@@ -518,7 +519,7 @@ class TestClaudeRequests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.state = FactoryState(db_path=os.path.join(tmp.name, "factory.db"))
+        self.state = EmulatedPlant(db_path=os.path.join(tmp.name, "factory.db"))
 
     def make_agent(self, replies):
         self.api = MockClaudeAPI(replies)

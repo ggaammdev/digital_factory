@@ -114,7 +114,7 @@ class TestChatApp(unittest.TestCase):
 
     def test_health_meter_shows_warning_and_critical_states(self):
         app = self.run_app([])
-        factory = app.session_state["factory"]
+        factory = app.session_state["plant"]
 
         factory.machine_health = 40.0
         app.run()
@@ -201,7 +201,7 @@ class TestChatApp(unittest.TestCase):
 
     def test_autopilot_stops_when_the_factory_cannot_do_anything(self):
         app = self.run_app([AIMessage(content="Too little cash to start a job.")] * 3)
-        app.session_state["factory"].cash_balance = 30.0
+        app.session_state["plant"].cash_balance = 30.0
 
         self.start_autopilot(app, 3)
 
