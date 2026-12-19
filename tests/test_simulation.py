@@ -13,6 +13,7 @@ from digital_factory.agent.control import SYSTEM_INSTRUCTION_PATH
 from digital_factory.agent.tools import PlantTools
 from digital_factory.plant.config import PlantConfig
 from digital_factory.plant.emulated import EmulatedPlant
+from digital_factory.plant.history import History
 from digital_factory.plant.interface import Action, ActionResult, JobView, MachineView, MarketPoint
 
 
@@ -21,7 +22,7 @@ class TestFactorySystem(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.db_path = os.path.join(tmp.name, "factory.db")
-        self.state = EmulatedPlant(db_path=self.db_path)
+        self.state = EmulatedPlant(history=History(self.db_path))
         self.tools = PlantTools(self.state)
 
     def query(self, sql):
@@ -300,7 +301,7 @@ class TestFactorySystem(unittest.TestCase):
     def test_a_new_run_on_the_same_database_overwrites_earlier_ticks(self):
         self.state.tick()
 
-        restarted = EmulatedPlant(db_path=self.db_path)
+        restarted = EmulatedPlant(history=History(self.db_path))
         restarted.cash_balance = 42.0
         restarted.tick()
 
@@ -313,9 +314,7 @@ class TestPlantInterface(unittest.TestCase):
     """The emulated plant through `Plant`: actions, snapshots and forecasts."""
 
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.plant = EmulatedPlant(db_path=os.path.join(tmp.name, "factory.db"))
+        self.plant = EmulatedPlant()
 
     def test_apply_says_whether_the_plant_performed_or_refused_an_action(self):
         start = Action("start_job", {"order_id": "ORDER_1", "qty": 4})

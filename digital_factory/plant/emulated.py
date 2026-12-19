@@ -1,10 +1,10 @@
 import logging
-import sqlite3
 import math
 import random
 from typing import Dict, List, Any
 
 from digital_factory.plant.config import MachineConfig, PlantConfig, ProductConfig
+from digital_factory.plant.history import History
 from digital_factory.plant.interface import (
     ACTION_KINDS,
     Action,
@@ -28,7 +28,8 @@ class EmulatedPlant:
     into stock. The stock sells only as far as that hour's demand goes, at that
     hour's price; what doesn't sell waits in stock and costs storage. Then the
     factory pays its running costs (wages, power, rent), whether or not the
-    line is busy. State is logged to a SQLite history database.
+    line is busy. Given a `History`, it logs its state and jobs there; given
+    none, it writes nothing.
 
     An action that would break one of the plant's hard constraints (cash, line
     capacity, machine health) is refused, with a message saying why.
@@ -39,7 +40,7 @@ class EmulatedPlant:
 
     applies_actions = True
 
-    def __init__(self, config: PlantConfig | None = None, db_path: str = "factory.db"):
+    def __init__(self, config: PlantConfig | None = None, history: History | None = None):
         self.config = config or PlantConfig.simple()
         if len(self.config.products) != 1 or len(self.config.machines) != 1:
             raise ValueError("The emulated plant runs exactly one product and one machine.")
@@ -62,93 +63,23 @@ class EmulatedPlant:
         # What happened in the most recent tick: sales and costs.
         self.last_tick: Dict[str, Any] = {}
 
-        # --- Database ---
-        self.db_path = db_path
-        self._init_db()
+        # --- History: None for a plant that writes nothing ---
+        self.history = history
 
         logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
         self.logger = logging.getLogger(__name__)
 
-    def _init_db(self):
-        """Initialize the SQLite database and tables."""
-        try:
-            with sqlite3.connect(self.db_path) as conn:
-                cursor = conn.cursor()
+    def _log_state(self) -> None:
+        """Log the state at the end of a tick to the history, if there is one."""
+        if self.history is not None:
+            self.history.log_state(self.snapshot())
 
-                # History Table: Logs state at every tick
-                cursor.execute('''
-                    CREATE TABLE IF NOT EXISTS factory_history (
-                        tick INTEGER PRIMARY KEY,
-                        cash_balance REAL,
-                        inventory INTEGER,
-                        machine_health REAL,
-                        active_jobs_count INTEGER,
-                        shift TEXT
-                    )
-                ''')
-
-                # Jobs Table: Logs job details. Units are sold from the shared
-                # stock, so a job's revenue isn't tracked: see sales_history.
-                cursor.execute('''
-                    CREATE TABLE IF NOT EXISTS job_history (
-                        job_id TEXT PRIMARY KEY,
-                        start_tick INTEGER,
-                        end_tick INTEGER,
-                        status TEXT,
-                        revenue REAL,
-                        cost REAL
-                    )
-                ''')
-
-                # Sales Table: what each tick's market wanted, sold and cost
-                cursor.execute('''
-                    CREATE TABLE IF NOT EXISTS sales_history (
-                        tick INTEGER PRIMARY KEY,
-                        demand INTEGER,
-                        price REAL,
-                        units_sold INTEGER,
-                        revenue REAL,
-                        running_cost REAL,
-                        holding_cost REAL
-                    )
-                ''')
-                conn.commit()
-        except Exception as e:
-            self.logger.error(f"Database initialization failed: {e}")
-
-    def _log_state(self):
-        """Logs the current state to the database."""
-        try:
-            with sqlite3.connect(self.db_path) as conn:
-                cursor = conn.cursor()
-                # Every run restarts the clock at 0, so a tick logged by an
-                # earlier run is replaced rather than rejected as a duplicate.
-                cursor.execute('''
-                    INSERT OR REPLACE INTO factory_history (tick, cash_balance, inventory, machine_health, active_jobs_count, shift)
-                    VALUES (?, ?, ?, ?, ?, ?)
-                ''', (self.factory_clock, self.cash_balance, self.inventory, self.machine_health, len(self.active_jobs), self.current_shift))
-                cursor.execute('''
-                    INSERT OR REPLACE INTO sales_history (tick, demand, price, units_sold, revenue, running_cost, holding_cost)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
-                ''', tuple(self.last_tick[key] for key in (
-                    "tick", "demand", "price", "units_sold", "revenue", "running_cost", "holding_cost")))
-                conn.commit()
-        except Exception as e:
-            self.logger.error(f"Failed to log state: {e}")
-
-    def _log_job(self, job: Dict, status: str):
-        """Logs a job update to the database."""
-        try:
-            with sqlite3.connect(self.db_path) as conn:
-                cursor = conn.cursor()
-                # Upsert job (Insert or Replace if exists)
-                cursor.execute('''
-                    INSERT OR REPLACE INTO job_history (job_id, start_tick, end_tick, status, revenue, cost)
-                    VALUES (?, ?, ?, ?, ?, ?)
-                ''', (job['id'], job['start_tick'], self.factory_clock, status, job.get('revenue', 0), job.get('cost', 0)))
-                conn.commit()
-        except Exception as e:
-            self.logger.error(f"Failed to log job: {e}")
+    def _log_job(self, job: Dict, status: str) -> None:
+        """Log a job's new status to the history, if there is one."""
+        if self.history is not None:
+            self.history.log_job(
+                job["id"], job["start_tick"], self.factory_clock, status, job["cost"]
+            )
 
     # --- Actions: the write-back path ---
     def apply(self, action: Action) -> ActionResult:

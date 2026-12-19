@@ -324,7 +324,7 @@ class FactoryAgent:
 
     def _advance_clock(self, state: MessagesState) -> dict:
         # One tick per completed turn: running jobs progress, finished jobs
-        # pay out, and the state is logged to the history database.
+        # pay out, and the plant logs its state to its history, if it keeps one.
         self.tools.plant.tick()
         return {}
 

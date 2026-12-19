@@ -1,9 +1,7 @@
 """Tests for the CLI's autopilot, with the scripted chat model from test_agent."""
 
 import io
-import os
 import signal
-import tempfile
 import unittest
 from contextlib import redirect_stdout
 
@@ -30,9 +28,7 @@ class InterruptedChatModel(ScriptedChatModel):
 
 class TestCliAutopilot(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.state = EmulatedPlant(db_path=os.path.join(tmp.name, "factory.db"))
+        self.state = EmulatedPlant()
 
     def run_autopilot(self, llm, ticks):
         self.llm = llm

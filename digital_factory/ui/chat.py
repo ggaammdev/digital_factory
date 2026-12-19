@@ -39,6 +39,7 @@ from digital_factory.agent.control import (
 )
 from digital_factory.agent.tools import PlantTools
 from digital_factory.plant.emulated import EmulatedPlant
+from digital_factory.plant.history import History
 from digital_factory.plant.interface import Snapshot
 
 # Each autopilot tick is a billed Claude turn, so a run is capped.
@@ -139,7 +140,7 @@ def theme() -> dict:
 
 def start_new_session() -> None:
     """A fresh factory, agent and conversation for this browser session."""
-    plant = EmulatedPlant()
+    plant = EmulatedPlant(history=History("factory.db"))
     instruction = load_system_instruction()
     snapshot = plant.snapshot()
     st.session_state.plant = plant

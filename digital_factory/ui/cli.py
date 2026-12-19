@@ -11,6 +11,7 @@ from digital_factory.agent.control import (
 )
 from digital_factory.agent.tools import PlantTools
 from digital_factory.plant.emulated import EmulatedPlant
+from digital_factory.plant.history import History
 
 AUTOPILOT_HELP = "Type 'autopilot N' to let the agent run the factory on its own for N ticks."
 
@@ -95,8 +96,8 @@ def main():
 
     print("Initializing Digital Factory...")
 
-    # 1. Initialize the emulated plant
-    plant = EmulatedPlant()
+    # 1. Initialize the emulated plant, which logs its history to factory.db
+    plant = EmulatedPlant(history=History("factory.db"))
 
     # 2. Initialize Tools
     tools = PlantTools(plant)

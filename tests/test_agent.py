@@ -6,9 +6,7 @@ factory, tool results going back to the model, and per-session memory.
 """
 
 import json
-import os
 import re
-import tempfile
 import time
 import unittest
 from typing import Any, List
@@ -97,9 +95,7 @@ def tool_call(name: str, args: dict, call_id: str = "call_1") -> AIMessage:
 
 class TestFactoryAgent(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.state = EmulatedPlant(db_path=os.path.join(self.tmp.name, "factory.db"))
+        self.state = EmulatedPlant()
 
     def make_agent(self, replies):
         self.llm = ScriptedChatModel(replies=replies)
@@ -312,9 +308,7 @@ class TestFactoryAgent(unittest.TestCase):
 
 class TestStreamMessage(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.state = EmulatedPlant(db_path=os.path.join(tmp.name, "factory.db"))
+        self.state = EmulatedPlant()
 
     def make_agent(self, replies):
         self.llm = ScriptedChatModel(replies=replies)
@@ -392,9 +386,7 @@ class TestStreamMessage(unittest.TestCase):
 
 class TestAutopilot(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.state = EmulatedPlant(db_path=os.path.join(tmp.name, "factory.db"))
+        self.state = EmulatedPlant()
         self.agent = FactoryAgent(PlantTools(self.state), SYSTEM, llm=ScriptedChatModel(replies=[]))
 
     def test_prompt_names_the_tick_and_the_run_length(self):
@@ -517,9 +509,7 @@ class TestClaudeRequests(unittest.TestCase):
     """The real Claude model class, against a mocked API: what each request carries."""
 
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.state = EmulatedPlant(db_path=os.path.join(tmp.name, "factory.db"))
+        self.state = EmulatedPlant()
 
     def make_agent(self, replies):
         self.api = MockClaudeAPI(replies)
