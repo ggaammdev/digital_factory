@@ -249,10 +249,10 @@ class TestFactorySystem(unittest.TestCase):
         json.dumps(forecast)  # must be serializable to reach the model
 
     def test_market_follows_a_daily_cycle(self):
-        self.state._rng.seed(0)
+        plants = [EmulatedPlant(seed=seed) for seed in range(50)]
         unit = self.state.product
-        peak = [self.state._market(unit, 6) for _ in range(50)]  # sin peaks at tick 6 of 24
-        trough = [self.state._market(unit, 18) for _ in range(50)]
+        peak = [p._market(unit, 6) for p in plants]  # sin peaks at tick 6 of 24
+        trough = [p._market(unit, 18) for p in plants]
 
         self.assertTrue(all(5 <= m.demand <= 7 for m in peak))
         self.assertTrue(all(1 <= m.demand <= 3 for m in trough))
@@ -375,6 +375,56 @@ class TestPlantInterface(unittest.TestCase):
     def test_the_simple_config_is_the_default(self):
         self.assertEqual(self.plant.config, PlantConfig.simple())
         self.assertTrue(self.plant.applies_actions)
+
+
+class TestSeed(unittest.TestCase):
+    """A seed fixes everything random about a plant, whatever anyone asks it."""
+
+    def market_series(self, seed, ask_forecast=False, ticks=72):
+        """The demand and price of each tick, asking for the forecast between ticks if told to."""
+        plant = EmulatedPlant(seed=seed)
+        series = []
+        for _ in range(ticks):
+            if ask_forecast:
+                plant.forecast()
+                plant.forecast()
+            plant.tick()
+            series.append((plant.last_tick["demand"], plant.last_tick["price"]))
+        return series
+
+    def test_the_same_seed_gives_the_same_market_whether_or_not_anyone_asks_for_a_forecast(self):
+        self.assertEqual(self.market_series(7), self.market_series(7, ask_forecast=True))
+
+    def test_asking_for_the_forecast_twice_in_a_tick_gives_the_same_numbers(self):
+        plant = EmulatedPlant(seed=7)
+        plant.tick()
+
+        self.assertEqual(plant.forecast(), plant.forecast())
+
+    def test_two_seeds_give_different_markets(self):
+        self.assertNotEqual(self.market_series(7), self.market_series(8))
+
+    def test_the_stated_demand_and_price_ranges_hold_for_the_market_and_the_forecast(self):
+        d = PlantConfig.simple().products[0].demand
+        spread = d.price_swing + d.price_noise
+        for seed in range(3):
+            plant = EmulatedPlant(seed=seed)
+            points = []
+            for _ in range(72):
+                points += [tick["unit"] for tick in plant.forecast().values()]
+                plant.tick()
+                points.append(MarketPoint(plant.last_tick["demand"], plant.last_tick["price"]))
+            for point in points:
+                self.assertTrue(
+                    d.base - d.swing - d.noise <= point.demand <= d.base + d.swing + d.noise
+                )
+                self.assertTrue(d.base_price - spread <= point.price <= d.base_price + spread)
+
+    def test_without_a_seed_the_plant_takes_one_from_os_urandom_and_keeps_it(self):
+        with patch("os.urandom", return_value=bytes([0, 0, 1, 2])):
+            plant = EmulatedPlant()
+
+        self.assertEqual(plant.seed, 258)
 
 
 class TestDescriptionsMatchTheEngine(unittest.TestCase):

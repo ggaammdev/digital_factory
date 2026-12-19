@@ -102,6 +102,13 @@ def main() -> None:
         metavar="TICKS",
         help="let the agent run the factory on its own for this many ticks before the prompt",
     )
+    parser.add_argument(
+        "--seed",
+        type=int,
+        metavar="N",
+        help="seed for the emulated plant: the same seed gives the same demand and prices "
+        "(default: a new random seed)",
+    )
     args = parser.parse_args()
     if args.autopilot is not None and args.autopilot < 1:
         parser.error("--autopilot needs at least 1 tick")
@@ -109,7 +116,7 @@ def main() -> None:
     print("Initializing Digital Factory...")
 
     # 1. Initialize the emulated plant, which logs its history to factory.db
-    plant = EmulatedPlant(history=History("factory.db"))
+    plant = EmulatedPlant(seed=args.seed, history=History("factory.db"))
 
     # 2. Initialize Tools
     tools = PlantTools(plant)
@@ -126,6 +133,7 @@ def main() -> None:
 
     print("\n--- Digital Factory Ready ---")
     print(f"Session ID: {session_id}")
+    print(f"Seed: {plant.seed}")
     print("Type 'exit' to quit.")
     print("Type 'status' to see the raw state engine status.")
     print(AUTOPILOT_HELP)

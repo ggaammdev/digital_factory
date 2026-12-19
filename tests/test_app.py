@@ -252,15 +252,22 @@ class TestChatApp(unittest.TestCase):
         self.assertIn("Started nothing this tick.", [m.value for m in app.markdown])
         self.assertEqual(self.metric(app, "Tick"), "1")
 
+    def seed(self, app):
+        """The seed the sidebar shows in small print."""
+        return next(c.value for c in app.sidebar.caption if c.value.startswith("Seed: "))
+
     def test_new_session_resets_the_factory_and_chat(self):
         app = self.run_app([AIMessage(content="Noted.")])
         self.send(app, "hello")
         self.assertEqual(self.metric(app, "Tick"), "1")
+        seed = self.seed(app)
+        self.assertEqual(seed, f"Seed: {app.session_state.plant.seed}")
 
         next(b for b in app.button if b.label == "New session").click().run()
 
         self.assertEqual(self.metric(app, "Tick"), "0")
         self.assertEqual(len(app.chat_message), 0)
+        self.assertNotEqual(self.seed(app), seed)  # a new session picks a new seed
 
 
 if __name__ == "__main__":

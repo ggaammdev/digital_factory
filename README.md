@@ -8,11 +8,11 @@ Today the loop runs against an **emulated plant**: a simulated factory that stan
 
 - **Control logic**: Claude (Opus 5.5 by default) through LangChain, running as a LangGraph tool-calling loop. It acts as the plant's operational policy: what to produce, when to repair, which shift to run.
 - **Emulated plant**: A Python simulation of a factory (the state engine), with a production line of limited capacity, sales limited by each hour's demand, unsold stock, and running costs every tick. It enforces the plant's hard constraints (cash, line capacity, machine health): a decision the plant couldn't carry out is refused, not applied.
-- **Demand profile**: Market demand and prices follow a daily cycle, with noise; the agent sees an 8-tick forecast.
+- **Demand profile**: Market demand and prices follow a daily cycle, with noise; the agent sees an 8-tick forecast. A seed fixes the noise: the same seed gives the same demand and prices, however often anyone reads the forecast.
 - **State feed and write-back path**: The agent reaches the plant only through 8 tools. Three read its state (status, financials, forecast), four send control signals (start or cancel a job, repair the machine, change shift), and one records a request it can't carry out.
 - **Closed-loop control (autopilot)**: Claude runs the factory on its own, one decision cycle per tick, for a set number of ticks, and leaves a one-sentence note each tick as a decision log. As a fallback, the run ends early and control returns to you if you stop it, if a turn fails or is refused, or once the factory can do nothing more (no job running and too little cash to start one or repair the machine).
 - **Supervised mode (chat)**: A person directs the agent turn by turn: asks for specific actions, questions its decisions, or overrides them. This is the mode for demonstrations, testing and oversight.
-- **Persistent Memory**: Factory state and job history are logged to a local SQLite database (`factory.db`). Conversations are not stored there. A `factory.db` written by an older version is kept: it is renamed to `factory.db.bak-<version>` and a new file is started.
+- **Persistent Memory**: Factory state and job history are logged to a local SQLite database (`factory.db`), with the run's seed, plant config and start time. Conversations are not stored there. A `factory.db` written by an older version is kept: it is renamed to `factory.db.bak-<version>` and a new file is started.
 - **Session Memory**: Each session's conversation is checkpointed by LangGraph, so the agent remembers earlier turns (in memory, for the life of the process).
 - **Long Sessions**: Every request resends the whole conversation, so the agent uses prompt caching (the repeated part is read from Anthropic's cache at a fraction of the price) and server-side compaction (once a request reaches 150,000 input tokens, Claude summarizes the earlier conversation and continues from the summary). Token and cache figures for each request are logged.
 
@@ -99,11 +99,11 @@ Only stage 1 exists today:
 streamlit run app.py
 ```
 
-This opens a chat page in your browser, in supervised mode. Claude's replies stream in as they are written, and each tool call it makes (starting a job, checking the forecast, repairing the machine) appears as a step you can expand to see its input and result. The sidebar shows the factory after every turn: tick, shift, cash, unsold stock, what the last tick sold and cost, machine health, the jobs in production, and a chart of cash over time.
+This opens a chat page in your browser, in supervised mode. Claude's replies stream in as they are written, and each tool call it makes (starting a job, checking the forecast, repairing the machine) appears as a step you can expand to see its input and result. The sidebar shows the factory after every turn: tick, shift, cash, unsold stock, what the last tick sold and cost, machine health, the jobs in production, and a chart of cash over time. Its small print shows the model and the plant's seed.
 
 To switch to closed-loop control, set **Ticks to run** under **Autopilot** in the sidebar (up to 50) and click **Start autopilot**. The ticks run one after another and show up in the chat as they happen; **Stop** ends the run once the current tick is over. Every tick is a billed Claude turn, much like a message you send.
 
-Each browser tab gets its own emulated plant and conversation; **New session** in the sidebar starts over.
+Each browser tab gets its own emulated plant and conversation; **New session** in the sidebar starts over, with a new seed.
 
 ### Command line
 
@@ -115,6 +115,12 @@ Interact with the agent in the terminal. Type `autopilot 10` at the prompt to le
 
 ```bash
 python -m digital_factory --autopilot 10
+```
+
+The banner prints the plant's seed, a new random one each time. To face the same demand and prices again, pass it back:
+
+```bash
+python -m digital_factory --seed 42
 ```
 
 Ctrl+C stops the autopilot after the current tick (press it again to stop at once). In either interface you can also ask the agent to:
@@ -130,7 +136,7 @@ The code is in the `digital_factory` package:
 - `digital_factory/plant/interface.py`: The plant interface the agent and the UI use: snapshots, forecasts, actions and their results.
 - `digital_factory/plant/config.py`: The plant's numbers: its products, machines and costs.
 - `digital_factory/plant/emulated.py`: The emulated plant: the factory simulation and its rules.
-- `digital_factory/plant/history.py`: The plant's history: its state, sales and jobs per tick, in a SQLite file.
+- `digital_factory/plant/history.py`: The plant's history: its state, sales and jobs per tick, and the run's seed, in a SQLite file.
 - `digital_factory/agent/control.py`: The control logic: a LangGraph graph that drives Claude and the factory tools.
 - `digital_factory/agent/tools.py`: The agent's state feed and write-back path: the interface between the agent and the plant.
 - `digital_factory/agent/system_instruction.txt`: The agent's system prompt: its role and the rules of the factory.

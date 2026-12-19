@@ -1,16 +1,21 @@
 """Tests for the CLI's autopilot, with the scripted chat model from test_agent."""
 
 import io
+import os
 import signal
+import tempfile
 import unittest
 from contextlib import redirect_stdout
+from unittest.mock import patch
 
 from langchain_core.messages import AIMessage
 
+from digital_factory.agent import control
 from digital_factory.agent.control import FactoryAgent, is_autopilot
 from digital_factory.agent.tools import PlantTools
 from digital_factory.plant.emulated import EmulatedPlant
-from digital_factory.ui.cli import parse_autopilot_command, run_autopilot
+from digital_factory.plant.history import History
+from digital_factory.ui.cli import main, parse_autopilot_command, run_autopilot
 from tests.test_agent import SYSTEM, ScriptedChatModel, tool_call
 
 
@@ -102,6 +107,28 @@ class TestCliAutopilot(unittest.TestCase):
         self.assertIsNone(parse_autopilot_command("autopilot 0"))
         self.assertIsNone(parse_autopilot_command("autopilot five"))
         self.assertIsNone(parse_autopilot_command("run the autopilot 5"))
+
+
+class TestCliSeed(unittest.TestCase):
+    def test_seed_reaches_the_plant_and_the_banner(self):
+        # The command line writes factory.db to the working directory: keep it out of the project.
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        cwd = os.getcwd()
+        os.chdir(tmp.name)
+        self.addCleanup(os.chdir, cwd)
+        out = io.StringIO()
+        with (
+            # Replaces the real Claude: nothing here reaches the Anthropic API.
+            patch.object(control, "make_claude", lambda model, **kw: ScriptedChatModel(replies=[])),
+            patch("sys.argv", ["digital_factory", "--seed", "7"]),
+            patch("builtins.input", return_value="exit"),
+            redirect_stdout(out),
+        ):
+            main()
+
+        self.assertIn("Seed: 7", out.getvalue())
+        self.assertEqual(History("factory.db").run_info()["seed"], "7")
 
 
 if __name__ == "__main__":

@@ -136,7 +136,10 @@ def theme() -> dict:
 
 
 def start_new_session() -> None:
-    """A fresh factory, agent and conversation for this browser session."""
+    """A fresh factory, agent and conversation for this browser session.
+
+    The plant gets a new random seed, so each session faces its own demand.
+    """
     plant = EmulatedPlant(history=History("factory.db"))
     instruction = load_system_instruction()
     snapshot = plant.snapshot()
@@ -674,6 +677,10 @@ def render_sidebar() -> None:
 
         st.divider()
         st.caption(f"Model: {st.session_state.agent.model_name}")
+        st.caption(
+            f"Seed: {plant.seed}",
+            help="The seed fixes the plant's demand and prices. A new session picks a new one.",
+        )
         st.button(
             "New session",
             icon=":material/restart_alt:",

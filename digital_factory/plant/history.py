@@ -2,6 +2,8 @@
 
 The plant simulates; `History` stores. A plant given no history writes
 nothing, so a throwaway copy of a plant can run without touching the file.
+Besides the ticks, the file holds what defines the run: the plant's seed, its
+config's name and when it started (`run_info`).
 
 The file carries a schema version in `PRAGMA user_version`. A file written
 with another version is not changed or deleted: it is renamed to
@@ -11,12 +13,12 @@ with another version is not changed or deleted: it is renamed to
 import logging
 import os
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import closing, contextmanager
 
 from digital_factory.plant.interface import Snapshot
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 TABLES = (
     # The plant's state at the end of each tick.
@@ -52,6 +54,13 @@ TABLES = (
         revenue REAL,
         running_cost REAL,
         holding_cost REAL
+    )
+    """,
+    # What defines the run: its seed, its config's name and when it started.
+    """
+    CREATE TABLE IF NOT EXISTS run_info (
+        key TEXT PRIMARY KEY,
+        value TEXT
     )
     """,
 )
@@ -117,6 +126,24 @@ class History:
                 yield conn
         finally:
             conn.close()
+
+    def log_run_info(self, info: Mapping[str, object]) -> None:
+        """Store what defines the run, one row per key, each value as text.
+
+        A key stored by an earlier run on the same file is replaced. A failed
+        write is logged and doesn't stop the plant.
+        """
+        rows = [(key, str(value)) for key, value in info.items()]
+        try:
+            with self._connection() as conn:
+                conn.executemany("INSERT OR REPLACE INTO run_info (key, value) VALUES (?, ?)", rows)
+        except sqlite3.Error as e:
+            logger.error("Failed to log run info: %s", e)
+
+    def run_info(self) -> dict[str, str]:
+        """What defines the run, as stored: key -> value."""
+        with self._connection() as conn:
+            return dict(conn.execute("SELECT key, value FROM run_info"))
 
     def log_state(self, snapshot: Snapshot) -> None:
         """Store the plant's state and the sales and costs of the tick that just ended.

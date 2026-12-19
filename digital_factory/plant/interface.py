@@ -84,6 +84,7 @@ class Snapshot:
 class Plant(Protocol):
     """A plant the control logic can observe and act on."""
 
+    seed: int  # fixes everything random about the plant
     config: PlantConfig
     applies_actions: bool  # whether `apply` changes the plant
 

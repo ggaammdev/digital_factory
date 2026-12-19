@@ -44,8 +44,8 @@ digital_factory/
   plant/
     interface.py            the plant as the control logic sees it: Plant, Action, ActionResult, Snapshot
     config.py               PlantConfig: the plant's products, machines and costs
-    emulated.py             EmulatedPlant: the emulated plant, a time-stepped simulation
-    history.py              History: the plant's state, sales and jobs per tick, in SQLite
+    emulated.py             EmulatedPlant: the emulated plant, a time-stepped simulation fixed by a seed
+    history.py              History: the plant's state, sales and jobs per tick, and the run's seed, in SQLite
   agent/
     control.py              FactoryAgent: the control logic, a LangGraph loop around Claude
     tools.py                PlantTools: the state feed and write-back path

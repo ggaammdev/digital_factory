@@ -1,9 +1,11 @@
 import logging
 import math
+import os
 import random
+from datetime import datetime
 from typing import Any, Dict, List
 
-from digital_factory.plant.config import MachineConfig, PlantConfig, ProductConfig
+from digital_factory.plant.config import DemandConfig, MachineConfig, PlantConfig, ProductConfig
 from digital_factory.plant.history import History
 from digital_factory.plant.interface import (
     ACTION_KINDS,
@@ -36,12 +38,22 @@ class EmulatedPlant:
 
     Its numbers come from its config (`PlantConfig.simple()` by default). It
     runs one machine and one product for now.
+
+    Its seed fixes everything random about it: the same seed gives the same
+    demand and prices, however often anyone asks for a forecast. Given no
+    seed, it takes one from `os.urandom` and keeps it in `seed`.
     """
 
     applies_actions = True
 
-    def __init__(self, config: PlantConfig | None = None, history: History | None = None):
+    def __init__(
+        self,
+        config: PlantConfig | None = None,
+        seed: int | None = None,
+        history: History | None = None,
+    ):
         self.config = config or PlantConfig.simple()
+        self.seed = seed if seed is not None else int.from_bytes(os.urandom(4), "big")
         if len(self.config.products) != 1 or len(self.config.machines) != 1:
             raise ValueError("The emulated plant runs exactly one product and one machine.")
         self.product: ProductConfig = self.config.products[0]
@@ -65,9 +77,11 @@ class EmulatedPlant:
 
         # --- History: None for a plant that writes nothing ---
         self.history = history
-
-        # The plant's own random number generator: the only source of its noise.
-        self._rng = random.Random()
+        if history is not None:
+            started_at = datetime.now().astimezone().isoformat(timespec="seconds")
+            history.log_run_info(
+                {"seed": self.seed, "config": self.config.name, "started_at": started_at}
+            )
 
         logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
         self.logger = logging.getLogger(__name__)
@@ -181,23 +195,30 @@ class EmulatedPlant:
 
     # --- 4. Market Logic (Dynamic) ---
     def _market(self, product: ProductConfig, tick: int) -> MarketPoint:
-        """Demand and price of a product at one tick: the daily cycle plus some noise.
+        """What the market actually does for a product at a tick.
 
-        Each call draws its own noise, so a forecast and what the market
-        actually does at that tick differ a little, like a real forecast.
+        Its noise comes from a generator of its own, seeded with the plant's
+        seed, the product and the tick, so it is the same whenever it is drawn.
         """
-        d = product.demand
-        cycle = math.sin(tick * (2 * math.pi / d.cycle_ticks))
-        demand = round(d.base + cycle * d.swing + self._rng.randint(-d.noise, d.noise))
-        noise = self._rng.uniform(-d.price_noise, d.price_noise)
-        price = d.base_price + cycle * d.price_swing + noise
-        return MarketPoint(demand=max(0, demand), price=round(price, 2))
+        rng = random.Random(f"{self.seed}:actual:{product.name}:{tick}")
+        return _market_point(product.demand, tick, rng)
+
+    def _forecast_point(self, product: ProductConfig, for_tick: int) -> MarketPoint:
+        """The forecast made now for a product at a later tick.
+
+        It has noise of its own, so a forecast and what the market actually
+        does at that tick differ a little, like a real forecast. The noise
+        depends on the tick it is made at, so asking twice in a tick gives the
+        same forecast, and asking never changes what the market does.
+        """
+        rng = random.Random(f"{self.seed}:forecast:{product.name}:{self.factory_clock}:{for_tick}")
+        return _market_point(product.demand, for_tick, rng)
 
     def forecast(self) -> dict[int, dict[str, MarketPoint]]:
         """Forecast demand (units buyers will take) and unit price for the coming ticks."""
         ticks = range(self.factory_clock + 1, self.factory_clock + self.config.forecast_horizon + 1)
         products = self.config.products
-        return {tick: {p.name: self._market(p, tick) for p in products} for tick in ticks}
+        return {tick: {p.name: self._forecast_point(p, tick) for p in products} for tick in ticks}
 
     # --- Core Simulation Loop ---
     def tick(self) -> None:
@@ -308,3 +329,12 @@ class EmulatedPlant:
         entry = f"[{category}] {description}"
         self.logger.warning(entry)
         return "LOGGED"
+
+
+def _market_point(demand: DemandConfig, tick: int, rng: random.Random) -> MarketPoint:
+    """Demand and price at a tick: the daily cycle plus noise drawn from `rng`."""
+    cycle = math.sin(tick * (2 * math.pi / demand.cycle_ticks))
+    units = round(demand.base + cycle * demand.swing + rng.randint(-demand.noise, demand.noise))
+    noise = rng.uniform(-demand.price_noise, demand.price_noise)
+    price = demand.base_price + cycle * demand.price_swing + noise
+    return MarketPoint(demand=max(0, units), price=round(price, 2))
