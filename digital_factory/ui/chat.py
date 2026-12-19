@@ -1,4 +1,4 @@
-"""Chat UI for the Autonomous Factory Manager.
+"""Chat UI for Digital Factory.
 
 Run with:
 
@@ -37,7 +37,7 @@ from digital_factory.agent.control import (
     is_refusal,
     load_system_instruction,
 )
-from digital_factory.agent.tools import AFMTools
+from digital_factory.agent.tools import PlantTools
 from digital_factory.plant.emulated import FactoryState
 
 # Each autopilot tick is a billed Claude turn, so a run is capped.
@@ -141,7 +141,7 @@ def start_new_session() -> None:
     state = FactoryState()
     instruction = load_system_instruction()
     st.session_state.factory = state
-    st.session_state.agent = FactoryAgent(AFMTools(state), instruction)
+    st.session_state.agent = FactoryAgent(PlantTools(state), instruction)
     st.session_state.session_id = str(uuid.uuid4())
     st.session_state.starting_cash = state.cash_balance
     st.session_state.cash_history = [(state.factory_clock, state.cash_balance)]
@@ -668,7 +668,7 @@ def render_sidebar() -> None:
 
 def main() -> None:
     """Draw the page. Streamlit runs the launcher, and so this, on every interaction."""
-    st.set_page_config(page_title="Factory Manager", page_icon=":material/factory:")
+    st.set_page_config(page_title="Digital Factory", page_icon=":material/factory:")
 
     if "autopilot" not in st.session_state:
         start_new_session()
@@ -677,7 +677,7 @@ def main() -> None:
     # that is due starts now, before the sidebar is drawn so that it shows it.
     run = st.session_state.turn or start_next_turn()
 
-    st.title("Autonomous Factory Manager")
+    st.title("Digital Factory")
 
     st.chat_input(
         "Message the factory manager", key="chat_text", on_submit=queue_prompt, disabled=busy()

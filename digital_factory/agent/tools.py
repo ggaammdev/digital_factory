@@ -1,9 +1,9 @@
 from typing import List, Dict, Any
 from digital_factory.plant.emulated import FactoryState
 
-class AFMTools:
+class PlantTools:
     """
-    The 8 tools of the Autonomous Factory Manager agent: its only access to
+    The 8 tools of the Digital Factory agent: its only access to
     the emulated plant (`FactoryState`).
 
     get_status, get_financials and get_market_forecast are the state feed.

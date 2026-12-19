@@ -10,7 +10,7 @@ from contextlib import redirect_stdout
 from langchain_core.messages import AIMessage
 
 from digital_factory.agent.control import FactoryAgent, is_autopilot
-from digital_factory.agent.tools import AFMTools
+from digital_factory.agent.tools import PlantTools
 from digital_factory.plant.emulated import FactoryState
 from digital_factory.ui.cli import parse_autopilot_command, run_autopilot
 from tests.test_agent import SYSTEM, ScriptedChatModel, tool_call
@@ -36,7 +36,7 @@ class TestCliAutopilot(unittest.TestCase):
 
     def run_autopilot(self, llm, ticks):
         self.llm = llm
-        self.agent = FactoryAgent(AFMTools(self.state), SYSTEM, llm=llm)
+        self.agent = FactoryAgent(PlantTools(self.state), SYSTEM, llm=llm)
         out = io.StringIO()
         with redirect_stdout(out):
             run_autopilot(self.agent, ticks, "user", "session")
@@ -58,6 +58,7 @@ class TestCliAutopilot(unittest.TestCase):
         self.assertIn('-> start_job({"order_id": "AUTO_1", "qty": 2})', output)
         self.assertIn("<- Job AUTO_1 started.", output)
         self.assertIn("Started AUTO_1.", output)
+        self.assertIn("Manager: Waiting.", output)
         self.assertIn("[Autopilot] Finished 2 ticks.", output)
         prompts = [m for m in self.agent.history("user", "session") if m.type == "human"]
         self.assertEqual(

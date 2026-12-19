@@ -1,4 +1,4 @@
-"""Tests for the factory simulation: the state engine reached through the AFM tools."""
+"""Tests for the factory simulation: the state engine reached through the plant tools."""
 
 import json
 import os
@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from digital_factory.agent.control import SYSTEM_INSTRUCTION_PATH
-from digital_factory.agent.tools import AFMTools
+from digital_factory.agent.tools import PlantTools
 from digital_factory.plant.emulated import FactoryState
 
 
@@ -20,7 +20,7 @@ class TestFactorySystem(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.db_path = os.path.join(tmp.name, "factory.db")
         self.state = FactoryState(db_path=self.db_path)
-        self.tools = AFMTools(self.state)
+        self.tools = PlantTools(self.state)
 
     def query(self, sql):
         conn = sqlite3.connect(self.db_path)
@@ -311,7 +311,7 @@ class TestDescriptionsMatchTheEngine(unittest.TestCase):
     def setUp(self):
         self.instruction = open(SYSTEM_INSTRUCTION_PATH).read()
         self.docs = " ".join(
-            " ".join(getattr(AFMTools, name).__doc__.split())
+            " ".join(getattr(PlantTools, name).__doc__.split())
             for name in ("start_job", "change_shift", "get_market_forecast")
         )
 

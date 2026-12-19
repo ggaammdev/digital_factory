@@ -1,4 +1,4 @@
-"""The control logic (the "Brain") of the Autonomous Factory Manager.
+"""The control logic (the "Brain") of Digital Factory.
 
 A LangGraph tool-calling loop driven by Claude. Each turn is one decision
 cycle: Claude reads the plant's state, acts on it, and the plant moves on.
@@ -48,9 +48,9 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 
-from digital_factory.agent.tools import AFMTools
+from digital_factory.agent.tools import PlantTools
 
-# Override with the AFM_MODEL environment variable (e.g. claude-sonnet-5-5).
+# Override with the DIGITAL_FACTORY_MODEL environment variable (e.g. claude-sonnet-5-5).
 DEFAULT_MODEL = "claude-opus-5-5"
 
 REFUSAL_TEXT = "The model declined to answer this request."
@@ -219,18 +219,18 @@ def _report_tool_error(e: Exception) -> str:
 
 
 class FactoryAgent:
-    """Controls the factory through the 8 AFM tools, with Claude deciding."""
+    """Controls the factory through the 8 plant tools, with Claude deciding."""
 
     def __init__(
         self,
-        tools: AFMTools,
+        tools: PlantTools,
         system_instruction: str,
         llm: Optional[BaseChatModel] = None,
     ):
         self.tools = tools
         self.system_instruction = system_instruction
 
-        # The AFMTools methods become LangChain tools as they are: the name,
+        # The PlantTools methods become LangChain tools as they are: the name,
         # description and argument schema come from each method's signature
         # and docstring.
         self.lc_tools = [
@@ -248,7 +248,7 @@ class FactoryAgent:
         ]
 
         if llm is None:
-            model = os.environ.get("AFM_MODEL", DEFAULT_MODEL)
+            model = os.environ.get("DIGITAL_FACTORY_MODEL", DEFAULT_MODEL)
             # Credentials are resolved by the Anthropic SDK (ANTHROPIC_API_KEY,
             # or an `ant auth login` profile) on the first request.
             llm = make_claude(model)

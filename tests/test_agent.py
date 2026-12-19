@@ -40,7 +40,7 @@ from digital_factory.agent.control import (
     is_autopilot,
     make_claude,
 )
-from digital_factory.agent.tools import AFMTools
+from digital_factory.agent.tools import PlantTools
 from digital_factory.plant.emulated import FactoryState
 
 SYSTEM = "You are the factory manager."
@@ -102,7 +102,7 @@ class TestFactoryAgent(unittest.TestCase):
 
     def make_agent(self, replies):
         self.llm = ScriptedChatModel(replies=replies)
-        return FactoryAgent(AFMTools(self.state), SYSTEM, llm=self.llm)
+        return FactoryAgent(PlantTools(self.state), SYSTEM, llm=self.llm)
 
     def test_all_eight_tools_are_bound(self):
         self.make_agent([])
@@ -317,7 +317,7 @@ class TestStreamMessage(unittest.TestCase):
 
     def make_agent(self, replies):
         self.llm = ScriptedChatModel(replies=replies)
-        return FactoryAgent(AFMTools(self.state), SYSTEM, llm=self.llm)
+        return FactoryAgent(PlantTools(self.state), SYSTEM, llm=self.llm)
 
     def test_turn_streams_text_tool_call_and_result_in_order(self):
         first = tool_call("start_job", {"order_id": "ORDER_1", "qty": 2})
@@ -394,7 +394,7 @@ class TestAutopilot(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.state = FactoryState(db_path=os.path.join(tmp.name, "factory.db"))
-        self.agent = FactoryAgent(AFMTools(self.state), SYSTEM, llm=ScriptedChatModel(replies=[]))
+        self.agent = FactoryAgent(PlantTools(self.state), SYSTEM, llm=ScriptedChatModel(replies=[]))
 
     def test_prompt_names_the_tick_and_the_run_length(self):
         self.assertEqual(
@@ -523,7 +523,7 @@ class TestClaudeRequests(unittest.TestCase):
     def make_agent(self, replies):
         self.api = MockClaudeAPI(replies)
         llm = make_claude(DEFAULT_MODEL, api_key="mock-key", http_client=self.api.client())
-        return FactoryAgent(AFMTools(self.state), SYSTEM, llm=llm)
+        return FactoryAgent(PlantTools(self.state), SYSTEM, llm=llm)
 
     def test_requests_turn_on_caching_and_compaction(self):
         agent = self.make_agent([[{"type": "text", "text": "Hi."}]])

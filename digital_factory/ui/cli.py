@@ -9,7 +9,7 @@ from digital_factory.agent.control import (
     autopilot_prompt,
     load_system_instruction,
 )
-from digital_factory.agent.tools import AFMTools
+from digital_factory.agent.tools import PlantTools
 from digital_factory.plant.emulated import FactoryState
 
 AUTOPILOT_HELP = "Type 'autopilot N' to let the agent run the factory on its own for N ticks."
@@ -39,7 +39,7 @@ def run_autopilot(agent: FactoryAgent, ticks: int, user_id: str, session_id: str
         for step in range(1, ticks + 1):
             print(f"\n[Autopilot {step}/{ticks}] {agent.tools.state.get_status()}")
             events = []
-            print("AFM: ", end="", flush=True)
+            print("Manager: ", end="", flush=True)
             for event in agent.stream_message(
                 autopilot_prompt(step, ticks),
                 user_id=user_id,
@@ -81,7 +81,7 @@ def parse_autopilot_command(text: str):
 
 def main():
     parser = argparse.ArgumentParser(
-        prog="python -m digital_factory", description="Autonomous Factory Manager"
+        prog="python -m digital_factory", description="Digital Factory"
     )
     parser.add_argument(
         "--autopilot",
@@ -93,13 +93,13 @@ def main():
     if args.autopilot is not None and args.autopilot < 1:
         parser.error("--autopilot needs at least 1 tick")
 
-    print("Initializing Autonomous Factory Manager (AFM) v2.0...")
+    print("Initializing Digital Factory...")
 
     # 1. Initialize the emulated plant (state engine)
     state = FactoryState()
 
     # 2. Initialize Tools
-    tools = AFMTools(state)
+    tools = PlantTools(state)
 
     # 3. Load System Instruction
     system_instruction = load_system_instruction()
@@ -111,7 +111,7 @@ def main():
     session_id = str(uuid.uuid4())
     user_id = "user_default"
 
-    print("\n--- AFM System Ready ---")
+    print("\n--- Digital Factory Ready ---")
     print(f"Session ID: {session_id}")
     print("Type 'exit' to quit.")
     print("Type 'status' to see the raw state engine status.")
@@ -141,7 +141,7 @@ def main():
 
             # Delegate to Agent
             response = agent.send_message(user_input, user_id=user_id, session_id=session_id)
-            print(f"AFM: {response}")
+            print(f"Manager: {response}")
 
         except KeyboardInterrupt:
             break

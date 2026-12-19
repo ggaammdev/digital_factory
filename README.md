@@ -1,6 +1,6 @@
-# Agent Factory Manager (AFM) v2.0
+# Digital Factory
 
-The **Agent Factory Manager** is the autonomous control loop of a digital twin for a manufacturing plant. An AI agent observes the plant's state (stock, cash, machine health and the demand forecast), decides what to produce and when to repair, and applies those decisions itself, once per decision cycle.
+**Digital Factory** is the autonomous control loop of a digital twin for a manufacturing plant. An AI agent observes the plant's state (stock, cash, machine health and the demand forecast), decides what to produce and when to repair, and applies those decisions itself, once per decision cycle.
 
 Today the loop runs against an **emulated plant**: a simulated factory that stands in for a physical one. It becomes a digital twin when a real plant's data feeds it and its decisions are written back to that plant. [From emulated plant to digital twin](#from-emulated-plant-to-digital-twin) describes that path.
 
@@ -88,7 +88,7 @@ Only stage 1 exists today:
 
 5.  **(Optional) Choose a different Claude model**:
     ```bash
-    export AFM_MODEL="claude-sonnet-5-5"
+    export DIGITAL_FACTORY_MODEL="claude-sonnet-5-5"
     ```
 
 ## Usage
