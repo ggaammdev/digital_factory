@@ -102,6 +102,14 @@ class TestHarness(unittest.TestCase):
         self.assertAlmostEqual(budget.check(HAIKU, 72, self.ledger).estimate, 0.25)
         with self.assertRaises(budget.Refused):
             budget.check("claude-unpriced-1", 1, self.ledger)
+
+    def test_guard_lets_a_run_pass_its_estimate_but_not_the_ceiling(self):
+        guard = budget.check(OPUS, 72, self.ledger)  # nothing spent, $6.00 estimate
+        tick = RequestUsage(input=0, cache_write=0, cache_read=0, output=1_000_000)  # $20.00
+
+        self.assertIsNone(guard.stop_reason([tick]))  # $20.00: over the estimate, still running
+        reason = guard.stop_reason([tick, tick])  # $40.00, and the next tick could cost $20.00
+        self.assertIn("ceiling", reason)
         with self.assertRaises(budget.Refused):
             run_agent(RunSpec("simple", 0, 3), OPUS, runs_dir=self.runs)  # without paid
 

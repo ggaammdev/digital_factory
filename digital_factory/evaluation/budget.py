@@ -8,9 +8,9 @@ a ceiling of $50.00:
   no price here. A run's estimate scales with its ticks. Until a complete
   72-tick run on the model is in the ledger, it is the first estimate below;
   after that, the costliest complete 72-tick run on the model times 1.25.
-- During the run, `RunGuard.stop_reason` stops it after a tick once it has
-  cost more than twice its estimate, or once another tick could take the
-  spend past the ceiling.
+- During the run, `RunGuard.stop_reason` stops it after a tick once another
+  tick could take the spend past the ceiling. A run may cost more than its
+  estimate: the estimate only decides whether a run may start.
 - Every paid run adds one line to the ledger, `runs/ledger.jsonl`, however
   it ends, with its tokens by type and its cost.
 
@@ -34,7 +34,6 @@ FULL_RUN_TICKS = 72
 # The estimate of a 72-tick run on a model before one is measured.
 FIRST_ESTIMATES = {"claude-opus-5-5": 6.00, "claude-haiku-5-5": 0.25}
 ESTIMATE_MARGIN = 1.25  # on the costliest measured run
-STOP_FACTOR = 2  # a run in progress stops once it costs more than this times its estimate
 
 MILLION = 1_000_000
 # The table has no price for cache writes kept for 1 hour (the agent keeps them
@@ -169,8 +168,6 @@ class RunGuard:
         now = cost(self.model, usage)
         self.costliest_tick = max(self.costliest_tick, now - self.cost)
         self.cost = now
-        if now > STOP_FACTOR * self.estimate:
-            return f"it cost ${now:.2f}, more than twice its estimate of ${self.estimate:.2f}"
         next_tick = max(self.estimate / self.ticks, self.costliest_tick)
         if self.spent_before + now + next_tick > CEILING:
             return f"another tick could take the spend past the ${CEILING:.2f} ceiling"
