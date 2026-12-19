@@ -12,8 +12,10 @@ class AFMTools:
 
     def start_job(self, order_id: str, qty: int) -> str:
         """
-        Starts a production job, which takes 5 ticks to complete.
-        Costs $50 per unit up front and wears the machine (5 health on the DAY shift, 8 on NIGHT).
+        Starts a production job; its units are finished 5 ticks later and go into stock.
+        Materials cost $50 per unit, paid up front. The line holds at most 30 units in
+        production at once, across all jobs. Each unit wears the machine by 1 health point
+        on the DAY shift, 1.6 on NIGHT.
         
         Args:
             order_id: Unique identifier for the order.
@@ -40,27 +42,29 @@ class AFMTools:
     def change_shift(self) -> str:
         """
         Toggles between the DAY and NIGHT crews.
-        On the night shift each job start wears the machine by 8 health instead of 5.
+        On the night shift each unit started wears the machine by 1.6 health points instead of 1.
         """
         new_shift = "NIGHT" if self.state.current_shift == "DAY" else "DAY"
         return self.state.change_shift(new_shift)
 
     def get_status(self) -> str:
         """
-        Returns a snapshot: tick, shift, cash, inventory, machine health and active job count.
+        Returns a snapshot: tick, shift, cash, unsold stock, units in production against the
+        line's capacity, machine health, active jobs, and the last tick's sales and costs.
         """
         return self.state.get_status()
 
     def get_financials(self) -> Dict[str, float]:
         """
-        Returns Cash, Unit Cost ($50), and Unit Revenue ($150).
+        Returns the cash balance and the cost structure: unit cost, typical price, running cost
+        per tick, storage cost per unsold unit, repair cost and line capacity.
         """
         return self.state.get_financials()
 
     def get_market_forecast(self) -> Dict[str, Dict[str, Any]]:
         """
-        Returns the forecast demand and unit price for each of the next 5 ticks, keyed by tick number.
-        Example: {"1": {"demand": 10, "price": 150}, ...}
+        Returns the forecast demand (units buyers will take) and unit price for each of the
+        next 8 ticks, keyed by tick number. Example: {"1": {"demand": 4, "price": 150.0}, ...}
         """
         return self.state.get_market_forecast()
 

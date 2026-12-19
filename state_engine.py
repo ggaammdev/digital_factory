@@ -4,34 +4,55 @@ import math
 import random
 from typing import Dict, List, Any
 
+
 class FactoryState:
     """
-    The Digital Twin of the Factory.
-    Manages the state of the simulation: Inventory, Cash, Machine Health, Time.
-    Now includes SQLite history and Dynamic Forecasting.
+    The Digital Twin of the Factory: one production line, its stock and its cash.
+
+    Every tick (about an hour) the running jobs move on and finished units go
+    into stock. The stock sells only as far as that hour's demand goes, at that
+    hour's price; what doesn't sell waits in stock and costs storage. Then the
+    factory pays its running costs (wages, power, rent), whether or not the
+    line is busy. State is logged to a SQLite history database.
     """
+
+    STARTING_CASH = 5000.0
+    UNIT_COST = 50  # $ of materials per unit, paid when a job starts
+    JOB_DURATION = 5  # ticks from starting a job to its finished units
+    LINE_CAPACITY = 30  # units the line can have in production at once
+    RUNNING_COST = 300  # $ per tick for wages, power and rent, busy or idle
+    HOLDING_COST = 2  # $ per unsold unit in stock, per tick
+    REPAIR_COST = 200  # $ per machine repair, back to 100% health
+    WEAR_PER_UNIT = {"DAY": 1.0, "NIGHT": 1.6}  # machine health lost per unit started
+    FORECAST_HORIZON = 8  # ticks covered by the market forecast
+
+    # The market follows a daily cycle: demand and price rise and fall together.
+    CYCLE_TICKS = 24
+    BASE_PRICE = 150.0
+    PRICE_SWING = 20.0
+    BASE_DEMAND = 4  # units per tick
+    DEMAND_SWING = 2
 
     def __init__(self, db_path: str = "factory.db"):
         # --- Core State Variables ---
-        self.inventory = 0  # Finished goods count
-        self.cash_balance = 1000.0  # Starting capital ($)
+        self.inventory = 0  # Finished units in stock, not yet sold
+        self.cash_balance = self.STARTING_CASH
         self.machine_health = 100.0  # % (0-100)
-        
+
         # --- Time & Workforce ---
         self.factory_clock = 0  # Ticks (1 tick = 1 hour approx)
         self.current_shift = "DAY"  # DAY or NIGHT
-        
+
         # --- Job Queue ---
         self.active_jobs: List[Dict] = []  # List of jobs currently running
-        
+
+        # What happened in the most recent tick: sales and costs.
+        self.last_tick: Dict[str, Any] = {}
+
         # --- Database ---
         self.db_path = db_path
         self._init_db()
-        
-        # --- Configuration ---
-        self.base_market_price = 150.0
-        self.base_market_demand = 10
-        
+
         logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
         self.logger = logging.getLogger(__name__)
 
@@ -40,7 +61,7 @@ class FactoryState:
         try:
             with sqlite3.connect(self.db_path) as conn:
                 cursor = conn.cursor()
-                
+
                 # History Table: Logs state at every tick
                 cursor.execute('''
                     CREATE TABLE IF NOT EXISTS factory_history (
@@ -52,8 +73,9 @@ class FactoryState:
                         shift TEXT
                     )
                 ''')
-                
-                # Jobs Table: Logs job details
+
+                # Jobs Table: Logs job details. Units are sold from the shared
+                # stock, so a job's revenue isn't tracked: see sales_history.
                 cursor.execute('''
                     CREATE TABLE IF NOT EXISTS job_history (
                         job_id TEXT PRIMARY KEY,
@@ -62,6 +84,19 @@ class FactoryState:
                         status TEXT,
                         revenue REAL,
                         cost REAL
+                    )
+                ''')
+
+                # Sales Table: what each tick's market wanted, sold and cost
+                cursor.execute('''
+                    CREATE TABLE IF NOT EXISTS sales_history (
+                        tick INTEGER PRIMARY KEY,
+                        demand INTEGER,
+                        price REAL,
+                        units_sold INTEGER,
+                        revenue REAL,
+                        running_cost REAL,
+                        holding_cost REAL
                     )
                 ''')
                 conn.commit()
@@ -79,6 +114,11 @@ class FactoryState:
                     INSERT OR REPLACE INTO factory_history (tick, cash_balance, inventory, machine_health, active_jobs_count, shift)
                     VALUES (?, ?, ?, ?, ?, ?)
                 ''', (self.factory_clock, self.cash_balance, self.inventory, self.machine_health, len(self.active_jobs), self.current_shift))
+                cursor.execute('''
+                    INSERT OR REPLACE INTO sales_history (tick, demand, price, units_sold, revenue, running_cost, holding_cost)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                ''', tuple(self.last_tick[key] for key in (
+                    "tick", "demand", "price", "units_sold", "revenue", "running_cost", "holding_cost")))
                 conn.commit()
         except Exception as e:
             self.logger.error(f"Failed to log state: {e}")
@@ -99,7 +139,7 @@ class FactoryState:
 
     # --- 1. Maintenance Logic ---
     def repair_machine(self) -> str:
-        cost = 200
+        cost = self.REPAIR_COST
         if self.cash_balance >= cost:
             self.cash_balance -= cost
             self.machine_health = 100.0
@@ -107,36 +147,48 @@ class FactoryState:
         else:
             return "Insufficient funds for repair."
 
-    # --- 2. Finance Logic ---
+    # --- 2. Production Logic ---
+    def units_in_production(self) -> int:
+        return sum(job["qty"] for job in self.active_jobs)
+
     def start_job(self, job_id: str, qty: int) -> str:
-        unit_cost = 50
-        total_cost = unit_cost * qty
-        
-        if self.cash_balance >= total_cost:
-            if self.machine_health <= 0:
-                return "Machine broken. Cannot start job."
-            
-            self.cash_balance -= total_cost
-            
-            # Job Structure
-            job = {
-                "id": job_id,
-                "qty": qty,
-                "start_tick": self.factory_clock,
-                "duration": 5, # Fixed duration for simplicity
-                "cost": total_cost,
-                "revenue": 0 # Will be calculated on completion
-            }
-            self.active_jobs.append(job)
-            
-            # Immediate wear (simplified)
-            wear = 5 if self.current_shift == "DAY" else 8 # Night shift wear rule
-            self.machine_health = max(0, self.machine_health - wear)
-            
-            self._log_job(job, "STARTED")
-            return f"Job {job_id} started. Cost: ${total_cost}. Est. Duration: 5 ticks."
-        else:
+        if qty < 1:
+            return "Quantity must be at least 1."
+
+        in_production = self.units_in_production()
+        free = self.LINE_CAPACITY - in_production
+        if qty > free:
+            return (
+                f"Not enough line capacity: {in_production} of {self.LINE_CAPACITY} units "
+                f"are already in production, so at most {free} more can start now."
+            )
+
+        total_cost = self.UNIT_COST * qty
+        if self.cash_balance < total_cost:
             return "Insufficient funds to start job."
+        if self.machine_health <= 0:
+            return "Machine broken. Cannot start job."
+
+        # The machine wears with every unit it makes, more on the night shift.
+        wear = round(qty * self.WEAR_PER_UNIT[self.current_shift], 1)
+        if wear > self.machine_health:
+            return (
+                f"Machine health too low: {qty} units would wear it by {wear:g} points "
+                f"and it has {self.machine_health:g} left. Repair it or start fewer units."
+            )
+
+        self.cash_balance -= total_cost
+        self.machine_health = round(self.machine_health - wear, 1)
+        job = {
+            "id": job_id,
+            "qty": qty,
+            "start_tick": self.factory_clock,
+            "duration": self.JOB_DURATION,
+            "cost": total_cost,
+        }
+        self.active_jobs.append(job)
+        self._log_job(job, "STARTED")
+        return f"Job {job_id} started. Cost: ${total_cost}. Est. Duration: {self.JOB_DURATION} ticks."
 
     def cancel_job(self, job_id: str) -> str:
         for job in self.active_jobs:
@@ -154,79 +206,95 @@ class FactoryState:
             return f"Shift changed to {new_shift}."
         return "Invalid shift. Use DAY or NIGHT."
 
-    # --- 4. Forecasting Logic (Dynamic) ---
-    def get_market_forecast(self, horizon: int = 5) -> Dict[str, Dict[str, Any]]:
+    # --- 4. Market Logic (Dynamic) ---
+    def _market(self, tick: int) -> Dict[str, Any]:
+        """Demand and price for one tick: the daily cycle plus some noise.
+
+        Each call draws its own noise, so a forecast and what the market
+        actually does at that tick differ a little, like a real forecast.
         """
-        Generates a dynamic market forecast using a sine wave model + noise.
-        """
-        forecast = {}
-        for t in range(1, horizon + 1):
-            future_tick = self.factory_clock + t
-            
-            # Sine wave model: Period of ~24 ticks (1 day)
-            # Amplitude factor: 0.2 (fluctuates +/- 20%)
-            cycle = math.sin(future_tick * (2 * math.pi / 24))
-            
-            # Demand: Base 10 + cycle * 5 + noise
-            demand = int(self.base_market_demand + (cycle * 5) + random.randint(-2, 2))
-            demand = max(1, demand) # Minimum demand 1
-            
-            # Price: Base 150 + cycle * 20 + noise
-            # Price tends to be higher when demand is high (simplified correlation)
-            price = self.base_market_price + (cycle * 20) + random.uniform(-5, 5)
-            
-            # Convert tick to string for JSON compatibility
-            forecast[str(future_tick)] = {
-                "demand": demand,
-                "price": round(price, 2)
-            }
-        return forecast
+        cycle = math.sin(tick * (2 * math.pi / self.CYCLE_TICKS))
+        demand = round(self.BASE_DEMAND + cycle * self.DEMAND_SWING + random.randint(-1, 1))
+        price = self.BASE_PRICE + cycle * self.PRICE_SWING + random.uniform(-5, 5)
+        return {"demand": max(0, demand), "price": round(price, 2)}
+
+    def get_market_forecast(self, horizon: int = None) -> Dict[str, Dict[str, Any]]:
+        """Forecast demand (units buyers will take) and unit price for the coming ticks."""
+        horizon = horizon or self.FORECAST_HORIZON
+        # Tick numbers as strings, for JSON.
+        return {
+            str(self.factory_clock + t): self._market(self.factory_clock + t)
+            for t in range(1, horizon + 1)
+        }
 
     # --- Core Simulation Loop ---
     def tick(self):
         """
-        Advances the simulation by one time step.
-        Processes active jobs, updates state, and logs history.
+        Advances the simulation by one time step: jobs progress, finished units
+        go into stock, stock sells up to this tick's demand, costs are paid,
+        and the state is logged.
         """
         self.factory_clock += 1
-        
-        # Process Jobs
-        completed_jobs = []
-        for job in self.active_jobs:
+
+        # Finished jobs put their units into stock.
+        for job in list(self.active_jobs):
             job['duration'] -= 1
             if job['duration'] <= 0:
-                completed_jobs.append(job)
-        
-        for job in completed_jobs:
-            self.active_jobs.remove(job)
-            
-            # Revenue Calculation (Dynamic based on current market price)
-            # For simplicity, we use the current tick's "spot price" from the forecast model
-            current_market = self.get_market_forecast(horizon=1)[str(self.factory_clock + 1)]
-            market_price = current_market['price']
-            
-            revenue = job['qty'] * market_price
-            job['revenue'] = revenue
-            
-            self.cash_balance += revenue
-            self.inventory += job['qty']
-            
-            self._log_job(job, "COMPLETED")
-            self.logger.info(f"Job {job['id']} completed. Revenue: ${revenue:.2f}")
+                self.active_jobs.remove(job)
+                self.inventory += job['qty']
+                self._log_job(job, "COMPLETED")
+                self.logger.info(f"Job {job['id']} completed: {job['qty']} units into stock.")
 
+        # Buyers take what they want this tick, as far as the stock goes; the
+        # rest of the demand is lost.
+        market = self._market(self.factory_clock)
+        sold = min(self.inventory, market["demand"])
+        revenue = round(sold * market["price"], 2)
+        self.inventory -= sold
+        self.cash_balance += revenue
+
+        # Running costs are due every tick; storage for what is left unsold.
+        holding_cost = self.HOLDING_COST * self.inventory
+        self.cash_balance -= self.RUNNING_COST + holding_cost
+
+        self.last_tick = {
+            "tick": self.factory_clock,
+            "demand": market["demand"],
+            "price": market["price"],
+            "units_sold": sold,
+            "revenue": revenue,
+            "running_cost": self.RUNNING_COST,
+            "holding_cost": holding_cost,
+        }
         self._log_state()
 
     def get_status(self) -> str:
-        return (f"Tick: {self.factory_clock} | Shift: {self.current_shift} | "
-                f"Cash: ${self.cash_balance:.2f} | Inventory: {self.inventory} | "
-                f"Health: {self.machine_health}% | Active Jobs: {len(self.active_jobs)}")
-    
+        status = (
+            f"Tick: {self.factory_clock} | Shift: {self.current_shift} | "
+            f"Cash: ${self.cash_balance:.2f} | Stock: {self.inventory} units unsold | "
+            f"In production: {self.units_in_production()} of {self.LINE_CAPACITY} units | "
+            f"Health: {self.machine_health:g}% | Active Jobs: {len(self.active_jobs)}"
+        )
+        last = self.last_tick
+        if last:
+            status += (
+                f" | Last tick: sold {last['units_sold']} of {last['demand']} wanted "
+                f"at ${last['price']:.2f} (${last['revenue']:.2f}); costs "
+                f"${last['running_cost'] + last['holding_cost']:.2f}"
+            )
+        return status
+
     def get_financials(self) -> Dict[str, float]:
-        """Returns financial metrics."""
+        """Returns the cash balance and the factory's cost structure."""
         return {
             "Cash Balance": self.cash_balance,
-            "Unit Cost": 50, # Hardcoded for now as per start_job
-            "Unit Revenue (Est)": self.base_market_price
+            "Unit Cost": self.UNIT_COST,
+            "Typical Unit Price": self.BASE_PRICE,
+            "Running Cost per Tick": self.RUNNING_COST,
+            "Holding Cost per Unsold Unit per Tick": self.HOLDING_COST,
+            "Repair Cost": self.REPAIR_COST,
+            "Line Capacity (units in production at once)": self.LINE_CAPACITY,
+            "Units in Production": self.units_in_production(),
         }
 
     def log_issue(self, category: str, description: str) -> str:

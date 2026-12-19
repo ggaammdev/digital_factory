@@ -6,7 +6,9 @@ credentials or network access.
 
 import os
 import tempfile
+import threading
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from langchain_core.messages import AIMessage
@@ -64,11 +66,11 @@ class TestChatApp(unittest.TestCase):
         app = self.run_app([])
 
         self.assertEqual(
-            [b.label for b in app.button if b.label != "New session"],
+            [b.label for b in app.main.button],
             ["What's the factory status?", "Start a job for 5 units", "Decide the next job"],
         )
         self.assertEqual(self.metric(app, "Tick"), "0")
-        self.assertEqual(self.metric(app, "Cash"), "$1,000")
+        self.assertEqual(self.metric(app, "Cash"), "$5,000")
         self.assertIn("Running normally", self.html(app))
 
     def test_a_turn_shows_reply_and_tool_step_and_updates_the_sidebar(self):
@@ -86,10 +88,14 @@ class TestChatApp(unittest.TestCase):
         steps = [s.label for s in app.get("status")]
         self.assertEqual(steps, ["Start job ORDER\\_1 · 4 units"])
         self.assertEqual(self.metric(app, "Tick"), "1")
-        self.assertEqual(self.metric(app, "Cash"), "$800")
+        self.assertEqual(self.metric(app, "Cash"), "$4,500")  # $200 of materials, $300 running costs
         jobs = app.sidebar.dataframe[0].value
         self.assertEqual(jobs["Order"].tolist(), ["ORDER_1"])
         self.assertEqual(jobs["Ticks left"].tolist(), [4])
+        captions = [c.value for c in app.sidebar.caption]
+        self.assertIn("4 of 30 units in production.", captions)
+        last_tick = next(c for c in captions if c.startswith("Last tick"))
+        self.assertRegex(last_tick, r"^Last tick: sold 0 of \d+ units wanted at \\\$[\d.]+, for \\\$0\. Costs \\\$300\.$")
         # The chat box is enabled again once the turn is over.
         self.assertFalse(app.chat_input[0].disabled)
 
@@ -148,6 +154,105 @@ class TestChatApp(unittest.TestCase):
         self.send(app, "And now?")  # redrawn from the stored history
         self.assertEqual(len([c for c in app.caption if c.value == app_module_note()]), 1)
         self.assertEqual(api.requests[1]["body"]["messages"][1]["content"][0], SUMMARY)
+
+    def start_autopilot(self, app, ticks):
+        app.sidebar.number_input[0].set_value(ticks)
+        self.button(app, "Start autopilot").click().run()
+        self.assertFalse(app.exception, app.exception)
+
+    def button(self, app, label):
+        return next(b for b in app.button if b.label == label)
+
+    def autopilot_note(self, app):
+        """The caption under the autopilot's Start button."""
+        captions = [c.value for c in app.sidebar.caption]
+        return next(c for c in captions if "tick" in c)
+
+    def test_autopilot_runs_one_turn_per_tick_and_then_stops(self):
+        app = self.run_app(
+            [
+                tool_call("start_job", {"order_id": "AUTO_1", "qty": 4}),
+                AIMessage(content="Started AUTO_1: prices peak in five ticks."),
+                AIMessage(content="Waiting for AUTO_1 to finish."),
+                AIMessage(content="Still waiting."),
+            ]
+        )
+
+        self.start_autopilot(app, 3)
+
+        prompts = [call[-1].content for call in self.llm.calls if call[-1].type == "human"]
+        self.assertEqual(
+            prompts,
+            [
+                "Autopilot (1 of 3): manage the factory for this tick.",
+                "Autopilot (2 of 3): manage the factory for this tick.",
+                "Autopilot (3 of 3): manage the factory for this tick.",
+            ],
+        )
+        self.assertEqual([m.name for m in app.chat_message], ["autopilot", "assistant"] * 3)
+        self.assertEqual(self.metric(app, "Tick"), "3")
+        self.assertEqual(self.metric(app, "Cash"), "$3,900")  # $200 of materials, 3 ticks of running costs
+        self.assertEqual(self.autopilot_note(app), "Finished all 3 ticks.")
+        # Everything is enabled again once the run is over.
+        self.assertFalse(app.chat_input[0].disabled)
+        self.assertFalse(self.button(app, "Start autopilot").disabled)
+        self.assertFalse(self.button(app, "New session").disabled)
+
+    def test_autopilot_stops_when_a_turn_fails(self):
+        app = self.run_app([AIMessage(content="Nothing to do yet.")])  # tick 2 has no reply
+
+        self.start_autopilot(app, 5)
+
+        self.assertEqual(len(self.llm.calls), 2)  # tick 2 failed, and no tick 3 was started
+        self.assertEqual(self.autopilot_note(app), "Stopped after 2 of 5 ticks: the turn failed.")
+        self.assertIn("The turn failed", app.error[0].value)
+        self.assertEqual(self.metric(app, "Tick"), "1")
+
+    def test_autopilot_stops_when_the_factory_cannot_do_anything(self):
+        app = self.run_app([AIMessage(content="Too little cash to start a job.")] * 3)
+        app.session_state["factory"].cash_balance = 30.0
+
+        self.start_autopilot(app, 3)
+
+        self.assertEqual(len(self.llm.calls), 1)
+        self.assertEqual(
+            self.autopilot_note(app),
+            "Stopped after 1 of 3 ticks: there isn't enough cash to start another job.",
+        )
+
+    def test_stop_lets_the_running_tick_finish_and_starts_no_other(self):
+        # A tick that was running when Stop was clicked: Streamlit cut the
+        # script run short, but the turn went on in its worker thread.
+        app = self.run_app([AIMessage(content="Started nothing this tick.")])
+        factory_agent = app.session_state["agent"]
+        message_id = agent.autopilot_message_id()
+        prompt = agent.autopilot_prompt(1, 5)
+        events = list(
+            factory_agent.stream_message(
+                prompt, session_id=app.session_state["session_id"], message_id=message_id
+            )
+        )
+        done = threading.Event()
+        done.set()
+        app.session_state["turn"] = SimpleNamespace(
+            prompt=prompt,
+            message_id=message_id,
+            autopilot=True,
+            history_before=[],
+            cash_before=1000.0,
+            inventory_before=0,
+            events=events,
+            done=done,
+        )
+        app.session_state["autopilot"] = {"step": 1, "total": 5, "stop": True}
+
+        app.run()
+
+        self.assertFalse(app.exception, app.exception)
+        self.assertEqual(len(self.llm.calls), 1)
+        self.assertEqual(self.autopilot_note(app), "Stopped by you after 1 of 5 ticks.")
+        self.assertIn("Started nothing this tick.", [m.value for m in app.markdown])
+        self.assertEqual(self.metric(app, "Tick"), "1")
 
     def test_new_session_resets_the_factory_and_chat(self):
         app = self.run_app([AIMessage(content="Noted.")])

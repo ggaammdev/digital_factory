@@ -6,26 +6,44 @@ Run with:
 
 Each browser session gets its own factory and conversation. The chat panel
 streams Claude's replies and shows every tool call it makes; the sidebar shows
-the factory's live state after every turn.
+the factory's live state after every turn. On autopilot, Claude runs the
+factory on its own, one turn per tick, until the ticks run out or it's stopped.
 """
 
 import base64
 import json
 import os
 import re
+import threading
+import time
 import uuid
+from dataclasses import dataclass, field
 
 import altair as alt
 import pandas as pd
 import streamlit as st
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
-from agent import REFUSAL_TEXT, FactoryAgent, has_compaction, is_refusal
+from agent import (
+    AUTOPILOT_ID_PREFIX,
+    REFUSAL_TEXT,
+    AgentEvent,
+    FactoryAgent,
+    autopilot_message_id,
+    autopilot_prompt,
+    has_compaction,
+    is_autopilot,
+    is_refusal,
+)
 from main import load_system_instruction
 from state_engine import FactoryState
 from tools import AFMTools
 
 INSTRUCTION_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "system_instruction.txt")
+
+# Each autopilot tick is a billed Claude turn, so a run is capped.
+DEFAULT_AUTOPILOT_TICKS = 10
+MAX_AUTOPILOT_TICKS = 50
 
 COMPACTION_NOTE = (
     "The conversation had grown long, so Claude summarized the earlier messages "
@@ -131,12 +149,145 @@ def start_new_session() -> None:
     st.session_state.cash_delta = None
     st.session_state.inventory_delta = None
     st.session_state.turn_errors = {}
-    st.session_state.pending = None
+    st.session_state.pending = None  # a person's message waiting to be sent
+    st.session_state.turn = None  # the TurnRun in progress
+    st.session_state.autopilot = None  # {"step", "total", "stop"} while it runs
+    st.session_state.autopilot_result = None  # how the last autopilot run ended
+
+
+def busy() -> bool:
+    """Whether a turn is queued or running, or the autopilot is on.
+
+    The inputs are disabled while busy, so a second message can't interrupt
+    a turn or interleave with the autopilot's.
+    """
+    ss = st.session_state
+    return bool(ss.pending) or ss.turn is not None or ss.autopilot is not None
 
 
 def queue_prompt(text: str = None) -> None:
     """Called when a message is sent; the turn runs on the next script run."""
     st.session_state.pending = text if text is not None else st.session_state.chat_text
+
+
+def start_autopilot() -> None:
+    st.session_state.autopilot = {
+        "step": 0,
+        "total": int(st.session_state.autopilot_ticks),
+        "stop": False,
+    }
+    st.session_state.autopilot_result = None
+
+
+def end_autopilot(result: str) -> None:
+    st.session_state.autopilot = None
+    st.session_state.autopilot_result = result
+
+
+def stop_autopilot() -> None:
+    autopilot = st.session_state.autopilot
+    if autopilot is None:
+        return
+    if st.session_state.turn is None:
+        # Between ticks, nothing is running: stop now.
+        end_autopilot(f"Stopped by you after {autopilot['step']} of {autopilot['total']} ticks.")
+    else:
+        autopilot["stop"] = True  # the tick in progress finishes first
+
+
+# --- Turns ----------------------------------------------------------------------
+
+
+@dataclass
+class TurnRun:
+    """One turn, running in a worker thread so that it always finishes.
+
+    Streamlit stops a script run partway whenever the page reruns, for
+    example when Stop is clicked. A turn cut off between a tool call and its
+    result would leave the session with an unanswered tool call, and every
+    later request in it would fail. So the turn runs in its own thread and
+    records its events; each script run draws them as far as they have got
+    and waits for the rest.
+    """
+
+    prompt: str
+    message_id: str
+    history_before: list  # the session before this turn, drawn above it
+    cash_before: float
+    inventory_before: int
+    events: list = field(default_factory=list)
+    done: threading.Event = field(default_factory=threading.Event)
+
+    @property
+    def autopilot(self) -> bool:
+        return self.message_id.startswith(AUTOPILOT_ID_PREFIX)
+
+
+def start_turn(prompt: str, message_id: str) -> TurnRun:
+    ss = st.session_state
+    agent, session_id, state = ss.agent, ss.session_id, ss.factory
+    run = TurnRun(
+        prompt,
+        message_id,
+        agent.history(session_id=session_id),
+        state.cash_balance,
+        state.inventory,
+    )
+
+    def work() -> None:  # no Streamlit calls in here: it isn't the script's thread
+        try:
+            for event in agent.stream_message(prompt, session_id=session_id, message_id=message_id):
+                run.events.append(event)
+        except Exception as e:  # stream_message reports its own errors; this is a backstop
+            run.events.append(AgentEvent("error", text=str(e)))
+        finally:
+            run.done.set()
+
+    threading.Thread(target=work, name="factory-turn", daemon=True).start()
+    ss.turn = run
+    return run
+
+
+def start_next_turn():
+    """Start the turn that is due, if any: a person's message, or the next autopilot tick."""
+    ss = st.session_state
+    if ss.pending:
+        prompt, ss.pending = ss.pending, None
+        return start_turn(prompt, str(uuid.uuid4()))
+    autopilot = ss.autopilot
+    if autopilot is not None and not autopilot["stop"] and autopilot["step"] < autopilot["total"]:
+        autopilot["step"] += 1
+        return start_turn(autopilot_prompt(autopilot["step"], autopilot["total"]), autopilot_message_id())
+    if autopilot is not None:
+        # No tick is due (finish_turn normally ends the run first): don't stay busy.
+        end_autopilot(f"Stopped after {autopilot['step']} of {autopilot['total']} ticks.")
+    return None
+
+
+def finish_turn(run: TurnRun) -> None:
+    """Record a finished turn's outcome, and stop the autopilot if it's time."""
+    ss = st.session_state
+    state = ss.factory
+    errors = [event.text for event in run.events if event.kind == "error"]
+    if errors:
+        ss.turn_errors[run.message_id] = errors[-1]
+    if state.factory_clock > ss.cash_history[-1][0]:
+        ss.cash_history.append((state.factory_clock, state.cash_balance))
+    ss.cash_delta = state.cash_balance - run.cash_before
+    ss.inventory_delta = state.inventory - run.inventory_before
+    ss.turn = None
+
+    autopilot = ss.autopilot
+    if autopilot is None or not run.autopilot:
+        return
+    step, total = autopilot["step"], autopilot["total"]
+    reason = ss.agent.autopilot_stop_reason(run.events)
+    if reason:
+        end_autopilot(f"Stopped after {step} of {total} ticks: {reason}.")
+    elif autopilot["stop"]:
+        end_autopilot(f"Stopped by you after {step} of {total} ticks.")
+    elif step >= total:
+        end_autopilot(f"Finished all {total} ticks.")
 
 
 # --- Chat -----------------------------------------------------------------------
@@ -166,6 +317,16 @@ def render_turn_parts(ai_messages, tool_results) -> None:
                     show_tool_result(result.text, failed)
 
 
+def render_prompt(text: str, autopilot: bool) -> None:
+    """The message that started a turn: a person's, or the autopilot's."""
+    if autopilot:
+        with st.chat_message("autopilot", avatar=":material/autorenew:"):
+            st.caption(md(text))
+    else:
+        with st.chat_message("user"):
+            st.markdown(md(text))
+
+
 def render_history(messages) -> None:
     tool_results = {m.tool_call_id: m for m in messages if isinstance(m, ToolMessage)}
     turns = []
@@ -176,78 +337,90 @@ def render_history(messages) -> None:
             turns[-1][1].append(message)
 
     for user_message, ai_messages in turns:
-        with st.chat_message("user"):
-            st.markdown(md(user_message.text))
+        render_prompt(user_message.text, is_autopilot(user_message))
         error = st.session_state.turn_errors.get(user_message.id)
         if ai_messages or error:
             with st.chat_message("assistant"):
+                # Stands in for the live view's "Thinking…" slot. With the same
+                # layout, redrawing a turn replaces its live elements one for
+                # one; otherwise Streamlit keeps the leftover one on screen,
+                # faded, until the script run ends, which on autopilot is a
+                # whole tick later.
+                st.empty()
                 render_turn_parts(ai_messages, tool_results)
                 if error:
                     st.error(f"The turn failed: {error}", icon=":material/error:")
 
 
-def run_turn(prompt: str) -> None:
-    """Send one message and render Claude's reply live as it streams in."""
-    state = st.session_state.factory
-    cash_before, inventory_before = state.cash_balance, state.inventory
-    message_id = str(uuid.uuid4())
+class LiveTurnView:
+    """Draws a turn's events in the assistant's chat bubble as they arrive."""
 
-    with st.chat_message("user"):
-        st.markdown(md(prompt))
+    def __init__(self):
+        self.text_slot, self.text = None, ""
+        self.steps = {}
 
+    def draw(self, event: AgentEvent) -> None:
+        if event.kind == "text":
+            if self.text_slot is None:
+                self.text_slot, self.text = st.empty(), ""
+            self.text += event.text
+            self.text_slot.markdown(md(self.text))
+        elif event.kind == "tool_call":
+            self.text_slot = None  # later text goes below this step
+            label = describe_tool(event.tool_name, event.tool_args)
+            step = st.status(label, state="running")
+            self.steps[event.tool_call_id] = (step, label)
+            if event.tool_args:
+                with step:
+                    st.caption("Input")
+                    st.code(json.dumps(event.tool_args), language="json", wrap_lines=True)
+        elif event.kind == "tool_result" and event.tool_call_id in self.steps:
+            step, label = self.steps[event.tool_call_id]
+            with step:
+                show_tool_result(event.text, event.is_error)
+            if event.is_error:
+                step.update(label=f"{label} · failed", state="error")
+            else:
+                step.update(state="complete")
+        elif event.kind == "compaction":
+            self.text_slot = None  # later text goes below the note
+            st.caption(COMPACTION_NOTE)
+        elif event.kind == "refusal":
+            if self.text_slot is not None:
+                self.text_slot.empty()  # a refused reply's partial text is discarded
+            st.warning(event.text, icon=":material/block:")
+        elif event.kind == "error":
+            st.error(f"The turn failed: {event.text}", icon=":material/error:")
+
+
+def render_live_turn(run: TurnRun) -> None:
+    """Draw a running turn as its events arrive, until it is over."""
+    render_prompt(run.prompt, run.autopilot)
     with st.chat_message("assistant"):
-        text_slot, text = None, ""
-        steps = {}
+        view = LiveTurnView()
         thinking = st.empty()
         thinking.caption("Thinking…")
-        for event in st.session_state.agent.stream_message(
-            prompt, session_id=st.session_state.session_id, message_id=message_id
-        ):
-            thinking.empty()
-            if event.kind == "text":
-                if text_slot is None:
-                    text_slot, text = st.empty(), ""
-                text += event.text
-                text_slot.markdown(md(text))
-            elif event.kind == "tool_call":
-                text_slot = None  # later text goes below this step
-                label = describe_tool(event.tool_name, event.tool_args)
-                step = st.status(label, state="running")
-                steps[event.tool_call_id] = (step, label)
-                if event.tool_args:
-                    with step:
-                        st.caption("Input")
-                        st.code(json.dumps(event.tool_args), language="json", wrap_lines=True)
-            elif event.kind == "tool_result" and event.tool_call_id in steps:
-                step, label = steps[event.tool_call_id]
-                with step:
-                    show_tool_result(event.text, event.is_error)
-                if event.is_error:
-                    step.update(label=f"{label} · failed", state="error")
-                else:
-                    step.update(state="complete")
-            elif event.kind == "compaction":
-                text_slot = None  # later text goes below the note
-                st.caption(COMPACTION_NOTE)
-            elif event.kind == "refusal":
-                if text_slot is not None:
-                    text_slot.empty()  # a refused reply's partial text is discarded
-                st.warning(event.text, icon=":material/block:")
-            elif event.kind == "error":
-                st.session_state.turn_errors[message_id] = event.text
-                st.error(f"The turn failed: {event.text}", icon=":material/error:")
+        seen = 0
+        while True:
+            finished = run.done.is_set()  # checked first, so no event after it is missed
+            events = run.events[seen:]
+            seen += len(events)
+            for event in events:
+                thinking.empty()
+                view.draw(event)
+            if finished:
+                break
+            if not events:
+                time.sleep(0.05)
         thinking.empty()
-
-    if state.factory_clock > st.session_state.cash_history[-1][0]:
-        st.session_state.cash_history.append((state.factory_clock, state.cash_balance))
-    st.session_state.cash_delta = state.cash_balance - cash_before
-    st.session_state.inventory_delta = state.inventory - inventory_before
 
 
 def render_welcome() -> None:
     st.markdown(
         "Ask about the factory or tell it what to do. Every message moves the "
-        "clock on one tick (about an hour); a job takes 5 ticks to finish and sell."
+        "clock on one tick (about an hour). A job takes 5 ticks, and then its units "
+        "sell as far as demand allows, while running costs are due every tick. "
+        "Or start the autopilot in the sidebar, and Claude runs the factory on its own."
     )
     columns = st.columns(len(SUGGESTIONS))
     for column, suggestion in zip(columns, SUGGESTIONS):
@@ -256,7 +429,7 @@ def render_welcome() -> None:
             on_click=queue_prompt,
             args=(suggestion,),
             width="stretch",
-            disabled=bool(st.session_state.pending),
+            disabled=busy(),
         )
 
 
@@ -302,9 +475,9 @@ def render_health_meter(health: float) -> None:
 
 
 def render_jobs(state: FactoryState) -> None:
-    st.markdown("**Active jobs**")
+    st.markdown("**Production**")
+    st.caption(f"{state.units_in_production()} of {state.LINE_CAPACITY} units in production.")
     if not state.active_jobs:
-        st.caption("No jobs running.")
         return
     jobs = pd.DataFrame(
         [
@@ -329,7 +502,7 @@ def render_cash_chart() -> None:
     st.markdown("**Cash over time**")
     history = st.session_state.cash_history
     if len(history) < 2:
-        st.caption("The chart starts after your first message.")
+        st.caption("The chart starts after the first turn.")
         return
 
     colors = theme()
@@ -391,15 +564,59 @@ def render_cash_chart() -> None:
         )
 
 
+def render_autopilot_controls() -> None:
+    ss = st.session_state
+    autopilot = ss.autopilot
+    st.header("Autopilot")
+    st.number_input(
+        "Ticks to run",
+        min_value=1,
+        max_value=MAX_AUTOPILOT_TICKS,
+        value=DEFAULT_AUTOPILOT_TICKS,
+        key="autopilot_ticks",
+        disabled=busy(),
+        help="Each tick is one Claude turn, billed like a message.",
+    )
+    if autopilot is None:
+        st.button(
+            "Start autopilot",
+            icon=":material/play_arrow:",
+            on_click=start_autopilot,
+            disabled=busy(),
+            width="stretch",
+        )
+        st.caption(
+            ss.autopilot_result
+            or "Claude runs the factory on its own, one turn per tick, until the "
+            "ticks run out or you stop it."
+        )
+        return
+
+    step, total = autopilot["step"], autopilot["total"]
+    st.progress((step - 1) / total, text=f"Running tick {step} of {total}")
+    st.button(
+        "Stop",
+        icon=":material/stop:",
+        on_click=stop_autopilot,
+        disabled=autopilot["stop"],
+        width="stretch",
+        help="Stops once the current tick is over, so no turn is left half done.",
+    )
+    if autopilot["stop"]:
+        st.caption("Stopping once this tick is over.")
+
+
 def render_sidebar() -> None:
     state = st.session_state.factory
     with st.sidebar:
+        render_autopilot_controls()
+
         st.header("Factory")
         tick, shift = st.columns(2)
         tick.metric(
             "Tick",
             state.factory_clock,
-            help="One tick is about an hour. The clock moves on one tick per message.",
+            help="One tick is about an hour. The clock moves on one tick per turn.",
         )
         shift.metric("Shift", state.current_shift.title())
 
@@ -410,15 +627,27 @@ def render_sidebar() -> None:
             "Cash",
             money(state.cash_balance),
             delta=signed_money(cash_delta) if cash_delta else None,
-            help=f"${state.cash_balance:,.2f}. The change is since your last message.",
+            help=f"${state.cash_balance:,.2f}. The change is over the last turn.",
         )
         inventory.metric(
-            "Inventory",
+            "Stock",
             f"{state.inventory} units",
-            delta=f"+{inventory_delta}" if inventory_delta else None,
+            delta=f"{inventory_delta:+d}" if inventory_delta else None,
             delta_color="off",
-            help="Units produced so far. The change is since your last message.",
+            help=(
+                f"Finished units waiting to sell. Each costs ${state.HOLDING_COST} "
+                "per tick to store. The change is over the last turn."
+            ),
         )
+        last = state.last_tick
+        if last:
+            st.caption(
+                md(
+                    f"Last tick: sold {last['units_sold']} of {last['demand']} units wanted "
+                    f"at ${last['price']:,.2f}, for ${last['revenue']:,.0f}. "
+                    f"Costs ${last['running_cost'] + last['holding_cost']:,.0f}."
+                )
+            )
 
         render_health_meter(state.machine_health)
         render_jobs(state)
@@ -430,7 +659,7 @@ def render_sidebar() -> None:
             "New session",
             icon=":material/restart_alt:",
             on_click=start_new_session,
-            disabled=bool(st.session_state.pending),
+            disabled=busy(),
             help="Start over with a new factory and an empty conversation.",
         )
 
@@ -439,32 +668,26 @@ def render_sidebar() -> None:
 
 st.set_page_config(page_title="Factory Manager", page_icon=":material/factory:")
 
-if "agent" not in st.session_state:
+if "autopilot" not in st.session_state:
     start_new_session()
+
+# A turn left running by an earlier script run carries on; otherwise the turn
+# that is due starts now, before the sidebar is drawn so that it shows it.
+run = st.session_state.turn or start_next_turn()
 
 st.title("Autonomous Factory Manager")
 
-# While a turn runs the inputs are disabled, so a second message can't
-# interrupt it halfway through.
-st.chat_input(
-    "Message the factory manager",
-    key="chat_text",
-    on_submit=queue_prompt,
-    disabled=bool(st.session_state.pending),
-)
+st.chat_input("Message the factory manager", key="chat_text", on_submit=queue_prompt, disabled=busy())
 
 render_sidebar()
 
-history = st.session_state.agent.history(session_id=st.session_state.session_id)
+history = run.history_before if run else st.session_state.agent.history(session_id=st.session_state.session_id)
 if history:
     render_history(history)
-elif not st.session_state.pending:
+elif run is None and not busy():
     render_welcome()
 
-if st.session_state.pending:
-    prompt = st.session_state.pending
-    try:
-        run_turn(prompt)
-    finally:
-        st.session_state.pending = None
-    st.rerun()  # redraw with the inputs enabled and the sidebar up to date
+if run is not None:
+    render_live_turn(run)
+    finish_turn(run)
+    st.rerun()  # redraw the sidebar, and start the next autopilot tick if one is due

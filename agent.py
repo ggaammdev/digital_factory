@@ -24,6 +24,7 @@ sessions affordable and working:
 
 import logging
 import os
+import uuid
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterator, List, Optional
 
@@ -156,6 +157,33 @@ class AgentEvent:
 
 def is_refusal(message: BaseMessage) -> bool:
     return message.response_metadata.get("stop_reason") == "refusal"
+
+
+# --- Autopilot -------------------------------------------------------------------
+#
+# On autopilot Claude runs the factory on its own, one turn per tick. Each
+# turn starts with a short standing message instead of a person's; the system
+# instruction says what such a turn asks for. The callers (the chat UI and the
+# CLI) loop over the ticks and decide when to stop with `autopilot_stop_reason`.
+
+AUTOPILOT_ID_PREFIX = "autopilot-"
+
+
+def autopilot_prompt(step: int, total: int) -> str:
+    """The message that starts tick `step` of an autopilot run of `total` ticks."""
+    return f"Autopilot ({step} of {total}): manage the factory for this tick."
+
+
+def autopilot_message_id() -> str:
+    """An id for an autopilot message, so it can be told apart from a person's."""
+    return f"{AUTOPILOT_ID_PREFIX}{uuid.uuid4()}"
+
+
+def is_autopilot(message: BaseMessage) -> bool:
+    """Whether this message was sent by the autopilot rather than a person."""
+    return isinstance(message, HumanMessage) and (message.id or "").startswith(
+        AUTOPILOT_ID_PREFIX
+    )
 
 
 def _report_tool_error(e: Exception) -> str:
@@ -346,6 +374,27 @@ class FactoryAgent:
         except Exception as e:
             logger.error("Error during agent execution: %s", e)
             yield AgentEvent("error", text=str(e))
+
+    def autopilot_stop_reason(self, events: List[AgentEvent]) -> Optional[str]:
+        """Why the autopilot should stop after a tick with these events, or None.
+
+        A failed or refused turn would most likely go the same way on the next
+        tick, at the same cost. And once nothing is in production or in stock
+        and no job can start, no money can come in: later ticks would only add
+        running costs, and spend tokens.
+        """
+        if any(e.kind == "error" for e in events):
+            return "the turn failed"
+        if any(e.kind == "refusal" for e in events):
+            return "Claude declined the request"
+        state = self.tools.state
+        if not state.active_jobs and not state.inventory:
+            worn_out = state.machine_health < min(state.WEAR_PER_UNIT.values())
+            if worn_out and state.cash_balance < state.REPAIR_COST:
+                return "the machine is worn out and there isn't enough cash to repair it"
+            if state.cash_balance < state.UNIT_COST:
+                return "there isn't enough cash to start another job"
+        return None
 
     def history(
         self, user_id: str = "user_default", session_id: str = "session_default"

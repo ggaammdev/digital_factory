@@ -33,7 +33,11 @@ from agent import (
     COMPACTION_TRIGGER_TOKENS,
     DEFAULT_MODEL,
     REFUSAL_TEXT,
+    AgentEvent,
     FactoryAgent,
+    autopilot_message_id,
+    autopilot_prompt,
+    is_autopilot,
     make_claude,
 )
 from state_engine import FactoryState
@@ -127,7 +131,8 @@ class TestFactoryAgent(unittest.TestCase):
         reply = agent.send_message("Start a job for 4 units")
 
         self.assertEqual(reply, "Started ORDER_1.")
-        self.assertEqual(self.state.cash_balance, 800.0)  # 1000 - 4 * $50
+        # 5000 - 4 units at $50, then the turn's tick: $300 running costs.
+        self.assertEqual(self.state.cash_balance, 4500.0)
         self.assertEqual([j["id"] for j in self.state.active_jobs], ["ORDER_1"])
         # The second model call saw the tool's own result message.
         tool_result = self.llm.calls[1][-1]
@@ -136,12 +141,12 @@ class TestFactoryAgent(unittest.TestCase):
 
     def test_dict_tool_results_reach_the_model_as_json(self):
         agent = self.make_agent(
-            [tool_call("get_financials", {}), AIMessage(content="Cash is $1000.")]
+            [tool_call("get_financials", {}), AIMessage(content="Cash is $5000.")]
         )
 
         agent.send_message("How are the finances?")
 
-        self.assertIn('"Cash Balance": 1000.0', self.llm.calls[1][-1].content)
+        self.assertIn('"Cash Balance": 5000.0', self.llm.calls[1][-1].content)
 
     def test_change_shift_toggles(self):
         agent = self.make_agent(
@@ -211,7 +216,8 @@ class TestFactoryAgent(unittest.TestCase):
         agent.send_message("And now?")
         self.assertEqual(self.state.factory_clock, 2)
 
-    def test_job_completes_and_pays_out_five_turns_after_it_starts(self):
+    def test_job_finishes_five_turns_after_it_starts_and_its_units_sell(self):
+        self.state._market = lambda tick: {"demand": 3, "price": 150.0}
         replies = [
             tool_call("start_job", {"order_id": "ORDER_1", "qty": 4}),
             AIMessage(content="Started ORDER_1."),
@@ -226,16 +232,15 @@ class TestFactoryAgent(unittest.TestCase):
         self.assertEqual(self.state.factory_clock, 4)
         self.assertEqual(len(self.state.active_jobs), 1)
         self.assertEqual(self.state.inventory, 0)
-        self.assertEqual(self.state.cash_balance, 800.0)
+        self.assertEqual(self.state.cash_balance, 5000.0 - 200 - 4 * 300)
 
         agent.send_message("Continue")
 
+        # 4 units finished; the 3 buyers wanted at $150 took 3, and 1 waits in stock.
         self.assertEqual(self.state.factory_clock, 5)
         self.assertEqual(self.state.active_jobs, [])
-        self.assertEqual(self.state.inventory, 4)
-        # 4 units sold at the market price, which stays within $125-$175.
-        self.assertGreaterEqual(self.state.cash_balance, 800.0 + 4 * 125)
-        self.assertLessEqual(self.state.cash_balance, 800.0 + 4 * 175)
+        self.assertEqual(self.state.inventory, 1)
+        self.assertEqual(self.state.cash_balance, 3600.0 + 3 * 150 - 300 - 2)
 
     def test_failed_turn_does_not_advance_the_clock(self):
         agent = self.make_agent([])  # no scripted reply -> the model call raises
@@ -279,7 +284,7 @@ class TestFactoryAgent(unittest.TestCase):
         self.assertEqual(reply, "I need a number.")
         self.assertEqual(self.llm.calls[1][-1].status, "error")
         self.assertEqual(self.state.active_jobs, [])
-        self.assertEqual(self.state.cash_balance, 1000.0)
+        self.assertEqual(self.state.cash_balance, 5000.0 - 300)  # only the turn's running costs
 
     def test_model_errors_come_back_as_system_error_text(self):
         agent = self.make_agent([])  # no scripted reply -> the model call raises
@@ -384,7 +389,69 @@ class TestStreamMessage(unittest.TestCase):
         self.assertEqual(agent.history(session_id="other"), [])
 
 
-SUMMARY = {"type": "compaction", "content": "Earlier: ORDER_1 started.", "signature": "sig_c", "tool_changes": []}
+class TestAutopilot(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.state = FactoryState(db_path=os.path.join(tmp.name, "factory.db"))
+        self.agent = FactoryAgent(AFMTools(self.state), SYSTEM, llm=ScriptedChatModel(replies=[]))
+
+    def test_prompt_names_the_tick_and_the_run_length(self):
+        self.assertEqual(
+            autopilot_prompt(3, 10), "Autopilot (3 of 10): manage the factory for this tick."
+        )
+
+    def test_autopilot_messages_are_told_apart_by_their_id(self):
+        self.assertTrue(is_autopilot(HumanMessage("Autopilot", id=autopilot_message_id())))
+        self.assertFalse(is_autopilot(HumanMessage("Autopilot (1 of 2): ...", id="m1")))
+        self.assertFalse(is_autopilot(HumanMessage("hello")))
+        self.assertFalse(is_autopilot(AIMessage("x", id=autopilot_message_id())))
+        self.assertNotEqual(autopilot_message_id(), autopilot_message_id())
+
+    def test_carries_on_after_an_ordinary_tick(self):
+        text = AgentEvent("text", text="Waiting.")
+        self.assertIsNone(self.agent.autopilot_stop_reason([text]))
+
+    def test_stops_after_a_failed_or_refused_turn(self):
+        self.assertEqual(
+            self.agent.autopilot_stop_reason([AgentEvent("error", text="overloaded")]),
+            "the turn failed",
+        )
+        self.assertEqual(
+            self.agent.autopilot_stop_reason([AgentEvent("refusal", text=REFUSAL_TEXT)]),
+            "Claude declined the request",
+        )
+
+    def test_stops_when_no_job_is_running_and_none_can_start(self):
+        self.state.cash_balance = 30.0
+        self.assertEqual(
+            self.agent.autopilot_stop_reason([]), "there isn't enough cash to start another job"
+        )
+
+        self.state.cash_balance = 150.0
+        self.state.machine_health = 0.5  # less than one unit's wear
+        self.assertEqual(
+            self.agent.autopilot_stop_reason([]),
+            "the machine is worn out and there isn't enough cash to repair it",
+        )
+
+    def test_carries_on_while_a_job_can_still_pay_out_or_a_repair_is_affordable(self):
+        self.state.cash_balance = 30.0
+        self.state.active_jobs.append({"id": "J1", "qty": 1, "duration": 2, "cost": 50})
+        self.assertIsNone(self.agent.autopilot_stop_reason([]))
+
+        self.state.active_jobs.clear()
+        self.state.inventory = 3  # stock still to sell
+        self.assertIsNone(self.agent.autopilot_stop_reason([]))
+        self.state.inventory = 0
+
+        self.state.active_jobs.clear()
+        self.state.cash_balance = 500.0
+        self.state.machine_health = 0.0
+        self.assertIsNone(self.agent.autopilot_stop_reason([]))
+
+
+SUMMARY ={"type": "compaction", "content": "Earlier: ORDER_1 started.", "signature": "sig_c", "tool_changes": []}
 
 
 class MockClaudeAPI:
