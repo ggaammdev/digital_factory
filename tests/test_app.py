@@ -262,6 +262,25 @@ class TestChatApp(unittest.TestCase):
         """The seed the sidebar shows in small print."""
         return next(c.value for c in app.sidebar.caption if c.value.startswith("Seed: "))
 
+    def test_the_sidebar_shows_metrics_for_the_session_so_far(self):
+        app = self.run_app(
+            [
+                tool_call("start_job", {"order_id": "ORDER_1", "qty": 6}),
+                AIMessage(content="Started ORDER_1."),
+            ]
+        )
+        tiles = ["Met demand", "Line utilization", "Throughput"]
+        self.assertEqual([self.metric(app, tile) for tile in tiles], ["–", "–", "–"])  # no tick
+
+        self.send(app, "Start a job for 6 units")
+
+        # Tick 1: no stock to sell, 6 of the line's 30 units in production, none finished.
+        self.assertEqual([self.metric(app, tile) for tile in tiles], ["0%", "20%", "0.0"])
+
+        # The earlier session's tick 1 is still in factory.db, but it isn't this session's.
+        self.button(app, "New session").click().run()
+        self.assertEqual([self.metric(app, tile) for tile in tiles], ["–", "–", "–"])
+
     def test_new_session_resets_the_factory_and_chat(self):
         app = self.run_app([AIMessage(content="Noted.")])
         self.send(app, "hello")

@@ -2,8 +2,9 @@
 
 The plant simulates; `History` stores. A plant given no history writes
 nothing, so a throwaway copy of a plant can run without touching the file.
-Besides the ticks, the file holds what defines the run: the plant's seed, its
-config's name and when it started (`run_info`).
+Besides the ticks, the file holds what defines the run (`run_info`): the
+plant's seed, its config's name, when it started, and its starting cash and
+capacity, which the operational metrics need besides the ticks.
 
 The file carries a schema version in `PRAGMA user_version`. A file written
 with another version is not changed or deleted: it is renamed to
@@ -21,7 +22,7 @@ from contextlib import closing, contextmanager
 
 from digital_factory.plant.interface import Snapshot
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 TABLES = (
     # The plant's state at the end of each tick.
@@ -32,7 +33,8 @@ TABLES = (
         inventory INTEGER,
         machine_health REAL,
         active_jobs_count INTEGER,
-        shift TEXT
+        shift TEXT,
+        units_in_production INTEGER
     )
     """,
     # Each job's latest status. Units are sold from the shared stock, so a
@@ -47,7 +49,8 @@ TABLES = (
         cost REAL
     )
     """,
-    # What each tick's market wanted, what sold, and what the tick cost.
+    # What each tick's market wanted, what was finished and sold, and what the
+    # tick cost. Repairs are those made since the previous tick.
     """
     CREATE TABLE IF NOT EXISTS sales_history (
         tick INTEGER PRIMARY KEY,
@@ -56,10 +59,14 @@ TABLES = (
         units_sold INTEGER,
         revenue REAL,
         running_cost REAL,
-        holding_cost REAL
+        holding_cost REAL,
+        units_finished INTEGER,
+        repairs INTEGER,
+        repair_cost REAL
     )
     """,
-    # What defines the run: its seed, its config's name and when it started.
+    # What defines the run: its seed, its config's name, when it started, its
+    # starting cash and its capacity.
     """
     CREATE TABLE IF NOT EXISTS run_info (
         key TEXT PRIMARY KEY,
@@ -68,9 +75,35 @@ TABLES = (
     """,
 )
 
-SALES_COLUMNS = ("tick", "demand", "price", "units_sold", "revenue", "running_cost", "holding_cost")
+STATE_COLUMNS = (
+    "tick",
+    "cash_balance",
+    "inventory",
+    "machine_health",
+    "active_jobs_count",
+    "shift",
+    "units_in_production",
+)
+SALES_COLUMNS = (
+    "tick",
+    "demand",
+    "price",
+    "units_sold",
+    "revenue",
+    "running_cost",
+    "holding_cost",
+    "units_finished",
+    "repairs",
+    "repair_cost",
+)
 
 logger = logging.getLogger(__name__)
+
+
+def _insert(table: str, columns: tuple[str, ...]) -> str:
+    """An INSERT OR REPLACE of one row into `table`, with a placeholder per column."""
+    placeholders = ", ".join("?" for _ in columns)
+    return f"INSERT OR REPLACE INTO {table} ({', '.join(columns)}) VALUES ({placeholders})"
 
 
 def schema_version(db_path: str) -> int:
@@ -170,20 +203,13 @@ class History:
             snapshot.machines[0].health,  # the plant has one machine for now
             len(snapshot.jobs),
             snapshot.shift,
+            sum(machine.in_production for machine in snapshot.machines),
         )
         sales = tuple(snapshot.last_tick[key] for key in SALES_COLUMNS)
         try:
             with connection(self.db_path) as conn:
-                conn.execute(
-                    "INSERT OR REPLACE INTO factory_history (tick, cash_balance, inventory, "
-                    "machine_health, active_jobs_count, shift) VALUES (?, ?, ?, ?, ?, ?)",
-                    state,
-                )
-                conn.execute(
-                    f"INSERT OR REPLACE INTO sales_history ({', '.join(SALES_COLUMNS)}) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    sales,
-                )
+                conn.execute(_insert("factory_history", STATE_COLUMNS), state)
+                conn.execute(_insert("sales_history", SALES_COLUMNS), sales)
         except sqlite3.Error as e:
             logger.error("Failed to log state: %s", e)
 

@@ -74,13 +74,21 @@ class EmulatedPlant:
 
         # What happened in the most recent tick: sales and costs.
         self.last_tick: Dict[str, Any] = {}
+        # The cost of each repair made since the most recent tick.
+        self.repairs_since_tick: List[float] = []
 
         # --- History: None for a plant that writes nothing ---
         self.history = history
         if history is not None:
             started_at = datetime.now().astimezone().isoformat(timespec="seconds")
             history.log_run_info(
-                {"seed": self.seed, "config": self.config.name, "started_at": started_at}
+                {
+                    "seed": self.seed,
+                    "config": self.config.name,
+                    "started_at": started_at,
+                    "starting_cash": self.config.starting_cash,
+                    "capacity": sum(machine.capacity for machine in self.config.machines),
+                }
             )
 
         logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
@@ -115,6 +123,7 @@ class EmulatedPlant:
         if self.cash_balance >= cost:
             self.cash_balance -= cost
             self.machine_health = 100.0
+            self.repairs_since_tick.append(cost)
             return ActionResult(True, f"Machine repaired. Cost: ${cost}. Health: 100%.")
         else:
             return ActionResult(False, "Insufficient funds for repair.")
@@ -230,11 +239,13 @@ class EmulatedPlant:
         self.factory_clock += 1
 
         # Finished jobs put their units into stock.
+        finished = 0
         for job in list(self.active_jobs):
             job["duration"] -= 1
             if job["duration"] <= 0:
                 self.active_jobs.remove(job)
                 self.inventory += job["qty"]
+                finished += job["qty"]
                 self._log_job(job, "COMPLETED")
                 self.logger.info(f"Job {job['id']} completed: {job['qty']} units into stock.")
 
@@ -259,7 +270,12 @@ class EmulatedPlant:
             "revenue": revenue,
             "running_cost": running_cost,
             "holding_cost": holding_cost,
+            "units_finished": finished,
+            # Repairs made since the previous tick, already paid.
+            "repairs": len(self.repairs_since_tick),
+            "repair_cost": sum(self.repairs_since_tick),
         }
+        self.repairs_since_tick = []
         self._log_state()
 
     # --- State feed ---

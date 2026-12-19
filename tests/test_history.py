@@ -60,7 +60,7 @@ class TestHistory(unittest.TestCase):
             sorted(os.listdir(self.dir)), ["factory.db", "factory.db.bak-0", "factory.db.bak-0-1"]
         )
 
-    def test_a_plant_stores_its_seed_config_and_start_time_in_run_info(self):
+    def test_a_plant_stores_what_defines_its_run_in_run_info(self):
         history = History(self.path)
 
         EmulatedPlant(seed=42, history=history)
@@ -68,7 +68,8 @@ class TestHistory(unittest.TestCase):
         info = history.run_info()
         self.assertEqual((info["seed"], info["config"]), ("42", "simple"))
         self.assertRegex(info["started_at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d")
-        self.assertEqual(SCHEMA_VERSION, 2)
+        self.assertEqual((info["starting_cash"], info["capacity"]), ("5000.0", "30"))
+        self.assertEqual(SCHEMA_VERSION, 3)
 
     def test_a_plant_without_a_history_writes_nothing(self):
         cwd = os.getcwd()

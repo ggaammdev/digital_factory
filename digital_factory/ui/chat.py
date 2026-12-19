@@ -35,6 +35,7 @@ from digital_factory.agent.control import (
 )
 from digital_factory.agent.tools import PlantTools
 from digital_factory.decision_log import DecisionLog
+from digital_factory.evaluation.metrics import compute
 from digital_factory.plant.emulated import EmulatedPlant
 from digital_factory.plant.history import History
 from digital_factory.plant.interface import Snapshot
@@ -493,6 +494,36 @@ def render_health_meter(health: float, repair_cost: float) -> None:
     )
 
 
+def percent(value: float | None) -> str:
+    return "–" if value is None else f"{value:.0f}%"
+
+
+def render_metric_tiles(snapshot: Snapshot) -> None:
+    """Operational metrics of this session so far, from the plant's history."""
+    # The history file is shared with earlier sessions, which also started at
+    # tick 0: only the ticks this session has reached are its own.
+    metrics = compute(DB_PATH, until_tick=snapshot.tick)
+    st.markdown("**This session so far**")
+    # Two tiles a row, as above: a third of the sidebar would cut their labels short.
+    met, utilization = st.columns(2)
+    met.metric(
+        "Met demand",
+        percent(metrics.met_demand_pct),
+        help=f"Units sold out of units wanted: {metrics.units_sold} of {metrics.units_demanded}.",
+    )
+    utilization.metric(
+        "Line utilization",
+        percent(metrics.line_utilization_pct),
+        help="The share of the line's capacity in use, averaged over the ticks.",
+    )
+    throughput, _ = st.columns(2)
+    throughput.metric(
+        "Throughput",
+        "–" if metrics.throughput is None else f"{metrics.throughput:.1f}",
+        help="Units finished per tick.",
+    )
+
+
 def render_jobs(snapshot: Snapshot) -> None:
     st.markdown("**Production**")
     machine = snapshot.machines[0]
@@ -679,6 +710,7 @@ def render_sidebar() -> None:
 
         render_health_meter(snapshot.machines[0].health, config.machines[0].repair_cost)
         render_jobs(snapshot)
+        render_metric_tiles(snapshot)
         render_cash_chart()
 
         st.divider()

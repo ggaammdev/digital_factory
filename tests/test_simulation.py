@@ -210,6 +210,9 @@ class TestFactorySystem(unittest.TestCase):
                 "revenue": 600.0,
                 "running_cost": 300,
                 "holding_cost": 12,
+                "units_finished": 10,
+                "repairs": 0,
+                "repair_cost": 0,
             },
         )
 
@@ -283,15 +286,19 @@ class TestFactorySystem(unittest.TestCase):
         self.market(demand=4, price=150.0)
         self.tools.start_job("ORDER_1", 10)
         self.state.tick()
+        self.tools.repair_machine()  # logged with the tick that follows it
         self.state.tick()
 
         self.assertEqual(
             self.query("SELECT * FROM factory_history ORDER BY tick"),
-            [(1, 4200.0, 0, 90.0, 1, "DAY"), (2, 3900.0, 0, 90.0, 1, "DAY")],
+            [(1, 4200.0, 0, 90.0, 1, "DAY", 10), (2, 3700.0, 0, 100.0, 1, "DAY", 10)],
         )
         self.assertEqual(
             self.query("SELECT * FROM sales_history ORDER BY tick"),
-            [(1, 4, 150.0, 0, 0.0, 300.0, 0.0), (2, 4, 150.0, 0, 0.0, 300.0, 0.0)],
+            [
+                (1, 4, 150.0, 0, 0.0, 300.0, 0.0, 0, 0, 0.0),
+                (2, 4, 150.0, 0, 0.0, 300.0, 0.0, 0, 1, 200.0),
+            ],
         )
 
     def test_job_lifecycle_is_logged_to_the_job_table(self):

@@ -45,7 +45,7 @@ digital_factory/
     interface.py            the plant as the control logic sees it: Plant, Action, ActionResult, Snapshot
     config.py               PlantConfig: the plant's products, machines and costs
     emulated.py             EmulatedPlant: the emulated plant, a time-stepped simulation fixed by a seed
-    history.py              History: the plant's state, sales and jobs per tick, and the run's seed, in SQLite
+    history.py              History: the plant's state, sales and jobs per tick, and what defines the run, in SQLite
   agent/
     control.py              FactoryAgent: the control logic, a LangGraph loop around Claude
     tools.py                PlantTools: the state feed and write-back path
@@ -55,6 +55,7 @@ digital_factory/
     rules.py                the benchmark rules idle, max_production and match_forecast, in POLICIES by name
   evaluation/
     runner.py               run_policy: a benchmark rule runs a plant, its decisions in the decision log
+    metrics.py              compute: a run's operational metrics, from its plant's SQLite file
   ui/
     chat.py                 the Streamlit chat page: supervised mode and closed-loop control
     cli.py                  the command line: supervised mode and closed-loop control
