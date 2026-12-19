@@ -7,7 +7,10 @@ config's name and when it started (`run_info`).
 
 The file carries a schema version in `PRAGMA user_version`. A file written
 with another version is not changed or deleted: it is renamed to
-`<name>.bak-<version>` and a new file is started.
+`<name>.bak-<version>` and a new file is started. The decision log keeps its
+table in the same file, so the version covers that table too. Whatever is
+stored in the file calls `prepare_file` before creating its tables, so the
+history and the decision log can be opened in either order.
 """
 
 import logging
@@ -90,42 +93,50 @@ def backup_path(db_path: str, version: int) -> str:
     return path
 
 
+@contextmanager
+def connection(db_path: str) -> Iterator[sqlite3.Connection]:
+    """A connection that commits when the block succeeds and is always closed."""
+    conn = sqlite3.connect(db_path)
+    try:
+        with conn:
+            yield conn
+    finally:
+        conn.close()
+
+
+def prepare_file(db_path: str) -> None:
+    """Make `db_path` a file of this schema version, ready for tables.
+
+    A file of another version is renamed to a backup (see `backup_path`) and a
+    new file is started. A file of this version is left as it is, so a second
+    call on the same file changes nothing.
+    """
+    if os.path.exists(db_path):
+        version = schema_version(db_path)
+        if version == SCHEMA_VERSION:
+            return
+        backup = backup_path(db_path, version)
+        os.rename(db_path, backup)
+        logger.warning(
+            "%s has schema version %d, not %d: renamed it to %s and started a new file.",
+            db_path,
+            version,
+            SCHEMA_VERSION,
+            backup,
+        )
+    with connection(db_path) as conn:
+        conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+
 class History:
     """The SQLite history of a plant: its state, sales and jobs per tick."""
 
     def __init__(self, db_path: str) -> None:
         self.db_path = db_path
-        self._back_up_other_version()
-        with self._connection() as conn:
+        prepare_file(db_path)
+        with connection(db_path) as conn:
             for table in TABLES:
                 conn.execute(table)
-            conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
-
-    def _back_up_other_version(self) -> None:
-        """Rename an existing file of another schema version, so a new one starts."""
-        if not os.path.exists(self.db_path):
-            return
-        version = schema_version(self.db_path)
-        if version != SCHEMA_VERSION:
-            backup = backup_path(self.db_path, version)
-            os.rename(self.db_path, backup)
-            logger.warning(
-                "%s has schema version %d, not %d: renamed it to %s and started a new file.",
-                self.db_path,
-                version,
-                SCHEMA_VERSION,
-                backup,
-            )
-
-    @contextmanager
-    def _connection(self) -> Iterator[sqlite3.Connection]:
-        """A connection that commits when the block succeeds and is always closed."""
-        conn = sqlite3.connect(self.db_path)
-        try:
-            with conn:
-                yield conn
-        finally:
-            conn.close()
 
     def log_run_info(self, info: Mapping[str, object]) -> None:
         """Store what defines the run, one row per key, each value as text.
@@ -135,14 +146,14 @@ class History:
         """
         rows = [(key, str(value)) for key, value in info.items()]
         try:
-            with self._connection() as conn:
+            with connection(self.db_path) as conn:
                 conn.executemany("INSERT OR REPLACE INTO run_info (key, value) VALUES (?, ?)", rows)
         except sqlite3.Error as e:
             logger.error("Failed to log run info: %s", e)
 
     def run_info(self) -> dict[str, str]:
         """What defines the run, as stored: key -> value."""
-        with self._connection() as conn:
+        with connection(self.db_path) as conn:
             return dict(conn.execute("SELECT key, value FROM run_info"))
 
     def log_state(self, snapshot: Snapshot) -> None:
@@ -162,7 +173,7 @@ class History:
         )
         sales = tuple(snapshot.last_tick[key] for key in SALES_COLUMNS)
         try:
-            with self._connection() as conn:
+            with connection(self.db_path) as conn:
                 conn.execute(
                     "INSERT OR REPLACE INTO factory_history (tick, cash_balance, inventory, "
                     "machine_health, active_jobs_count, shift) VALUES (?, ?, ?, ?, ?, ?)",
@@ -184,7 +195,7 @@ class History:
         A failed write is logged and doesn't stop the plant.
         """
         try:
-            with self._connection() as conn:
+            with connection(self.db_path) as conn:
                 conn.execute(
                     "INSERT OR REPLACE INTO job_history (job_id, start_tick, end_tick, status, "
                     "revenue, cost) VALUES (?, ?, ?, ?, 0, ?)",

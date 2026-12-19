@@ -12,8 +12,12 @@ from digital_factory.agent.control import (
     load_system_instruction,
 )
 from digital_factory.agent.tools import PlantTools
+from digital_factory.decision_log import DecisionLog
 from digital_factory.plant.emulated import EmulatedPlant
 from digital_factory.plant.history import History
+
+# The plant's history and the decision log, in the working directory.
+DB_PATH = "factory.db"
 
 AUTOPILOT_HELP = "Type 'autopilot N' to let the agent run the factory on its own for N ticks."
 
@@ -116,7 +120,7 @@ def main() -> None:
     print("Initializing Digital Factory...")
 
     # 1. Initialize the emulated plant, which logs its history to factory.db
-    plant = EmulatedPlant(seed=args.seed, history=History("factory.db"))
+    plant = EmulatedPlant(seed=args.seed, history=History(DB_PATH))
 
     # 2. Initialize Tools
     tools = PlantTools(plant)
@@ -124,8 +128,8 @@ def main() -> None:
     # 3. Load System Instruction
     system_instruction = load_system_instruction()
 
-    # 4. Initialize Agent
-    agent = FactoryAgent(tools, system_instruction)
+    # 4. Initialize Agent, which records its decisions in factory.db too
+    agent = FactoryAgent(tools, system_instruction, decisions=DecisionLog(DB_PATH))
 
     # Generate Session ID
     session_id = str(uuid.uuid4())

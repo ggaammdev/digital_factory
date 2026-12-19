@@ -13,6 +13,7 @@ from langchain_core.messages import AIMessage
 from digital_factory.agent import control
 from digital_factory.agent.control import FactoryAgent, is_autopilot
 from digital_factory.agent.tools import PlantTools
+from digital_factory.decision_log import DecisionLog
 from digital_factory.plant.emulated import EmulatedPlant
 from digital_factory.plant.history import History
 from digital_factory.ui.cli import main, parse_autopilot_command, run_autopilot
@@ -109,26 +110,43 @@ class TestCliAutopilot(unittest.TestCase):
         self.assertIsNone(parse_autopilot_command("run the autopilot 5"))
 
 
-class TestCliSeed(unittest.TestCase):
-    def test_seed_reaches_the_plant_and_the_banner(self):
+class TestCliMain(unittest.TestCase):
+    def setUp(self):
         # The command line writes factory.db to the working directory: keep it out of the project.
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         cwd = os.getcwd()
         os.chdir(tmp.name)
         self.addCleanup(os.chdir, cwd)
+
+    def run_main(self, argv, inputs, replies=()):
+        """Run the command line with these arguments, typed lines and scripted replies."""
+        llm = ScriptedChatModel(replies=list(replies))
         out = io.StringIO()
         with (
             # Replaces the real Claude: nothing here reaches the Anthropic API.
-            patch.object(control, "make_claude", lambda model, **kw: ScriptedChatModel(replies=[])),
-            patch("sys.argv", ["digital_factory", "--seed", "7"]),
-            patch("builtins.input", return_value="exit"),
+            patch.object(control, "make_claude", lambda model, **kw: llm),
+            patch("sys.argv", ["digital_factory", *argv]),
+            patch("builtins.input", side_effect=inputs),
             redirect_stdout(out),
         ):
             main()
+        return out.getvalue()
 
-        self.assertIn("Seed: 7", out.getvalue())
+    def test_seed_reaches_the_plant_and_the_banner(self):
+        output = self.run_main(["--seed", "7"], ["exit"])
+
+        self.assertIn("Seed: 7", output)
         self.assertEqual(History("factory.db").run_info()["seed"], "7")
+
+    def test_turns_are_recorded_in_the_decision_log(self):
+        self.run_main([], ["hello", "exit"], [AIMessage(content="Hello.")])
+
+        (decision,) = DecisionLog("factory.db").read()
+        self.assertEqual(
+            (decision["mode"], decision["prompt"], decision["note"]),
+            ("supervised", "hello", "Hello."),
+        )
 
 
 if __name__ == "__main__":

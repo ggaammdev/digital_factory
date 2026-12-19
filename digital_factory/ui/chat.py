@@ -34,9 +34,13 @@ from digital_factory.agent.control import (
     load_system_instruction,
 )
 from digital_factory.agent.tools import PlantTools
+from digital_factory.decision_log import DecisionLog
 from digital_factory.plant.emulated import EmulatedPlant
 from digital_factory.plant.history import History
 from digital_factory.plant.interface import Snapshot
+
+# The plant's history and the decision log, in the working directory.
+DB_PATH = "factory.db"
 
 # Each autopilot tick is a billed Claude turn, so a run is capped.
 DEFAULT_AUTOPILOT_TICKS = 10
@@ -140,11 +144,13 @@ def start_new_session() -> None:
 
     The plant gets a new random seed, so each session faces its own demand.
     """
-    plant = EmulatedPlant(history=History("factory.db"))
+    plant = EmulatedPlant(history=History(DB_PATH))
     instruction = load_system_instruction()
     snapshot = plant.snapshot()
     st.session_state.plant = plant
-    st.session_state.agent = FactoryAgent(PlantTools(plant), instruction)
+    st.session_state.agent = FactoryAgent(
+        PlantTools(plant), instruction, decisions=DecisionLog(DB_PATH)
+    )
     st.session_state.session_id = str(uuid.uuid4())
     st.session_state.starting_cash = snapshot.cash
     st.session_state.cash_history = [(snapshot.tick, snapshot.cash)]

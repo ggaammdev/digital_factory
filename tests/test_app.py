@@ -15,6 +15,7 @@ from langchain_core.messages import AIMessage
 from streamlit.testing.v1 import AppTest
 
 from digital_factory.agent import control as agent
+from digital_factory.decision_log import DecisionLog
 from digital_factory.ui.chat import COMPACTION_NOTE
 from tests.test_agent import SUMMARY, MockClaudeAPI, ScriptedChatModel, tool_call
 
@@ -94,6 +95,11 @@ class TestChatApp(unittest.TestCase):
         )
         # The chat box is enabled again once the turn is over.
         self.assertFalse(app.chat_input[0].disabled)
+        # The turn is in the decision log, next to the plant's history.
+        (decision,) = DecisionLog("factory.db").read()
+        self.assertEqual(
+            (decision["mode"], decision["prompt"]), ("supervised", "Start a job for 4 units")
+        )
 
     def test_suggestion_button_sends_its_text(self):
         app = self.run_app([AIMessage(content="All good.")])

@@ -3,14 +3,16 @@
 A LangGraph tool-calling loop driven by Claude. Each turn is one decision
 cycle: Claude reads the plant's state, acts on it, and the plant moves on.
 
-    START -> agent -> tools -> agent -> ... -> advance_clock -> END
+    START -> begin_turn -> agent -> tools -> agent -> ... -> advance_clock -> END
 
-The `agent` node asks Claude what to do next; if it answered with tool calls,
-the `tools` node runs them against the factory and loops back. Once Claude
-answers in plain text its turn is over, and `advance_clock` moves the factory
-on by one tick. The plant, reached through its interface (`Plant`), stays the
-single source of truth: the graph state only carries the conversation,
-checkpointed per session.
+`begin_turn` notes the plant's state as the turn starts. The `agent` node asks
+Claude what to do next; if it answered with tool calls, the `tools` node runs
+them against the factory and loops back. Once Claude answers in plain text
+its turn is over: `advance_clock` records the decision in the decision log, if
+the agent has one, and moves the factory on by one tick. A turn that fails
+before then records nothing and leaves the clock where it was. The plant,
+reached through its interface (`Plant`), stays the single source of truth:
+the graph state only carries the conversation, checkpointed per session.
 
 The loop runs in two modes. In supervised mode a person's message starts each
 turn. In closed-loop control (the autopilot, below) a standing message does,
@@ -52,6 +54,7 @@ from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 
 from digital_factory.agent.tools import PlantTools
+from digital_factory.decision_log import DecisionLog, DecisionRecord
 from digital_factory.plant.interface import Plant
 
 # Override with the DIGITAL_FACTORY_MODEL environment variable (e.g. claude-sonnet-5-5).
@@ -278,7 +281,8 @@ def _stored_events(message: BaseMessage) -> List[AgentEvent]:
 # On autopilot the loop is closed: Claude runs the factory on its own, one turn
 # per tick, with no person deciding. Each turn starts with a short standing
 # message instead of a person's; the system instruction says what such a turn
-# asks for, and Claude's one-sentence reply to each is the run's decision log.
+# asks for, and Claude's one-sentence reply to each is that tick's note in the
+# decision log.
 # The callers (the chat UI and the CLI) loop over the ticks and decide when to
 # stop with `autopilot_stop_reason`.
 
@@ -338,9 +342,11 @@ class FactoryAgent:
         tools: PlantTools,
         system_instruction: str,
         llm: Optional[BaseChatModel] = None,
+        decisions: Optional[DecisionLog] = None,
     ):
         self.tools = tools
         self.system_instruction = system_instruction
+        self.decisions = decisions  # None: the agent's decisions aren't stored
 
         # The PlantTools methods become LangChain tools as they are: the name,
         # description and argument schema come from each method's signature
@@ -372,10 +378,12 @@ class FactoryAgent:
 
     def _build_graph(self):
         builder = StateGraph(MessagesState)
+        builder.add_node("begin_turn", self._begin_turn)
         builder.add_node("agent", self._call_model)
         builder.add_node("tools", ToolNode(self.lc_tools, handle_tool_errors=_report_tool_error))
         builder.add_node("advance_clock", self._advance_clock)
-        builder.add_edge(START, "agent")
+        builder.add_edge(START, "begin_turn")
+        builder.add_edge("begin_turn", "agent")
         # Claude asked for tool calls -> run them; otherwise its turn is over
         # and the factory moves on by one tick.
         builder.add_conditional_edges(
@@ -412,11 +420,44 @@ class FactoryAgent:
             logger.info("Earlier conversation was summarized (server-side compaction).")
         return {"messages": [reply]}
 
+    def _begin_turn(self, state: MessagesState) -> dict:
+        # The decision records the state the turn started from, and what the
+        # turn read and did from here on.
+        self.tools.begin_turn()
+        return {}
+
     def _advance_clock(self, state: MessagesState) -> dict:
+        # The turn is over: record the decision just before the clock moves.
         # One tick per completed turn: running jobs progress, finished jobs
         # pay out, and the plant logs its state to its history, if it keeps one.
+        self._record_decision(state["messages"])
         self.tools.plant.tick()
         return {}
+
+    def _record_decision(self, messages: List[BaseMessage]) -> None:
+        """Store the turn that just ended in the decision log, if the agent has one."""
+        if self.decisions is None:
+            return
+        start = next(m for m in reversed(messages) if isinstance(m, HumanMessage))
+        reply, turn = messages[-1], self.tools.turn
+        self.decisions.record(
+            DecisionRecord(
+                who=f"agent:{self.model_name}",
+                mode=self._mode(start),
+                snapshot=turn.snapshot,
+                note=REFUSAL_TEXT if is_refusal(reply) else reply.text,
+                prompt=start.text,
+                forecast=turn.forecast,
+                reads=turn.reads,
+                actions=turn.actions,
+            )
+        )
+
+    def _mode(self, start: BaseMessage) -> str:
+        """The decision's mode, from the plant and the message that started the turn."""
+        if not self.tools.plant.applies_actions:
+            return "shadow"
+        return "closed-loop" if is_autopilot(start) else "supervised"
 
     @staticmethod
     def _config(user_id: str, session_id: str) -> dict:
