@@ -3,3 +3,15 @@ venv/
 factory.db
 *.pyc
 .DS_Store
+
+# Internal files: local only, never committed or published
+CLAUDE.md
+CLAUDE.local.md
+PLAN.md
+/internal/
+.claude/
+.mcp.json
+
+# Evaluation run data and plant history backups
+/runs/
+factory.db.bak-*
