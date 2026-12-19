@@ -42,7 +42,11 @@ A stop never cuts a turn short. It takes effect once the current tick is over, b
 | Storage | $2 per unsold unit per tick |
 | Machine | Each unit started wears it by 1 health point (1.6 on the night shift). A repair costs $200 and restores it to 100%. |
 
-These numbers make the sensible strategy a modest one. In runs of fixed-rule benchmark policies (20 runs of 72 ticks each), producing to match the forecast demand earned about $4,400 over three days, roughly an 11% margin on sales. Producing as much as possible lost money to unsold stock, and an idle factory loses $7,200 a day.
+These numbers make the sensible strategy a modest one. In runs of the fixed-rule benchmark policies on seeds 0 to 19 (72 ticks, or three days, each), producing to match the forecast demand earned $946 on average (from $189 to $1,792, every run in profit), under 3% of its sales. Producing as much as possible lost $5,751 on average to unsold stock, and an idle factory loses $7,200 a day. The evaluation harness reproduces these figures:
+
+```bash
+python -m digital_factory.evaluation run --config simple --who rules --seeds 0-19 --ticks 72
+```
 
 ## From emulated plant to digital twin
 

@@ -54,6 +54,7 @@ from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 
 from digital_factory.agent.tools import PlantTools
+from digital_factory.agent.usage import USAGE_AT_START, RequestUsage, request_usage
 from digital_factory.decision_log import DecisionLog, DecisionRecord
 from digital_factory.plant.interface import Plant
 
@@ -88,7 +89,7 @@ def load_system_instruction(path: str = SYSTEM_INSTRUCTION_PATH) -> str:
 
 
 class ClaudeChatModel(ChatAnthropic):
-    """ChatAnthropic that keeps a streamed compaction block whole.
+    """ChatAnthropic that keeps a streamed compaction block whole, and the API's usage report.
 
     langchain-anthropic 1.9 builds a streamed compaction block from its
     `compaction_delta` event alone and ignores the block's start event. That
@@ -99,6 +100,10 @@ class ClaudeChatModel(ChatAnthropic):
     does, on both models), and LangChain then loses the block entirely. This
     keeps whatever the start event carries, so the agent stays correct if
     threshold blocks ever arrive that way too.
+
+    A streamed reply's own usage report would otherwise be lost: LangChain
+    keeps only its summary of it. This keeps the report of the stream's start
+    and of its end on the reply (see `agent/usage.py`), for pricing.
     """
 
     def _make_message_chunk_from_anthropic_event(
@@ -132,7 +137,21 @@ class ClaudeChatModel(ChatAnthropic):
             # The start event already carried the summary: don't add it twice.
             for block in chunk.content:
                 block.pop("content", None)
+        if chunk is not None:
+            _keep_usage_report(event, chunk)
         return chunk, block_start_event
+
+
+def _keep_usage_report(event: RawMessageStreamEvent, chunk: AIMessageChunk) -> None:
+    """Keep the usage the API reports at a stream's start and end, under different keys.
+
+    LangChain adds up numbers stored under the same key when it joins a
+    stream's pieces, so one key for both would count the input twice.
+    """
+    if event.type == "message_start":
+        chunk.response_metadata[USAGE_AT_START] = event.message.usage.model_dump(exclude_none=True)
+    elif event.type == "message_delta":
+        chunk.response_metadata["usage"] = event.usage.model_dump(exclude_none=True)
 
 
 def make_claude(model: str, **overrides: Any) -> ClaudeChatModel:
@@ -347,6 +366,8 @@ class FactoryAgent:
         self.tools = tools
         self.system_instruction = system_instruction
         self.decisions = decisions  # None: the agent's decisions aren't stored
+        # The tokens of each request to Claude, and of each compaction, in order.
+        self.usage: List[RequestUsage] = []
 
         # The PlantTools methods become LangChain tools as they are: the name,
         # description and argument schema come from each method's signature
@@ -406,15 +427,17 @@ class FactoryAgent:
 
     def _call_model(self, state: MessagesState) -> dict:
         reply = self.llm.invoke(self._model_input(state))
-        usage = getattr(reply, "usage_metadata", None)
-        if usage:
-            details = usage.get("input_token_details", {})
+        for step in request_usage(reply):
+            self.usage.append(step)
             logger.info(
-                "Claude request: %s input tokens (%s from cache, %s written to cache), %s output.",
-                usage.get("input_tokens"),
-                details.get("cache_read") or 0,
-                details.get("cache_creation") or 0,
-                usage.get("output_tokens"),
+                "Claude %s: %d input tokens (%d uncached, %d written to cache, %d from cache), "
+                "%d output.",
+                "compaction" if step.compaction else "request",
+                step.prompt,
+                step.input,
+                step.cache_write,
+                step.cache_read,
+                step.output,
             )
         if has_compaction(reply):
             logger.info("Earlier conversation was summarized (server-side compaction).")

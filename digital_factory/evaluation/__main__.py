@@ -1,0 +1,169 @@
+"""python -m digital_factory.evaluation: runs of the agent and the benchmark rules, and the budget.
+
+run --config simple --who rules|agent|<rule> --seeds 0-19 --ticks 72 [--model M] [--paid]
+budget
+"""
+
+import argparse
+import logging
+import sys
+from collections.abc import Sequence
+from statistics import mean
+from typing import Any
+
+from digital_factory.agent.control import DEFAULT_MODEL
+from digital_factory.evaluation import budget
+from digital_factory.evaluation.harness import (
+    CONFIGS,
+    PAID_REFUSAL,
+    Outcome,
+    RunSpec,
+    run_agent,
+    run_rule,
+)
+from digital_factory.policies.rules import POLICIES
+
+ROW = "{:<28} {:>4} {:>7} {:>11} {:>7} {:>7} {:>6} {:>8}  {}"
+SUMMARY = "{:<28} {:>4} {:>12} {:>11} {:>11} {:>7} {:>7} {:>8}"
+
+
+def parse_seeds(text: str) -> list[int]:
+    """The seeds in '0-19', '0,1,2', '5' or a mix such as '0-2,7'."""
+    seeds: list[int] = []
+    for part in text.split(","):
+        first, _, last = part.partition("-")
+        seeds.extend(range(int(first), int(last or first) + 1))
+    if not seeds:
+        raise ValueError(text)
+    return seeds
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="python -m digital_factory.evaluation",
+        description="Run the agent and the benchmark rules on the emulated plant, and compare.",
+    )
+    commands = parser.add_subparsers(dest="command", required=True)
+    run = commands.add_parser("run", help="run deciders over seeds and print a table")
+    run.add_argument("--config", choices=list(CONFIGS), default="simple", help="plant config")
+    run.add_argument(
+        "--who",
+        required=True,
+        choices=["rules", "agent", *POLICIES],
+        help="'rules' for every benchmark rule, 'agent' for Claude, or one rule's name",
+    )
+    run.add_argument("--seeds", type=parse_seeds, default=[0], help="for example 0-19 or 0,1,2")
+    run.add_argument("--ticks", type=int, default=72, help="ticks per run")
+    run.add_argument("--model", default=DEFAULT_MODEL, help="the Claude model of an agent run")
+    run.add_argument(
+        "--paid",
+        action="store_true",
+        help=f"allow agent runs, which are billed, under the ${budget.CEILING:.2f} budget guard",
+    )
+    commands.add_parser("budget", help="print what paid runs have spent and what remains")
+    return parser
+
+
+def _run_one(args: argparse.Namespace, decider: str, seed: int) -> Outcome:
+    spec = RunSpec(args.config, seed, args.ticks)
+    if decider != "agent":
+        return run_rule(spec, decider)
+    print(f"Running the agent on {args.model}, seed {seed}, {args.ticks} ticks...", file=sys.stderr)
+    return run_agent(spec, args.model, paid=args.paid)
+
+
+def _value(number: float | None, fmt: str) -> str:
+    return "-" if number is None else format(number, fmt)
+
+
+def _row(outcome: Outcome) -> str:
+    result, metrics = outcome.result, outcome.result["metrics"]
+    note = "done before: skipped" if outcome.skipped else ""
+    if result["stop_reason"]:
+        note = f"{note} stopped: {result['stop_reason']}".strip()
+    row = ROW.format(
+        result["who"],
+        result["seed"],
+        f"{result['ticks_completed']}/{result['ticks']}",
+        _value(metrics["profit"], ",.2f"),
+        _value(metrics["met_demand_pct"], ".1f"),
+        _value(metrics["line_utilization_pct"], ".1f"),
+        _value(metrics["throughput"], ".2f"),
+        f"${result['cost']:.2f}",
+        note,
+    )
+    return row.rstrip()
+
+
+def _summary(outcomes: Sequence[Outcome]) -> None:
+    by_who: dict[str, list[dict[str, Any]]] = {}
+    for outcome in outcomes:
+        by_who.setdefault(outcome.result["who"], []).append(outcome.result)
+    print()
+    print(SUMMARY.format("who", "runs", "mean profit", "min", "max", "met %", "util %", "cost"))
+    for who, results in by_who.items():
+        profits = [r["metrics"]["profit"] for r in results]
+        met = [r["metrics"]["met_demand_pct"] for r in results]
+        utilization = [r["metrics"]["line_utilization_pct"] for r in results]
+        print(
+            SUMMARY.format(
+                who,
+                len(results),
+                f"{mean(profits):,.2f}",
+                f"{min(profits):,.2f}",
+                f"{max(profits):,.2f}",
+                _value(mean(met) if None not in met else None, ".1f"),
+                _value(mean(utilization) if None not in utilization else None, ".1f"),
+                f"${sum(r['cost'] for r in results):.2f}",
+            )
+        )
+
+
+def run(args: argparse.Namespace) -> int:
+    """The `run` command: each decider on each seed, a row per run, then a summary per decider."""
+    if args.who == "agent" and not args.paid:
+        print(f"Refused: {PAID_REFUSAL}", file=sys.stderr)
+        return 2
+    deciders = list(POLICIES) if args.who == "rules" else [args.who]
+    print(
+        ROW.format("who", "seed", "ticks", "profit", "met %", "util %", "thru", "cost", "").rstrip()
+    )
+    outcomes: list[Outcome] = []
+    status = 0
+    try:
+        for decider in deciders:
+            for seed in args.seeds:
+                outcomes.append(_run_one(args, decider, seed))
+                print(_row(outcomes[-1]), flush=True)
+    except budget.Refused as refusal:
+        print(f"Refused: {refusal}", file=sys.stderr)
+        status = 1
+    if outcomes:
+        _summary(outcomes)
+    return status
+
+
+def show_budget() -> int:
+    """The `budget` command: what paid runs have spent, what remains, and the estimates."""
+    entries = budget.read_ledger()
+    spent = budget.spent(entries)
+    print(f"Spent:     ${spent:.2f} of ${budget.CEILING:.2f}, over {len(entries)} paid run(s)")
+    print(f"Remaining: ${budget.CEILING - spent:.2f}")
+    ticks = budget.FULL_RUN_TICKS
+    for model in budget.PRICES:
+        estimate = budget.estimate(model, ticks, entries)
+        print(f"Estimate of a {ticks}-tick run on {model}: ${estimate:.2f}")
+    return 0
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    args = _parser().parse_args(argv)
+    if args.command == "run" and args.ticks < 1:
+        _parser().error("--ticks needs at least 1 tick")
+    # The plant's and the agent's progress messages would bury the table.
+    logging.basicConfig(level=logging.WARNING, format="%(levelname)s: %(message)s")
+    sys.exit(run(args) if args.command == "run" else show_budget())
+
+
+if __name__ == "__main__":
+    main()

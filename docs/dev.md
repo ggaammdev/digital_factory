@@ -49,11 +49,15 @@ digital_factory/
   agent/
     control.py              FactoryAgent: the control logic, a LangGraph loop around Claude
     tools.py                PlantTools: the state feed and write-back path
+    usage.py                RequestUsage: the tokens of each request to Claude, as the API reports them
     system_instruction.txt  the agent's system prompt
   policies/
     base.py                 Policy and Decision: a benchmark rule decides from a snapshot, the forecast and the config
     rules.py                the benchmark rules idle, max_production and match_forecast, in POLICIES by name
   evaluation/
+    __main__.py             python -m digital_factory.evaluation run|budget
+    harness.py              run_rule and run_agent: one run into runs/<config>__<who>__seed<k>/, skipped once done
+    budget.py               the budget guard: prices, the spend ledger and the $50.00 ceiling for paid runs
     runner.py               run_policy: a benchmark rule runs a plant, its decisions in the decision log
     metrics.py              compute: a run's operational metrics, from its plant's SQLite file
   ui/
@@ -68,7 +72,7 @@ requirements-dev.txt        checking tools, exact pins
 .github/workflows/ci.yml    CI
 ```
 
-Running the app writes the plant's history to `factory.db` in the repository root. It is git-ignored, and so is `runs/`, the folder for evaluation run data.
+Running the app writes the plant's history to `factory.db` in the repository root. It is git-ignored, and so is `runs/`, the folder for evaluation run data: one folder per run (`plant.db` and `result.json`), and `runs/ledger.jsonl`, the cost of every paid run. Agent runs of the evaluation harness are billed: they need `--paid`, and the budget guard refuses one that could take the ledger's total past $50.00. `python -m digital_factory.evaluation budget` prints what is spent and what remains. Tests run the harness on the scripted model, in temporary folders, so they never add to the ledger.
 
 ## Architecture rules
 

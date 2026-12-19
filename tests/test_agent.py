@@ -481,8 +481,13 @@ class MockClaudeAPI:
 
     Each reply is a list of content blocks. Streaming requests get them as
     server-sent events, shaped as the API sends them; others get plain JSON.
-    Every request body and its headers are recorded.
+    Every request body and its headers are recorded. `usage` is what a reply
+    reports as it starts, `delta_usage` what it reports at its end; a reply
+    that isn't streamed reports both at once.
     """
+
+    usage = {"input_tokens": 10, "output_tokens": 5}
+    delta_usage = {"output_tokens": 5}
 
     def __init__(self, replies):
         self.replies = list(replies)
@@ -502,10 +507,11 @@ class MockClaudeAPI:
             "role": "assistant",
             "model": body["model"],
             "stop_sequence": None,
-            "usage": {"input_tokens": 10, "output_tokens": 5},
+            "usage": self.usage,
         }
         if not body.get("stream"):
-            return httpx2.Response(200, json={**message, "content": content, "stop_reason": stop})
+            final = {**message, "usage": {**self.usage, **self.delta_usage}}
+            return httpx2.Response(200, json={**final, "content": content, "stop_reason": stop})
         events = [
             {"type": "message_start", "message": {**message, "content": [], "stop_reason": None}}
         ]
@@ -573,7 +579,7 @@ class MockClaudeAPI:
             {
                 "type": "message_delta",
                 "delta": {"stop_reason": stop, "stop_sequence": None},
-                "usage": {"output_tokens": 5},
+                "usage": self.delta_usage,
             }
         )
         events.append({"type": "message_stop"})
