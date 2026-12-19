@@ -40,7 +40,7 @@ The settings for ruff and import-linter are in `pyproject.toml`. It holds tool s
 ```
 digital_factory/
   __main__.py               python -m digital_factory: the command line
-  decision_log.py           the decision log: one row per decision (empty so far)
+  decision_log.py           DecisionLog: one row per decision, in the plant's SQLite file
   plant/
     interface.py            the plant as the control logic sees it: Plant, Action, ActionResult, Snapshot
     config.py               PlantConfig: the plant's products, machines and costs
@@ -50,8 +50,11 @@ digital_factory/
     control.py              FactoryAgent: the control logic, a LangGraph loop around Claude
     tools.py                PlantTools: the state feed and write-back path
     system_instruction.txt  the agent's system prompt
-  policies/                 benchmark policies: fixed rules that decide from a plant snapshot (empty so far)
-  evaluation/               the evaluation harness: the agent and the benchmark policies on the same demand (empty so far)
+  policies/
+    base.py                 Policy and Decision: a benchmark rule decides from a snapshot, the forecast and the config
+    rules.py                the benchmark rules idle, max_production and match_forecast, in POLICIES by name
+  evaluation/
+    runner.py               run_policy: a benchmark rule runs a plant, its decisions in the decision log
   ui/
     chat.py                 the Streamlit chat page: supervised mode and closed-loop control
     cli.py                  the command line: supervised mode and closed-loop control
