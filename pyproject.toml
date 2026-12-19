@@ -1,0 +1,64 @@
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+extend-exclude = ["venv", "runs", "internal"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "C901", "PLR0913", "BLE001", "S110", "ANN001", "ANN201", "TID251"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 10
+
+[tool.ruff.lint.pylint]
+max-args = 6
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["ANN", "C901", "PLR0913"]
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"random.random".msg = "Use a random.Random instance created in plant/."
+"random.randint".msg = "Use a random.Random instance created in plant/."
+"random.uniform".msg = "Use a random.Random instance created in plant/."
+"random.choice".msg = "Use a random.Random instance created in plant/."
+"random.choices".msg = "Use a random.Random instance created in plant/."
+"random.shuffle".msg = "Use a random.Random instance created in plant/."
+"random.sample".msg = "Use a random.Random instance created in plant/."
+"random.gauss".msg = "Use a random.Random instance created in plant/."
+"random.randrange".msg = "Use a random.Random instance created in plant/."
+"random.seed".msg = "Use a random.Random instance created in plant/."
+
+[tool.importlinter]
+root_package = "digital_factory"
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "Layers"
+type = "layers"
+layers = [
+  "digital_factory.ui",
+  "digital_factory.evaluation",
+  "digital_factory.agent",
+  "digital_factory.policies",
+  "digital_factory.decision_log",
+  "digital_factory.plant",
+]
+
+[[tool.importlinter.contracts]]
+name = "The agent and the rules see only the plant interface"
+type = "forbidden"
+source_modules = ["digital_factory.agent", "digital_factory.policies"]
+forbidden_modules = ["digital_factory.plant.emulated", "digital_factory.plant.history"]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "Claude and LangChain only in agent"
+type = "forbidden"
+source_modules = [
+  "digital_factory.plant",
+  "digital_factory.policies",
+  "digital_factory.decision_log",
+  "digital_factory.evaluation",
+  "digital_factory.ui",
+]
+forbidden_modules = ["anthropic", "langchain_core", "langchain_anthropic", "langgraph"]
+allow_indirect_imports = true

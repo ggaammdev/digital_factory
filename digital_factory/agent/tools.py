@@ -1,5 +1,5 @@
 from collections.abc import Mapping
-from typing import Dict, Any
+from typing import Any, Dict
 
 from digital_factory.plant.interface import Action, MarketPoint, Plant
 
@@ -31,7 +31,7 @@ class PlantTools:
         Materials cost $50 per unit, paid up front. The line holds at most 30 units in
         production at once, across all jobs. Each unit wears the machine by 1 health point
         on the DAY shift, 1.6 on NIGHT.
-        
+
         Args:
             order_id: Unique identifier for the order.
             qty: Quantity to produce.
@@ -88,7 +88,7 @@ class PlantTools:
     def log_issue(self, category: str, description: str) -> str:
         """
         Use for requests you cannot fulfill or to report issues.
-        
+
         Args:
             category: The category of the issue (e.g., "ACCESS_DENIED").
             description: Details about the issue.

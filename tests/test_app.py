@@ -79,14 +79,19 @@ class TestChatApp(unittest.TestCase):
         steps = [s.label for s in app.get("status")]
         self.assertEqual(steps, ["Start job ORDER\\_1 · 4 units"])
         self.assertEqual(self.metric(app, "Tick"), "1")
-        self.assertEqual(self.metric(app, "Cash"), "$4,500")  # $200 of materials, $300 running costs
+        self.assertEqual(
+            self.metric(app, "Cash"), "$4,500"
+        )  # $200 of materials, $300 running costs
         jobs = app.sidebar.dataframe[0].value
         self.assertEqual(jobs["Order"].tolist(), ["ORDER_1"])
         self.assertEqual(jobs["Ticks left"].tolist(), [4])
         captions = [c.value for c in app.sidebar.caption]
         self.assertIn("4 of 30 units in production.", captions)
         last_tick = next(c for c in captions if c.startswith("Last tick"))
-        self.assertRegex(last_tick, r"^Last tick: sold 0 of \d+ units wanted at \\\$[\d.]+, for \\\$0\. Costs \\\$300\.$")
+        self.assertRegex(
+            last_tick,
+            r"^Last tick: sold 0 of \d+ units wanted at \\\$[\d.]+, for \\\$0\. Costs \\\$300\.$",
+        )
         # The chat box is enabled again once the turn is over.
         self.assertFalse(app.chat_input[0].disabled)
 
@@ -182,7 +187,9 @@ class TestChatApp(unittest.TestCase):
         )
         self.assertEqual([m.name for m in app.chat_message], ["autopilot", "assistant"] * 3)
         self.assertEqual(self.metric(app, "Tick"), "3")
-        self.assertEqual(self.metric(app, "Cash"), "$3,900")  # $200 of materials, 3 ticks of running costs
+        self.assertEqual(
+            self.metric(app, "Cash"), "$3,900"
+        )  # $200 of materials, 3 ticks of running costs
         self.assertEqual(self.autopilot_note(app), "Finished all 3 ticks.")
         # Everything is enabled again once the run is over.
         self.assertFalse(app.chat_input[0].disabled)
@@ -229,7 +236,7 @@ class TestChatApp(unittest.TestCase):
             prompt=prompt,
             message_id=message_id,
             autopilot=True,
-            history_before=[],
+            turns_before=[],
             cash_before=1000.0,
             inventory_before=0,
             events=events,

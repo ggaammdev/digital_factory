@@ -2,8 +2,10 @@ import argparse
 import json
 import signal
 import uuid
+from types import FrameType
 
 from digital_factory.agent.control import (
+    AgentEvent,
     FactoryAgent,
     autopilot_message_id,
     autopilot_prompt,
@@ -14,6 +16,18 @@ from digital_factory.plant.emulated import EmulatedPlant
 from digital_factory.plant.history import History
 
 AUTOPILOT_HELP = "Type 'autopilot N' to let the agent run the factory on its own for N ticks."
+
+
+def print_event(event: AgentEvent) -> None:
+    """Print one step of an autopilot turn as it happens."""
+    if event.kind == "text":
+        print(event.text, end="", flush=True)
+    elif event.kind == "tool_call":
+        print(f"\n  -> {event.tool_name}({json.dumps(event.tool_args)})", flush=True)
+    elif event.kind == "tool_result":
+        print(f"  <- {event.text}", flush=True)
+    elif event.kind in ("refusal", "error"):
+        print(f"\n{event.text}", flush=True)
 
 
 def run_autopilot(agent: FactoryAgent, ticks: int, user_id: str, session_id: str) -> None:
@@ -27,7 +41,7 @@ def run_autopilot(agent: FactoryAgent, ticks: int, user_id: str, session_id: str
     """
     stop_requested = False
 
-    def request_stop(signum, frame):
+    def request_stop(signum: int, frame: FrameType | None) -> None:
         nonlocal stop_requested
         if stop_requested:
             raise KeyboardInterrupt
@@ -48,14 +62,7 @@ def run_autopilot(agent: FactoryAgent, ticks: int, user_id: str, session_id: str
                 message_id=autopilot_message_id(),
             ):
                 events.append(event)
-                if event.kind == "text":
-                    print(event.text, end="", flush=True)
-                elif event.kind == "tool_call":
-                    print(f"\n  -> {event.tool_name}({json.dumps(event.tool_args)})", flush=True)
-                elif event.kind == "tool_result":
-                    print(f"  <- {event.text}", flush=True)
-                elif event.kind in ("refusal", "error"):
-                    print(f"\n{event.text}", flush=True)
+                print_event(event)
             print()
 
             reason = agent.autopilot_stop_reason(events)
@@ -72,15 +79,20 @@ def run_autopilot(agent: FactoryAgent, ticks: int, user_id: str, session_id: str
     print(f"[Autopilot] {agent.tools.plant.status_text()}")
 
 
-def parse_autopilot_command(text: str):
+def parse_autopilot_command(text: str) -> int | None:
     """The tick count in 'autopilot N', or None if the text isn't that command."""
     parts = text.split()
-    if len(parts) == 2 and parts[0].lower() == "autopilot" and parts[1].isdigit() and int(parts[1]) > 0:
+    if (
+        len(parts) == 2
+        and parts[0].lower() == "autopilot"
+        and parts[1].isdigit()
+        and int(parts[1]) > 0
+    ):
         return int(parts[1])
     return None
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(
         prog="python -m digital_factory", description="Digital Factory"
     )
@@ -128,10 +140,10 @@ def main():
     while True:
         try:
             user_input = input("\nUser: ")
-            if user_input.lower() in ['exit', 'quit']:
+            if user_input.lower() in ["exit", "quit"]:
                 break
 
-            if user_input.lower() == 'status':
+            if user_input.lower() == "status":
                 print(f"DEBUG STATE: {plant.status_text()}")
                 continue
 
@@ -144,10 +156,9 @@ def main():
             response = agent.send_message(user_input, user_id=user_id, session_id=session_id)
             print(f"Manager: {response}")
 
-        except KeyboardInterrupt:
+        except (KeyboardInterrupt, EOFError):
             break
-        except Exception as e:
-            print(f"An error occurred: {e}")
+
 
 if __name__ == "__main__":
     main()

@@ -23,18 +23,14 @@ from dataclasses import dataclass, field
 import altair as alt
 import pandas as pd
 import streamlit as st
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from digital_factory.agent.control import (
     AUTOPILOT_ID_PREFIX,
-    REFUSAL_TEXT,
     AgentEvent,
     FactoryAgent,
+    Turn,
     autopilot_message_id,
     autopilot_prompt,
-    has_compaction,
-    is_autopilot,
-    is_refusal,
     load_system_instruction,
 )
 from digital_factory.agent.tools import PlantTools
@@ -67,7 +63,8 @@ CRITICAL = "#dc3c3d"
 
 ICONS = {
     "ok": '<circle cx="12" cy="12" r="10"/><path d="m8.5 12 2.5 2.5 4.5-5"/>',
-    "warning": '<path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/>'
+    "warning": '<path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3'
+    'L13.7 3.9a2 2 0 0 0-3.4 0z"/>'
     '<path d="M12 9v4"/><path d="M12 17h.01"/>',
     "critical": '<polygon points="7.9 2 16.1 2 22 7.9 22 16.1 16.1 22 7.9 22 2 16.1 2 7.9"/>'
     '<path d="M12 8v4"/><path d="M12 16h.01"/>',
@@ -167,7 +164,7 @@ def busy() -> bool:
     return bool(ss.pending) or ss.turn is not None or ss.autopilot is not None
 
 
-def queue_prompt(text: str = None) -> None:
+def queue_prompt(text: str | None = None) -> None:
     """Called when a message is sent; the turn runs on the next script run."""
     st.session_state.pending = text if text is not None else st.session_state.chat_text
 
@@ -214,7 +211,7 @@ class TurnRun:
 
     prompt: str
     message_id: str
-    history_before: list  # the session before this turn, drawn above it
+    turns_before: list[Turn]  # the session before this turn, drawn above it
     cash_before: float
     inventory_before: int
     events: list = field(default_factory=list)
@@ -236,17 +233,16 @@ def start_turn(prompt: str, message_id: str) -> TurnRun:
     run = TurnRun(
         prompt,
         message_id,
-        agent.history(session_id=session_id),
+        agent.turns(session_id=session_id),
         snapshot.cash,
         total_stock(snapshot),
     )
 
     def work() -> None:  # no Streamlit calls in here: it isn't the script's thread
+        # stream_message reports any failure of the turn as an "error" event.
         try:
             for event in agent.stream_message(prompt, session_id=session_id, message_id=message_id):
                 run.events.append(event)
-        except Exception as e:  # stream_message reports its own errors; this is a backstop
-            run.events.append(AgentEvent("error", text=str(e)))
         finally:
             run.done.set()
 
@@ -255,7 +251,7 @@ def start_turn(prompt: str, message_id: str) -> TurnRun:
     return run
 
 
-def start_next_turn():
+def start_next_turn() -> TurnRun | None:
     """Start the turn that is due, if any: a person's message, or the next autopilot tick."""
     ss = st.session_state
     if ss.pending:
@@ -264,7 +260,8 @@ def start_next_turn():
     autopilot = ss.autopilot
     if autopilot is not None and not autopilot["stop"] and autopilot["step"] < autopilot["total"]:
         autopilot["step"] += 1
-        return start_turn(autopilot_prompt(autopilot["step"], autopilot["total"]), autopilot_message_id())
+        prompt = autopilot_prompt(autopilot["step"], autopilot["total"])
+        return start_turn(prompt, autopilot_message_id())
     if autopilot is not None:
         # No tick is due (finish_turn normally ends the run first): don't stay busy.
         end_autopilot(f"Stopped after {autopilot['step']} of {autopilot['total']} ticks.")
@@ -300,28 +297,32 @@ def finish_turn(run: TurnRun) -> None:
 # --- Chat -----------------------------------------------------------------------
 
 
-def render_turn_parts(ai_messages, tool_results) -> None:
+def render_tool_step(call: AgentEvent, result: AgentEvent | None) -> None:
+    """A finished tool call: its input and, if it has one, its result."""
+    failed = result is not None and result.is_error
+    with st.status(
+        describe_tool(call.tool_name, call.tool_args) + (" · failed" if failed else ""),
+        state="error" if failed else "complete",
+    ):
+        if call.tool_args:
+            st.caption("Input")
+            st.code(json.dumps(call.tool_args), language="json", wrap_lines=True)
+        if result is not None:
+            show_tool_result(result.text, failed)
+
+
+def render_turn_parts(events: list[AgentEvent]) -> None:
     """Claude's side of one turn: its text and a step for each tool call."""
-    for message in ai_messages:
-        if has_compaction(message):
+    results = {event.tool_call_id: event for event in events if event.kind == "tool_result"}
+    for event in events:
+        if event.kind == "compaction":
             st.caption(COMPACTION_NOTE)
-        if is_refusal(message):
-            st.warning(REFUSAL_TEXT, icon=":material/block:")
-            continue
-        if message.text:
-            st.markdown(md(message.text))
-        for call in message.tool_calls:
-            result = tool_results.get(call["id"])
-            failed = result is not None and result.status == "error"
-            with st.status(
-                describe_tool(call["name"], call["args"]) + (" · failed" if failed else ""),
-                state="error" if failed else "complete",
-            ):
-                if call["args"]:
-                    st.caption("Input")
-                    st.code(json.dumps(call["args"]), language="json", wrap_lines=True)
-                if result is not None:
-                    show_tool_result(result.text, failed)
+        elif event.kind == "refusal":
+            st.warning(event.text, icon=":material/block:")
+        elif event.kind == "text" and event.text:
+            st.markdown(md(event.text))
+        elif event.kind == "tool_call":
+            render_tool_step(event, results.get(event.tool_call_id))
 
 
 def render_prompt(text: str, autopilot: bool) -> None:
@@ -334,19 +335,11 @@ def render_prompt(text: str, autopilot: bool) -> None:
             st.markdown(md(text))
 
 
-def render_history(messages) -> None:
-    tool_results = {m.tool_call_id: m for m in messages if isinstance(m, ToolMessage)}
-    turns = []
-    for message in messages:
-        if isinstance(message, HumanMessage):
-            turns.append((message, []))
-        elif isinstance(message, AIMessage) and turns:
-            turns[-1][1].append(message)
-
-    for user_message, ai_messages in turns:
-        render_prompt(user_message.text, is_autopilot(user_message))
-        error = st.session_state.turn_errors.get(user_message.id)
-        if ai_messages or error:
+def render_history(turns: list[Turn]) -> None:
+    for turn in turns:
+        render_prompt(turn.prompt, turn.autopilot)
+        error = st.session_state.turn_errors.get(turn.message_id)
+        if turn.events or error:
             with st.chat_message("assistant"):
                 # Stands in for the live view's "Thinking…" slot. With the same
                 # layout, redrawing a turn replaces its live elements one for
@@ -354,7 +347,7 @@ def render_history(messages) -> None:
                 # faded, until the script run ends, which on autopilot is a
                 # whole tick later.
                 st.empty()
-                render_turn_parts(ai_messages, tool_results)
+                render_turn_parts(turn.events)
                 if error:
                     st.error(f"The turn failed: {error}", icon=":material/error:")
 
@@ -368,27 +361,11 @@ class LiveTurnView:
 
     def draw(self, event: AgentEvent) -> None:
         if event.kind == "text":
-            if self.text_slot is None:
-                self.text_slot, self.text = st.empty(), ""
-            self.text += event.text
-            self.text_slot.markdown(md(self.text))
+            self.draw_text(event.text)
         elif event.kind == "tool_call":
-            self.text_slot = None  # later text goes below this step
-            label = describe_tool(event.tool_name, event.tool_args)
-            step = st.status(label, state="running")
-            self.steps[event.tool_call_id] = (step, label)
-            if event.tool_args:
-                with step:
-                    st.caption("Input")
-                    st.code(json.dumps(event.tool_args), language="json", wrap_lines=True)
+            self.draw_tool_call(event)
         elif event.kind == "tool_result" and event.tool_call_id in self.steps:
-            step, label = self.steps[event.tool_call_id]
-            with step:
-                show_tool_result(event.text, event.is_error)
-            if event.is_error:
-                step.update(label=f"{label} · failed", state="error")
-            else:
-                step.update(state="complete")
+            self.draw_tool_result(event)
         elif event.kind == "compaction":
             self.text_slot = None  # later text goes below the note
             st.caption(COMPACTION_NOTE)
@@ -398,6 +375,31 @@ class LiveTurnView:
             st.warning(event.text, icon=":material/block:")
         elif event.kind == "error":
             st.error(f"The turn failed: {event.text}", icon=":material/error:")
+
+    def draw_text(self, text: str) -> None:
+        if self.text_slot is None:
+            self.text_slot, self.text = st.empty(), ""
+        self.text += text
+        self.text_slot.markdown(md(self.text))
+
+    def draw_tool_call(self, event: AgentEvent) -> None:
+        self.text_slot = None  # later text goes below this step
+        label = describe_tool(event.tool_name, event.tool_args)
+        step = st.status(label, state="running")
+        self.steps[event.tool_call_id] = (step, label)
+        if event.tool_args:
+            with step:
+                st.caption("Input")
+                st.code(json.dumps(event.tool_args), language="json", wrap_lines=True)
+
+    def draw_tool_result(self, event: AgentEvent) -> None:
+        step, label = self.steps[event.tool_call_id]
+        with step:
+            show_tool_result(event.text, event.is_error)
+        if event.is_error:
+            step.update(label=f"{label} · failed", state="error")
+        else:
+            step.update(state="complete")
 
 
 def render_live_turn(run: TurnRun) -> None:
@@ -430,7 +432,7 @@ def render_welcome() -> None:
         "Or start the autopilot in the sidebar, and Claude runs the factory on its own."
     )
     columns = st.columns(len(SUGGESTIONS))
-    for column, suggestion in zip(columns, SUGGESTIONS):
+    for column, suggestion in zip(columns, SUGGESTIONS, strict=True):
         column.button(
             suggestion,
             on_click=queue_prompt,
@@ -461,6 +463,7 @@ def render_health_meter(health: float, repair_cost: float) -> None:
         f'stroke-linejoin="round">{ICONS[icon]}</svg>'
     )
     icon_src = "data:image/svg+xml;base64," + base64.b64encode(svg.encode()).decode()
+    width = max(0.0, min(health, 100.0))
     st.html(
         f"""
         <div style="font-size:0.875rem">
@@ -470,7 +473,7 @@ def render_health_meter(health: float, repair_cost: float) -> None:
           <div role="meter" aria-label="Machine health" aria-valuemin="0"
                aria-valuemax="100" aria-valuenow="{health:.0f}"
                style="height:8px;border-radius:4px;background:rgba({r},{g},{b},0.22);overflow:hidden">
-            <div style="width:{max(0.0, min(health, 100.0))}%;height:100%;border-radius:4px;background:{color}"></div>
+            <div style="width:{width}%;height:100%;border-radius:4px;background:{color}"></div>
           </div>
           <div style="display:flex;align-items:center;gap:6px;margin-top:6px">
             <img src="{icon_src}" width="14" height="14" alt="">
@@ -537,12 +540,16 @@ def render_cash_chart() -> None:
         .mark_rule(strokeWidth=1.5, strokeDash=[6, 4], color=colors["ink2"])
         .encode(y="Cash:Q")
     )
-    line =base.mark_line(strokeWidth=2, strokeCap="round", strokeJoin="round", color=colors["accent"])
+    line = base.mark_line(
+        strokeWidth=2, strokeCap="round", strokeJoin="round", color=colors["accent"]
+    )
     crosshair = base.mark_rule(strokeWidth=1, color=colors["ink2"]).encode(
         opacity=alt.condition(hover, alt.value(0.6), alt.value(0))
     )
     hover_points = (
-        base.mark_circle(size=80, color=colors["accent"], stroke=colors["surface"], strokeWidth=2, opacity=1)
+        base.mark_circle(
+            size=80, color=colors["accent"], stroke=colors["surface"], strokeWidth=2, opacity=1
+        )
         .encode(
             opacity=alt.condition(hover, alt.value(1), alt.value(0)),
             tooltip=[
@@ -555,7 +562,9 @@ def render_cash_chart() -> None:
     )
     end_dot = (
         alt.Chart(data.tail(1))
-        .mark_circle(size=80, color=colors["accent"], stroke=colors["surface"], strokeWidth=2, opacity=1)
+        .mark_circle(
+            size=80, color=colors["accent"], stroke=colors["surface"], strokeWidth=2, opacity=1
+        )
         .encode(x=x, y=y)
     )
     chart = alt.layer(start_rule, line, crosshair, end_dot, hover_points).properties(height=180)
@@ -696,13 +705,13 @@ def main() -> None:
 
     render_sidebar()
 
-    history = (
-        run.history_before
+    turns = (
+        run.turns_before
         if run
-        else st.session_state.agent.history(session_id=st.session_state.session_id)
+        else st.session_state.agent.turns(session_id=st.session_state.session_id)
     )
-    if history:
-        render_history(history)
+    if turns:
+        render_history(turns)
     elif run is None and not busy():
         render_welcome()
 

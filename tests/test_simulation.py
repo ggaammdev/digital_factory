@@ -2,7 +2,6 @@
 
 import json
 import os
-import random
 import re
 import sqlite3
 import tempfile
@@ -171,8 +170,10 @@ class TestFactorySystem(unittest.TestCase):
         self.state.tick()
 
         self.assertEqual(self.state.cash_balance, 5000.0 - 2 * 300)
-        self.assertIn("Last tick: sold 0 of 5 wanted at $150.00 ($0.00); costs $300.00",
-                      self.tools.get_status())
+        self.assertIn(
+            "Last tick: sold 0 of 5 wanted at $150.00 ($0.00); costs $300.00",
+            self.tools.get_status(),
+        )
 
     def test_cash_can_fall_below_zero(self):
         self.state.cash_balance = 100.0
@@ -201,8 +202,15 @@ class TestFactorySystem(unittest.TestCase):
         self.assertEqual(self.state.cash_balance, 3300.0 + 4 * 150 - 300 - 6 * 2)
         self.assertEqual(
             self.state.last_tick,
-            {"tick": 5, "demand": 4, "price": 150.0, "units_sold": 4, "revenue": 600.0,
-             "running_cost": 300, "holding_cost": 12},
+            {
+                "tick": 5,
+                "demand": 4,
+                "price": 150.0,
+                "units_sold": 4,
+                "revenue": 600.0,
+                "running_cost": 300,
+                "holding_cost": 12,
+            },
         )
 
         self.state.tick()  # the rest of the stock sells as demand allows
@@ -241,7 +249,7 @@ class TestFactorySystem(unittest.TestCase):
         json.dumps(forecast)  # must be serializable to reach the model
 
     def test_market_follows_a_daily_cycle(self):
-        random.seed(0)
+        self.state._rng.seed(0)
         unit = self.state.product
         peak = [self.state._market(unit, 6) for _ in range(50)]  # sin peaks at tick 6 of 24
         trough = [self.state._market(unit, 18) for _ in range(50)]
@@ -411,7 +419,9 @@ class TestDescriptionsMatchTheEngine(unittest.TestCase):
 
     def test_stated_demand_and_price_ranges_hold(self):
         d = self.product.demand
-        low, high = map(int, re.search(r"demand between about (\d+) and (\d+)", self.instruction).groups())
+        low, high = map(
+            int, re.search(r"demand between about (\d+) and (\d+)", self.instruction).groups()
+        )
         self.assertEqual((low, high), (d.base - d.swing - d.noise, d.base + d.swing + d.noise))
         low, high = map(int, re.search(r"between \$(\d+) and \$(\d+)", self.instruction).groups())
         spread = d.price_swing + d.price_noise

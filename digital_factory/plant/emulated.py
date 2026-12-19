@@ -1,7 +1,7 @@
 import logging
 import math
 import random
-from typing import Dict, List, Any
+from typing import Any, Dict, List
 
 from digital_factory.plant.config import MachineConfig, PlantConfig, ProductConfig
 from digital_factory.plant.history import History
@@ -66,7 +66,10 @@ class EmulatedPlant:
         # --- History: None for a plant that writes nothing ---
         self.history = history
 
-        logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
+        # The plant's own random number generator: the only source of its noise.
+        self._rng = random.Random()
+
+        logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
         self.logger = logging.getLogger(__name__)
 
     def _log_state(self) -> None:
@@ -162,7 +165,7 @@ class EmulatedPlant:
 
     def _cancel_job(self, order_id: str) -> ActionResult:
         for job in self.active_jobs:
-            if job['id'] == order_id:
+            if job["id"] == order_id:
                 self.active_jobs.remove(job)
                 # No refund in this strict model
                 self._log_job(job, "CANCELLED")
@@ -185,8 +188,9 @@ class EmulatedPlant:
         """
         d = product.demand
         cycle = math.sin(tick * (2 * math.pi / d.cycle_ticks))
-        demand = round(d.base + cycle * d.swing + random.randint(-d.noise, d.noise))
-        price = d.base_price + cycle * d.price_swing + random.uniform(-d.price_noise, d.price_noise)
+        demand = round(d.base + cycle * d.swing + self._rng.randint(-d.noise, d.noise))
+        noise = self._rng.uniform(-d.price_noise, d.price_noise)
+        price = d.base_price + cycle * d.price_swing + noise
         return MarketPoint(demand=max(0, demand), price=round(price, 2))
 
     def forecast(self) -> dict[int, dict[str, MarketPoint]]:
@@ -206,10 +210,10 @@ class EmulatedPlant:
 
         # Finished jobs put their units into stock.
         for job in list(self.active_jobs):
-            job['duration'] -= 1
-            if job['duration'] <= 0:
+            job["duration"] -= 1
+            if job["duration"] <= 0:
                 self.active_jobs.remove(job)
-                self.inventory += job['qty']
+                self.inventory += job["qty"]
                 self._log_job(job, "COMPLETED")
                 self.logger.info(f"Job {job['id']} completed: {job['qty']} units into stock.")
 

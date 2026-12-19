@@ -1,1 +1,4 @@
-"""The control loop of a digital twin for a manufacturing plant, running against an emulated plant."""
+"""Digital Factory: the control loop of a digital twin for a manufacturing plant.
+
+It runs against an emulated plant.
+"""

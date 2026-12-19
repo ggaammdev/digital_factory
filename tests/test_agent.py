@@ -9,8 +9,11 @@ import json
 import re
 import time
 import unittest
+from itertools import pairwise
 from typing import Any, List
 
+import httpx2
+from anthropic import DefaultHttpxClient
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import (
     AIMessage,
@@ -22,9 +25,6 @@ from langchain_core.messages import (
 )
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 from pydantic import Field
-
-import httpx2
-from anthropic import DefaultHttpxClient
 
 from digital_factory.agent.control import (
     COMPACTION_BETA,
@@ -155,9 +155,7 @@ class TestFactoryAgent(unittest.TestCase):
         self.assertEqual(self.state.current_shift, "NIGHT")
 
     def test_system_instruction_is_sent_on_every_model_call(self):
-        agent = self.make_agent(
-            [tool_call("get_status", {}), AIMessage(content="All good.")]
-        )
+        agent = self.make_agent([tool_call("get_status", {}), AIMessage(content="All good.")])
 
         agent.send_message("Status?")
 
@@ -167,9 +165,7 @@ class TestFactoryAgent(unittest.TestCase):
             self.assertEqual(sum(isinstance(m, SystemMessage) for m in messages), 1)
 
     def test_session_remembers_earlier_turns(self):
-        agent = self.make_agent(
-            [AIMessage(content="Noted."), AIMessage(content="ORDER_7.")]
-        )
+        agent = self.make_agent([AIMessage(content="Noted."), AIMessage(content="ORDER_7.")])
 
         agent.send_message("The priority order is ORDER_7", session_id="s1")
         agent.send_message("Which order is the priority?", session_id="s1")
@@ -322,9 +318,7 @@ class TestStreamMessage(unittest.TestCase):
         events = list(agent.stream_message("Start a job for 2 units"))
 
         kinds = [e.kind for e in events]
-        self.assertEqual(
-            kinds, ["text"] * 3 + ["tool_call", "tool_result"] + ["text"] * 3
-        )
+        self.assertEqual(kinds, ["text"] * 3 + ["tool_call", "tool_result"] + ["text"] * 3)
         self.assertEqual("".join(e.text for e in events[:3]), "Starting it now.")
         self.assertEqual("".join(e.text for e in events[5:]), "ORDER_1 is running.")
         call, result = events[3], events[4]
@@ -338,9 +332,7 @@ class TestStreamMessage(unittest.TestCase):
 
     def test_failing_tool_is_streamed_as_an_error_result(self):
         self.state.apply = lambda action: 1 / 0
-        agent = self.make_agent(
-            [tool_call("repair_machine", {}), AIMessage(content="It failed.")]
-        )
+        agent = self.make_agent([tool_call("repair_machine", {}), AIMessage(content="It failed.")])
 
         results = [e for e in agent.stream_message("Repair") if e.kind == "tool_result"]
 
@@ -368,9 +360,7 @@ class TestStreamMessage(unittest.TestCase):
         self.assertEqual(events[0].text, REFUSAL_TEXT)
 
     def test_history_holds_the_whole_turn_under_the_given_message_id(self):
-        agent = self.make_agent(
-            [tool_call("get_status", {}), AIMessage(content="All good.")]
-        )
+        agent = self.make_agent([tool_call("get_status", {}), AIMessage(content="All good.")])
 
         list(agent.stream_message("Status?", session_id="s1", message_id="m1"))
 
@@ -382,6 +372,40 @@ class TestStreamMessage(unittest.TestCase):
         self.assertEqual(history[0].id, "m1")
         self.assertEqual(history[-1].text, "All good.")
         self.assertEqual(agent.history(session_id="other"), [])
+
+    def test_turns_are_plain_records_of_the_session(self):
+        agent = self.make_agent(
+            [
+                tool_call("start_job", {"order_id": "ORDER_1", "qty": 4}),
+                AIMessage(content="Started ORDER_1."),
+                AIMessage(content="Waiting."),
+            ]
+        )
+        agent.send_message("Start a job for 4 units", session_id="s1")
+        message_id = autopilot_message_id()
+        list(agent.stream_message(autopilot_prompt(1, 1), session_id="s1", message_id=message_id))
+
+        first, second = agent.turns(session_id="s1")
+
+        self.assertEqual((first.prompt, first.autopilot), ("Start a job for 4 units", False))
+        self.assertEqual(
+            [(e.kind, e.tool_name, e.text) for e in first.events],
+            [
+                ("text", "", ""),  # the reply that only called a tool
+                ("tool_call", "start_job", ""),
+                (
+                    "tool_result",
+                    "start_job",
+                    "Job ORDER_1 started. Cost: $200. Est. Duration: 5 ticks.",
+                ),
+                ("text", "", "Started ORDER_1."),
+            ],
+        )
+        self.assertEqual(first.events[1].tool_args, {"order_id": "ORDER_1", "qty": 4})
+        self.assertEqual((second.prompt, second.message_id), (autopilot_prompt(1, 1), message_id))
+        self.assertTrue(second.autopilot)
+        self.assertEqual([(e.kind, e.text) for e in second.events], [("text", "Waiting.")])
+        self.assertEqual(agent.turns(session_id="other"), [])
 
 
 class TestAutopilot(unittest.TestCase):
@@ -444,7 +468,12 @@ class TestAutopilot(unittest.TestCase):
         self.assertIsNone(self.agent.autopilot_stop_reason([]))
 
 
-SUMMARY ={"type": "compaction", "content": "Earlier: ORDER_1 started.", "signature": "sig_c", "tool_changes": []}
+SUMMARY = {
+    "type": "compaction",
+    "content": "Earlier: ORDER_1 started.",
+    "signature": "sig_c",
+    "tool_changes": [],
+}
 
 
 class MockClaudeAPI:
@@ -468,23 +497,52 @@ class MockClaudeAPI:
         content = self.replies.pop(0)
         stop = "tool_use" if any(b["type"] == "tool_use" for b in content) else "end_turn"
         message = {
-            "id": f"msg_{len(self.requests)}", "type": "message", "role": "assistant",
-            "model": body["model"], "stop_sequence": None,
+            "id": f"msg_{len(self.requests)}",
+            "type": "message",
+            "role": "assistant",
+            "model": body["model"],
+            "stop_sequence": None,
             "usage": {"input_tokens": 10, "output_tokens": 5},
         }
         if not body.get("stream"):
             return httpx2.Response(200, json={**message, "content": content, "stop_reason": stop})
-        events = [{"type": "message_start", "message": {**message, "content": [], "stop_reason": None}}]
+        events = [
+            {"type": "message_start", "message": {**message, "content": [], "stop_reason": None}}
+        ]
         for i, block in enumerate(content):
             if block["type"] == "text":
-                events.append({"type": "content_block_start", "index": i, "content_block": {"type": "text", "text": ""}})
-                events.append({"type": "content_block_delta", "index": i,
-                               "delta": {"type": "text_delta", "text": block["text"]}})
+                events.append(
+                    {
+                        "type": "content_block_start",
+                        "index": i,
+                        "content_block": {"type": "text", "text": ""},
+                    }
+                )
+                events.append(
+                    {
+                        "type": "content_block_delta",
+                        "index": i,
+                        "delta": {"type": "text_delta", "text": block["text"]},
+                    }
+                )
             elif block["type"] == "tool_use":
-                events.append({"type": "content_block_start", "index": i,
-                               "content_block": {**block, "input": {}}})
-                events.append({"type": "content_block_delta", "index": i,
-                               "delta": {"type": "input_json_delta", "partial_json": json.dumps(block["input"])}})
+                events.append(
+                    {
+                        "type": "content_block_start",
+                        "index": i,
+                        "content_block": {**block, "input": {}},
+                    }
+                )
+                events.append(
+                    {
+                        "type": "content_block_delta",
+                        "index": i,
+                        "delta": {
+                            "type": "input_json_delta",
+                            "partial_json": json.dumps(block["input"]),
+                        },
+                    }
+                )
             elif block["type"] == "compaction" and "signature" in block:
                 # The whole block on the start event, no delta: what the API
                 # sent for on-demand compaction in live checks.
@@ -492,14 +550,32 @@ class MockClaudeAPI:
             elif block["type"] == "compaction":
                 # Only the type on the start event, the summary in a delta: what
                 # it sent for threshold compaction on Claude Opus 5.5 and Haiku 5.5.
-                events.append({"type": "content_block_start", "index": i,
-                               "content_block": {"type": "compaction"}})
-                events.append({"type": "content_block_delta", "index": i,
-                               "delta": {"type": "compaction_delta", "content": block["content"],
-                                         "encrypted_content": None}})
+                events.append(
+                    {
+                        "type": "content_block_start",
+                        "index": i,
+                        "content_block": {"type": "compaction"},
+                    }
+                )
+                events.append(
+                    {
+                        "type": "content_block_delta",
+                        "index": i,
+                        "delta": {
+                            "type": "compaction_delta",
+                            "content": block["content"],
+                            "encrypted_content": None,
+                        },
+                    }
+                )
             events.append({"type": "content_block_stop", "index": i})
-        events.append({"type": "message_delta", "delta": {"stop_reason": stop, "stop_sequence": None},
-                       "usage": {"output_tokens": 5}})
+        events.append(
+            {
+                "type": "message_delta",
+                "delta": {"stop_reason": stop, "stop_sequence": None},
+                "usage": {"output_tokens": 5},
+            }
+        )
         events.append({"type": "message_stop"})
         sse = "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events)
         return httpx2.Response(200, text=sse, headers={"content-type": "text/event-stream"})
@@ -530,8 +606,14 @@ class TestClaudeRequests(unittest.TestCase):
         )
         self.assertEqual(
             body["context_management"],
-            {"edits": [{"type": "compact_20260112",
-                        "trigger": {"type": "input_tokens", "value": COMPACTION_TRIGGER_TOKENS}}]},
+            {
+                "edits": [
+                    {
+                        "type": "compact_20260112",
+                        "trigger": {"type": "input_tokens", "value": COMPACTION_TRIGGER_TOKENS},
+                    }
+                ]
+            },
         )
         self.assertIn(COMPACTION_BETA, request["headers"]["anthropic-beta"])
 
@@ -540,9 +622,15 @@ class TestClaudeRequests(unittest.TestCase):
         # byte for byte. The same holds for streamed turns from the chat UI.
         agent = self.make_agent(
             [
-                [{"type": "text", "text": "Starting."},
-                 {"type": "tool_use", "id": "toolu_1", "name": "start_job",
-                  "input": {"order_id": "ORDER_1", "qty": 2}}],
+                [
+                    {"type": "text", "text": "Starting."},
+                    {
+                        "type": "tool_use",
+                        "id": "toolu_1",
+                        "name": "start_job",
+                        "input": {"order_id": "ORDER_1", "qty": 2},
+                    },
+                ],
                 [{"type": "text", "text": "ORDER_1 is running."}],
                 [{"type": "text", "text": "Still running."}],
             ]
@@ -552,7 +640,7 @@ class TestClaudeRequests(unittest.TestCase):
         agent.send_message("How is it going?")
 
         bodies = [r["body"] for r in self.api.requests]
-        for earlier, later in zip(bodies, bodies[1:]):
+        for earlier, later in pairwise(bodies):
             self.assertEqual(later["system"], earlier["system"])
             self.assertEqual(later["tools"], earlier["tools"])
             self.assertEqual(later["messages"][: len(earlier["messages"])], earlier["messages"])

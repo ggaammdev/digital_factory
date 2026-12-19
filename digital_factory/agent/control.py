@@ -34,6 +34,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterator, List, Optional
 
+from anthropic.types import RawMessageStreamEvent
 from langchain_anthropic import ChatAnthropic
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import (
@@ -42,6 +43,7 @@ from langchain_core.messages import (
     BaseMessage,
     HumanMessage,
     SystemMessage,
+    ToolCall,
     ToolMessage,
 )
 from langchain_core.tools import StructuredTool
@@ -75,7 +77,7 @@ logger = logging.getLogger(__name__)
 def load_system_instruction(path: str = SYSTEM_INSTRUCTION_PATH) -> str:
     """The system instruction Claude reads, from the text file next to this module."""
     try:
-        with open(path, 'r') as f:
+        with open(path, "r") as f:
             return f.read()
     except FileNotFoundError:
         print(f"Error: System instruction file not found at {path}")
@@ -97,8 +99,13 @@ class ClaudeChatModel(ChatAnthropic):
     """
 
     def _make_message_chunk_from_anthropic_event(
-        self, event, *, stream_usage, coerce_content_to_string, block_start_event
-    ):
+        self,
+        event: RawMessageStreamEvent,
+        *,
+        stream_usage: bool,
+        coerce_content_to_string: bool,
+        block_start_event: RawMessageStreamEvent | None,
+    ) -> tuple[AIMessageChunk | None, RawMessageStreamEvent | None]:
         if (
             event.type == "content_block_start"
             and getattr(event.content_block, "type", None) == "compaction"
@@ -151,8 +158,7 @@ def make_claude(model: str, **overrides: Any) -> ClaudeChatModel:
 def has_compaction(message: BaseMessage) -> bool:
     """Whether this reply starts with a summary of the earlier conversation."""
     return isinstance(message.content, list) and any(
-        isinstance(block, dict) and block.get("type") == "compaction"
-        for block in message.content
+        isinstance(block, dict) and block.get("type") == "compaction" for block in message.content
     )
 
 
@@ -177,8 +183,94 @@ class AgentEvent:
     is_error: bool = False
 
 
+@dataclass
+class Turn:
+    """One turn of a session, as plain data: what the chat UI redraws.
+
+    `prompt` is the text of the message that started the turn: a person's, or
+    the autopilot's standing message (then `autopilot` is True). `message_id`
+    is that message's id. `events` are the turn's steps in the kinds
+    `stream_message` reports, except that each of Claude's replies is one
+    "text" event with its whole text (empty when it only called tools). A
+    failed turn's error isn't stored in the session, so it has no "error"
+    event.
+    """
+
+    prompt: str
+    message_id: str
+    autopilot: bool
+    events: List[AgentEvent] = field(default_factory=list)
+
+
 def is_refusal(message: BaseMessage) -> bool:
     return message.response_metadata.get("stop_reason") == "refusal"
+
+
+def _tool_call_event(call: ToolCall) -> AgentEvent:
+    return AgentEvent(
+        "tool_call",
+        tool_call_id=call["id"],
+        tool_name=call["name"],
+        tool_args=call["args"],
+    )
+
+
+def _tool_result_event(message: ToolMessage) -> AgentEvent:
+    return AgentEvent(
+        "tool_result",
+        text=message.text,
+        tool_call_id=message.tool_call_id,
+        tool_name=message.name or "",
+        is_error=message.status == "error",
+    )
+
+
+def _chunk_events(
+    chunk: BaseMessage, metadata: Dict[str, Any], compactions_seen: set
+) -> Iterator[AgentEvent]:
+    """The events of one streamed piece of a node's output: Claude's reply as it is written."""
+    if metadata.get("langgraph_node") != "agent" or not isinstance(chunk, AIMessage):
+        return
+    if has_compaction(chunk):
+        # A streamed compaction block arrives in two pieces.
+        indexes = (
+            block.get("index")
+            for block in chunk.content
+            if isinstance(block, dict) and block.get("type") == "compaction"
+        )
+        key = (chunk.id, *indexes)
+        if key not in compactions_seen:
+            compactions_seen.add(key)
+            yield AgentEvent("compaction")
+    if chunk.text:
+        yield AgentEvent("text", text=chunk.text)
+
+
+def _update_events(updates: Dict[str, Any]) -> Iterator[AgentEvent]:
+    """The events of each node's finished output: tool calls and their results."""
+    for update in updates.values():
+        for msg in (update or {}).get("messages", []):
+            if isinstance(msg, AIMessage):
+                if is_refusal(msg):
+                    yield AgentEvent("refusal", text=REFUSAL_TEXT)
+                for call in msg.tool_calls:
+                    yield _tool_call_event(call)
+            elif isinstance(msg, ToolMessage):
+                yield _tool_result_event(msg)
+
+
+def _stored_events(message: BaseMessage) -> List[AgentEvent]:
+    """The events of one stored message of a turn: a reply of Claude's, or a tool result."""
+    if isinstance(message, ToolMessage):
+        return [_tool_result_event(message)]
+    if not isinstance(message, AIMessage):
+        return []
+    events = [AgentEvent("compaction")] if has_compaction(message) else []
+    if is_refusal(message):
+        return [*events, AgentEvent("refusal", text=REFUSAL_TEXT)]
+    events.append(AgentEvent("text", text=message.text))
+    events.extend(_tool_call_event(call) for call in message.tool_calls)
+    return events
 
 
 # --- Autopilot: closed-loop control ----------------------------------------------
@@ -205,9 +297,7 @@ def autopilot_message_id() -> str:
 
 def is_autopilot(message: BaseMessage) -> bool:
     """Whether this message was sent by the autopilot rather than a person."""
-    return isinstance(message, HumanMessage) and (message.id or "").startswith(
-        AUTOPILOT_ID_PREFIX
-    )
+    return isinstance(message, HumanMessage) and (message.id or "").startswith(AUTOPILOT_ID_PREFIX)
 
 
 def _report_tool_error(e: Exception) -> str:
@@ -216,6 +306,8 @@ def _report_tool_error(e: Exception) -> str:
     Raising instead would abort the turn with an unanswered tool call left in
     the session history, which makes every later request in that session fail.
     """
+    # The tool node catches the exception types this handler's annotation
+    # names: `Exception` turns any failure of a tool into a result.
     logger.error("Factory tool failed: %r", e)
     return f"Tool failed: {e!r}"
 
@@ -281,9 +373,7 @@ class FactoryAgent:
     def _build_graph(self):
         builder = StateGraph(MessagesState)
         builder.add_node("agent", self._call_model)
-        builder.add_node(
-            "tools", ToolNode(self.lc_tools, handle_tool_errors=_report_tool_error)
-        )
+        builder.add_node("tools", ToolNode(self.lc_tools, handle_tool_errors=_report_tool_error))
         builder.add_node("advance_clock", self._advance_clock)
         builder.add_edge(START, "agent")
         # Claude asked for tool calls -> run them; otherwise its turn is over
@@ -342,7 +432,8 @@ class FactoryAgent:
         config = self._config(user_id, session_id)
         try:
             result = self.graph.invoke({"messages": [HumanMessage(message)]}, config)
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
+            # Any failure of the turn becomes the reply, so the caller can go on.
             logger.error("Error during agent execution: %s", e)
             return f"System Error: {e}"
 
@@ -377,43 +468,12 @@ class FactoryAgent:
                 if mode == "messages":
                     # Claude's reply, token by token as it is generated.
                     chunk, metadata = data
-                    if metadata.get("langgraph_node") != "agent" or not isinstance(
-                        chunk, AIMessage
-                    ):
-                        continue
-                    if has_compaction(chunk):
-                        # A streamed compaction block arrives in two pieces.
-                        key = (chunk.id, *(b.get("index") for b in chunk.content
-                                           if isinstance(b, dict) and b.get("type") == "compaction"))
-                        if key not in compactions_seen:
-                            compactions_seen.add(key)
-                            yield AgentEvent("compaction")
-                    if chunk.text:
-                        yield AgentEvent("text", text=chunk.text)
-                    continue
-
-                # Each node's finished output: tool calls and their results.
-                for update in data.values():
-                    for msg in (update or {}).get("messages", []):
-                        if isinstance(msg, AIMessage):
-                            if is_refusal(msg):
-                                yield AgentEvent("refusal", text=REFUSAL_TEXT)
-                            for call in msg.tool_calls:
-                                yield AgentEvent(
-                                    "tool_call",
-                                    tool_call_id=call["id"],
-                                    tool_name=call["name"],
-                                    tool_args=call["args"],
-                                )
-                        elif isinstance(msg, ToolMessage):
-                            yield AgentEvent(
-                                "tool_result",
-                                text=msg.text,
-                                tool_call_id=msg.tool_call_id,
-                                tool_name=msg.name or "",
-                                is_error=msg.status == "error",
-                            )
-        except Exception as e:
+                    yield from _chunk_events(chunk, metadata, compactions_seen)
+                else:
+                    # Each node's finished output: tool calls and their results.
+                    yield from _update_events(data)
+        except Exception as e:  # noqa: BLE001
+            # Any failure of the turn becomes an "error" event, so the caller can go on.
             logger.error("Error during agent execution: %s", e)
             yield AgentEvent("error", text=str(e))
 
@@ -440,3 +500,15 @@ class FactoryAgent:
         """The session's conversation so far: user, assistant and tool messages."""
         snapshot = self.graph.get_state(self._config(user_id, session_id))
         return list(snapshot.values.get("messages", []))
+
+    def turns(
+        self, user_id: str = "user_default", session_id: str = "session_default"
+    ) -> List[Turn]:
+        """The session's conversation so far, one plain `Turn` per turn."""
+        turns: List[Turn] = []
+        for message in self.history(user_id, session_id):
+            if isinstance(message, HumanMessage):
+                turns.append(Turn(message.text, message.id or "", is_autopilot(message)))
+            elif turns:
+                turns[-1].events.extend(_stored_events(message))
+        return turns
