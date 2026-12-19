@@ -4,10 +4,12 @@ Run with:
 
     streamlit run app.py
 
-Each browser session gets its own factory and conversation. The chat panel
-streams Claude's replies and shows every tool call it makes; the sidebar shows
-the factory's live state after every turn. On autopilot, Claude runs the
-factory on its own, one turn per tick, until the ticks run out or it's stopped.
+Each browser session gets its own emulated plant and conversation. In
+supervised mode a person's messages drive the agent: the chat panel streams
+Claude's replies and shows every tool call it makes, and the sidebar shows the
+factory's current state after every turn. On autopilot the loop is closed:
+Claude runs the factory on its own, one turn per tick, until the ticks run out
+or it's stopped.
 """
 
 import base64

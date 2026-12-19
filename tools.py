@@ -3,8 +3,16 @@ from state_engine import FactoryState
 
 class AFMTools:
     """
-    Defines the 8 strict tools for the Autonomous Factory Manager agent.
-    These tools interact directly with the FactoryState (Digital Twin).
+    The 8 tools of the Autonomous Factory Manager agent: its only access to
+    the emulated plant (`FactoryState`).
+
+    get_status, get_financials and get_market_forecast are the state feed.
+    start_job, cancel_job, repair_machine and change_shift are the write-back
+    path: the control signals the agent sends. log_issue records a request
+    the agent can't carry out.
+
+    Each method's docstring is the tool description Claude reads, so those
+    are written for the model, in plain language.
     """
 
     def __init__(self, state: FactoryState):

@@ -7,13 +7,20 @@ from typing import Dict, List, Any
 
 class FactoryState:
     """
-    The Digital Twin of the Factory: one production line, its stock and its cash.
+    The emulated plant: one production line, its stock and its cash.
+
+    This simulation stands in for a physical factory, so that the agent's
+    control loop has a plant to observe and act on. It is not yet a digital
+    twin: no real plant feeds it data or receives its decisions.
 
     Every tick (about an hour) the running jobs move on and finished units go
     into stock. The stock sells only as far as that hour's demand goes, at that
     hour's price; what doesn't sell waits in stock and costs storage. Then the
     factory pays its running costs (wages, power, rent), whether or not the
     line is busy. State is logged to a SQLite history database.
+
+    An action that would break one of the plant's hard constraints (cash, line
+    capacity, machine health) is refused, with a message saying why.
     """
 
     STARTING_CASH = 5000.0

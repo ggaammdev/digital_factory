@@ -1,14 +1,19 @@
-"""The Agentic Controller (the "Brain") of the Autonomous Factory Manager.
+"""The control logic (the "Brain") of the Autonomous Factory Manager.
 
-A LangGraph tool-calling loop driven by Claude:
+A LangGraph tool-calling loop driven by Claude. Each turn is one decision
+cycle: Claude reads the plant's state, acts on it, and the plant moves on.
 
     START -> agent -> tools -> agent -> ... -> advance_clock -> END
 
 The `agent` node asks Claude what to do next; if it answered with tool calls,
 the `tools` node runs them against the factory and loops back. Once Claude
 answers in plain text its turn is over, and `advance_clock` moves the factory
-on by one tick. The digital twin (`FactoryState`) stays the single source of
+on by one tick. The emulated plant (`FactoryState`) stays the single source of
 truth: the graph state only carries the conversation, checkpointed per session.
+
+The loop runs in two modes. In supervised mode a person's message starts each
+turn. In closed-loop control (the autopilot, below) a standing message does,
+and Claude runs the factory on its own.
 
 Every request resends the whole session, so two API features keep long
 sessions affordable and working:
@@ -159,12 +164,14 @@ def is_refusal(message: BaseMessage) -> bool:
     return message.response_metadata.get("stop_reason") == "refusal"
 
 
-# --- Autopilot -------------------------------------------------------------------
+# --- Autopilot: closed-loop control ----------------------------------------------
 #
-# On autopilot Claude runs the factory on its own, one turn per tick. Each
-# turn starts with a short standing message instead of a person's; the system
-# instruction says what such a turn asks for. The callers (the chat UI and the
-# CLI) loop over the ticks and decide when to stop with `autopilot_stop_reason`.
+# On autopilot the loop is closed: Claude runs the factory on its own, one turn
+# per tick, with no person deciding. Each turn starts with a short standing
+# message instead of a person's; the system instruction says what such a turn
+# asks for, and Claude's one-sentence reply to each is the run's decision log.
+# The callers (the chat UI and the CLI) loop over the ticks and decide when to
+# stop with `autopilot_stop_reason`.
 
 AUTOPILOT_ID_PREFIX = "autopilot-"
 
@@ -377,6 +384,9 @@ class FactoryAgent:
 
     def autopilot_stop_reason(self, events: List[AgentEvent]) -> Optional[str]:
         """Why the autopilot should stop after a tick with these events, or None.
+
+        This is the closed loop's fallback: the run ends and control returns
+        to the person.
 
         A failed or refused turn would most likely go the same way on the next
         tick, at the same cost. And once nothing is in production or in stock

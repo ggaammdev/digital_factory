@@ -1,44 +1,65 @@
 # Agent Factory Manager (AFM) v2.0
 
-The **Agent Factory Manager** is a dynamic simulation where an AI agent acts as the operator of a digital twin of a manufacturing plant. This AI agent continuously monitors key business metrics like inventory, funds, and machine status to make informed, autonomous, and strategic decisions that optimize production efficiency. It adapts to changing market conditions and operational challenges, demonstrating how AI agents demonstrate agency in a simulated industrial environment.
+The **Agent Factory Manager** is the autonomous control loop of a digital twin for a manufacturing plant. An AI agent observes the plant's state (stock, cash, machine health and the demand forecast), decides what to produce and when to repair, and applies those decisions itself, once per decision cycle.
+
+Today the loop runs against an **emulated plant**: a simulated factory that stands in for a physical one. It becomes a digital twin when a real plant's data feeds it and its decisions are written back to that plant. [From emulated plant to digital twin](#from-emulated-plant-to-digital-twin) describes that path.
 
 ## Features
 
-- **Agentic Controller**: Powered by Claude (Opus 5.5 by default) through LangChain, running as a LangGraph tool-calling loop.
-- **State Engine**: A Python-based digital twin simulation of a factory, with a production line of limited capacity, sales limited by each hour's demand, unsold stock, and running costs every tick.
-- **Dynamic Forecasting**: Market demand and prices follow a daily cycle, with noise; the agent sees an 8-tick forecast.
+- **Control logic**: Claude (Opus 5.5 by default) through LangChain, running as a LangGraph tool-calling loop. It acts as the plant's operational policy: what to produce, when to repair, which shift to run.
+- **Emulated plant**: A Python simulation of a factory (the state engine), with a production line of limited capacity, sales limited by each hour's demand, unsold stock, and running costs every tick. It enforces the plant's hard constraints (cash, line capacity, machine health): a decision the plant couldn't carry out is refused, not applied.
+- **Demand profile**: Market demand and prices follow a daily cycle, with noise; the agent sees an 8-tick forecast.
+- **State feed and write-back path**: The agent reaches the plant only through 8 tools. Three read its state (status, financials, forecast), four send control signals (start or cancel a job, repair the machine, change shift), and one records a request it can't carry out.
+- **Closed-loop control (autopilot)**: Claude runs the factory on its own, one decision cycle per tick, for a set number of ticks, and leaves a one-sentence note each tick as a decision log. As a fallback, the run ends early and control returns to you if you stop it, if a turn fails or is refused, or once the factory can do nothing more (no job running and too little cash to start one or repair the machine).
+- **Supervised mode (chat)**: A person directs the agent turn by turn: asks for specific actions, questions its decisions, or overrides them. This is the mode for demonstrations, testing and oversight.
 - **Persistent Memory**: Factory state and job history are logged to a local SQLite database (`factory.db`). Conversations are not stored there.
 - **Session Memory**: Each session's conversation is checkpointed by LangGraph, so the agent remembers earlier turns (in memory, for the life of the process).
-- **Autopilot**: Claude can run the factory on its own, one turn per tick, for a set number of ticks. It stops early if you stop it, if a turn fails or is refused, or once the factory can do nothing more (no job running and too little cash to start one or repair the machine).
 - **Long Sessions**: Every request resends the whole conversation, so the agent uses prompt caching (the repeated part is read from Anthropic's cache at a fraction of the price) and server-side compaction (once a request reaches 150,000 input tokens, Claude summarizes the earlier conversation and continues from the summary). Token and cache figures for each request are logged.
 
-## How the agent works
+## The control loop
 
 ```
 START -> agent -> tools -> agent -> ... -> advance_clock -> END
 ```
 
-The `agent` node sends the conversation to Claude together with the 8 factory tools. If Claude answers with tool calls, the `tools` node runs them against the state engine and hands the results back; when Claude answers with plain text, the turn ends and that text is the reply.
+The `agent` node sends the conversation to Claude together with the 8 factory tools. If Claude answers with tool calls, the `tools` node runs them against the emulated plant and hands the results back; when Claude answers with plain text, the turn ends and that text is the reply.
 
-Before the turn ends, the `advance_clock` node moves the simulation on by one tick (about one hour). So every message you send is one tick of factory time: a job started now finishes five messages later, and its units then sell as demand allows.
+Before the turn ends, the `advance_clock` node moves the simulation on by one tick (about one hour). So every turn is one decision cycle, and every message you send is one tick of factory time: a job started now finishes five messages later, and its units then sell as demand allows.
 
-On autopilot, each tick is a turn started by a standing message such as "Autopilot (3 of 10): manage the factory for this tick." The system instruction tells Claude what such a turn asks for: check the status and the forecast, act (or wait), and leave a one-sentence note of what it did and why. The autopilot's turns go into the same conversation as yours, so you can ask about them afterwards.
+In closed-loop control (the autopilot), each tick is a turn started by a standing message such as "Autopilot (3 of 10): manage the factory for this tick." The system instruction tells Claude what such a turn asks for: check the status and the forecast, act (or wait), and leave a one-sentence note of what it did and why. Those notes are the decision log. The autopilot's turns go into the same conversation as yours, so you can ask about them afterwards.
 
 A stop never cuts a turn short. It takes effect once the current tick is over, because a turn stopped between a tool call and its result would leave the conversation in a state the API rejects.
 
-## The factory's rules
+## The emulated plant's rules
 
 | | |
 |---|---|
 | Starting cash | $5,000 |
 | Materials | $50 per unit, paid when a job starts |
-| Production | A job's units are finished 5 ticks after it starts. The line holds at most 30 units in production at once. |
+| Production | A job's units are finished 5 ticks after it starts (the cycle time). The line holds at most 30 units in production at once (its capacity). |
 | Sales | Each tick, buyers take up to that tick's demand (about 1 to 7 units) from stock at that tick's price (about $125 to $175). Demand and price rise and fall together over a 24-tick day. Demand the stock can't meet is lost. |
 | Running costs | $300 per tick for wages, power and rent, busy or idle; cash can go below zero |
 | Storage | $2 per unsold unit per tick |
 | Machine | Each unit started wears it by 1 health point (1.6 on the night shift). A repair costs $200 and restores it to 100%. |
 
-These numbers make the sensible strategy a modest one. In simulations with fixed rules (20 runs of 72 ticks each), producing to match the forecast demand earned about $4,400 over three days, roughly an 11% margin on sales. Producing as much as possible lost money to unsold stock, and an idle factory loses $7,200 a day.
+These numbers make the sensible strategy a modest one. In runs of fixed-rule benchmark policies (20 runs of 72 ticks each), producing to match the forecast demand earned about $4,400 over three days, roughly an 11% margin on sales. Producing as much as possible lost money to unsold stock, and an idle factory loses $7,200 a day.
+
+## From emulated plant to digital twin
+
+In the strict sense, a digital twin exchanges data with a physical system in both directions: the plant's state flows in and the twin's decisions flow back. This project has the control loop, and a simulation where the plant will be. The path from here:
+
+| Stage | The plant | The agent's decisions |
+|---|---|---|
+| 1. Emulated plant (today) | Simulated by the state engine | Applied to the simulation |
+| 2. Shadow mode | A real plant's data, read-only | Logged and compared with what the plant actually did; nothing is written back |
+| 3. Limited write-back | A real plant | Applied to part of the plant, with a fallback to its existing control logic |
+| 4. Full closed loop | A real plant | Applied continuously |
+
+Only stage 1 exists today:
+
+- The emulated plant's rules are invented. Stage 2 starts by rebuilding it from a real plant's demand, equipment specifications, layout and operating policy. The agent and its tool interface are the part that carries over.
+- Nothing here has been validated against a real plant. The tests verify that the system follows its own rules.
+- The emulated plant stays useful after stage 1, as the safe test environment for the write-back path and for what-if analysis.
 
 ## Setup
 
@@ -78,11 +99,11 @@ These numbers make the sensible strategy a modest one. In simulations with fixed
 streamlit run app.py
 ```
 
-This opens a chat page in your browser. Claude's replies stream in as they are written, and each tool call it makes (starting a job, checking the forecast, repairing the machine) appears as a step you can expand to see its input and result. The sidebar shows the factory after every turn: tick, shift, cash, unsold stock, what the last tick sold and cost, machine health, the jobs in production, and a chart of cash over time.
+This opens a chat page in your browser, in supervised mode. Claude's replies stream in as they are written, and each tool call it makes (starting a job, checking the forecast, repairing the machine) appears as a step you can expand to see its input and result. The sidebar shows the factory after every turn: tick, shift, cash, unsold stock, what the last tick sold and cost, machine health, the jobs in production, and a chart of cash over time.
 
-To let Claude run the factory on its own, set **Ticks to run** under **Autopilot** in the sidebar (up to 50) and click **Start autopilot**. The ticks run one after another and show up in the chat as they happen; **Stop** ends the run once the current tick is over. Every tick is a billed Claude turn, much like a message you send.
+To switch to closed-loop control, set **Ticks to run** under **Autopilot** in the sidebar (up to 50) and click **Start autopilot**. The ticks run one after another and show up in the chat as they happen; **Stop** ends the run once the current tick is over. Every tick is a billed Claude turn, much like a message you send.
 
-Each browser tab gets its own factory and conversation; **New session** in the sidebar starts over.
+Each browser tab gets its own emulated plant and conversation; **New session** in the sidebar starts over.
 
 ### Command line
 
@@ -90,7 +111,7 @@ Each browser tab gets its own factory and conversation; **New session** in the s
 python3 main.py
 ```
 
-Interact with the agent in the terminal. Type `autopilot 10` at the prompt to let it run the factory on its own for 10 ticks, or start with the autopilot:
+Interact with the agent in the terminal. Type `autopilot 10` at the prompt to let it run the factory closed-loop for 10 ticks, or start with the autopilot:
 
 ```bash
 python3 main.py --autopilot 10
@@ -104,11 +125,11 @@ Ctrl+C stops the autopilot after the current tick (press it again to stop at onc
 
 ## Components
 
-- `app.py`: The chat UI (Streamlit).
+- `app.py`: The chat UI (Streamlit), for supervised mode and the autopilot.
 - `main.py`: The command-line interface.
-- `agent.py`: The AI agent: a LangGraph graph that drives Claude and the factory tools.
-- `state_engine.py`: The core logic of the factory simulation.
-- `tools.py`: The interface between the agent and the state engine.
+- `agent.py`: The control logic: a LangGraph graph that drives Claude and the factory tools.
+- `state_engine.py`: The emulated plant: the factory simulation and its rules.
+- `tools.py`: The agent's state feed and write-back path: the interface between the agent and the plant.
 - `system_instruction.txt`: The agent's system prompt: its role and the rules of the factory.
 - `test_simulation.py`: Tests for the state engine and tools.
 - `test_agent.py`: Offline tests for the agent loop.

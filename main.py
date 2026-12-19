@@ -21,7 +21,8 @@ def load_system_instruction(path: str) -> str:
 
 
 def run_autopilot(agent: FactoryAgent, ticks: int, user_id: str, session_id: str) -> None:
-    """Let Claude run the factory for up to `ticks` ticks, one turn per tick.
+    """Closed-loop control: let Claude run the factory for up to `ticks` ticks,
+    one turn per tick.
 
     Ctrl+C stops the autopilot once the current tick is over: stopping in the
     middle of a turn could leave a tool call without its result in the
@@ -97,7 +98,7 @@ def main():
 
     print("Initializing Autonomous Factory Manager (AFM) v2.0...")
 
-    # 1. Initialize Digital Twin (State Engine)
+    # 1. Initialize the emulated plant (state engine)
     state = FactoryState()
 
     # 2. Initialize Tools
