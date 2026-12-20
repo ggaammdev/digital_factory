@@ -97,7 +97,8 @@ TABLES = (
     """,
     # Each machine's state at the end of each tick, and what it did in the
     # tick: units finished on it, and the repairs and changeovers since the
-    # previous tick.
+    # previous tick. `broken` is 1 when it had broken down (a machine breaks
+    # down at the start of a tick, so its jobs were paused all tick).
     """
     CREATE TABLE IF NOT EXISTS machine_history (
         tick INTEGER,

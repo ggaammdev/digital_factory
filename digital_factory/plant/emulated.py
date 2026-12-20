@@ -1,5 +1,6 @@
 import logging
 import os
+import random
 from datetime import datetime
 from typing import Any, Dict, List
 
@@ -76,6 +77,12 @@ class EmulatedPlant:
     another product than the last one it started, the job takes the machine's
     changeover time longer.
 
+    A machine whose config allows breakdowns may break down at the start of a
+    tick, the likelier the lower its health below its threshold. A broken
+    machine's jobs are paused and it starts no job until a repair, which also
+    restores its health. A machine worn to 0 health is not broken: it starts
+    no job until a repair, but its jobs carry on.
+
     An action that would break one of the plant's hard constraints (cash, a
     machine's capacity, its health, the products it makes) is refused, with a
     message saying why. A plant with one product may be sent actions that
@@ -87,8 +94,8 @@ class EmulatedPlant:
     which ends at its last row (`check_run` says whether a run fits).
 
     Its seed fixes everything random about it: the same seed gives the same
-    demand and prices, however often anyone asks for a forecast. Given no
-    seed, it takes one from `os.urandom` and keeps it in `seed`.
+    demand, prices and breakdowns, however often anyone asks for a forecast.
+    Given no seed, it takes one from `os.urandom` and keeps it in `seed`.
 
     A plant with one product and one machine (`PlantConfig.one_of_each`), such
     as the simple plant, speaks of "the line" and "the machine" and names
@@ -114,6 +121,8 @@ class EmulatedPlant:
         self.stock = {name: 0 for name in self.products}  # finished units not yet sold
         self.cash_balance = self.config.starting_cash
         self.health = {name: 100.0 for name in self.machines}  # % (0-100), by machine
+        # Whether each machine has broken down: its jobs wait for a repair.
+        self.broken = {name: False for name in self.machines}
         # The product of the last job started on each machine, if any.
         self.last_made: Dict[str, str | None] = {name: None for name in self.machines}
 
@@ -235,6 +244,7 @@ class EmulatedPlant:
             return ActionResult(False, f"Insufficient funds to repair {fixed.name}.")
         self.cash_balance -= cost
         self.health[fixed.name] = 100.0
+        self.broken[fixed.name] = False
         self.repairs_since_tick.append((fixed.name, cost))
         return ActionResult(
             True,
@@ -301,8 +311,12 @@ class EmulatedPlant:
 
     def _health_refusal(self, machine: MachineConfig, qty: int) -> str | None:
         health, label = self.health[machine.name], self._machine_label(machine)
+        if self.broken[machine.name]:
+            return f"{label} has broken down: its jobs are paused. Repair it to start a job."
         if health <= 0:
-            return f"{label} broken. Cannot start job."
+            # A plant that names its machines tells a worn-out one from a broken one.
+            worn_out = "broken" if self.config.one_of_each else "worn out"
+            return f"{label} {worn_out}. Cannot start job."
         # The machine wears with every unit it makes, more on the night shift.
         wear = self._wear(machine, qty)
         if wear > health:
@@ -406,9 +420,10 @@ class EmulatedPlant:
     # --- Core Simulation Loop ---
     def tick(self) -> None:
         """
-        Advances the simulation by one time step: jobs progress, finished units
-        go into stock, each product's stock sells up to this tick's demand for
-        it, costs are paid, and the state is logged.
+        Advances the simulation by one time step: machines may break down,
+        the jobs of the others progress, finished units go into stock, each
+        product's stock sells up to this tick's demand for it, costs are paid,
+        and the state is logged.
 
         Past the end of demand replayed from a file it raises DemandError and
         changes nothing.
@@ -419,6 +434,7 @@ class EmulatedPlant:
         }
         self.factory_clock += 1
 
+        self._break_down()
         finished = self._finish_jobs()
         sales = {
             name: self._sell(product, markets[name], finished)
@@ -435,10 +451,30 @@ class EmulatedPlant:
         self.changeovers_since_tick = []
         self._log_state()
 
+    def _break_down(self) -> None:
+        """Each machine that isn't broken may break down, by its config's chance at its health.
+
+        The draw for a machine and tick comes from a generator of its own, so it
+        doesn't depend on anything else drawn.
+        """
+        for name, machine in self.machines.items():
+            chance = machine.breakdown.chance(self.health[name])
+            if self.broken[name] or chance <= 0:
+                continue
+            draw = random.Random(f"{self.seed}:breakdown:{name}:{self.factory_clock}").random()
+            if draw < chance:
+                self.broken[name] = True
+                self.logger.info(f"{name} broke down at {self.health[name]:g}% health.")
+
     def _finish_jobs(self) -> List[Dict]:
-        """Move every job on by a tick. Finished jobs put their units into stock; returns them."""
+        """Move every job on a machine that isn't broken on by a tick.
+
+        Finished jobs put their units into stock; returns them.
+        """
         finished = []
         for job in list(self.active_jobs):
+            if self.broken[self._job_machine(job)]:
+                continue  # paused until its machine is repaired
             job["duration"] -= 1
             if job["duration"] <= 0:
                 self.active_jobs.remove(job)
@@ -526,7 +562,7 @@ class EmulatedPlant:
                 health=self.health[name],
                 in_production=self.units_in_production(name),
                 capacity=machine.capacity,
-                broken=self.health[name] <= 0,
+                broken=self.broken[name],
                 current_product=self.last_made[name],
             )
             for name, machine in self.machines.items()
@@ -582,6 +618,8 @@ class EmulatedPlant:
             f"{name}: {self.units_in_production(name)} of {machine.capacity} units in production, "
             f"health {self.health[name]:g}%"
         )
+        if self.broken[name]:
+            status += ", broken down (its jobs are paused until it is repaired)"
         made = self.last_made[name]
         return status + (f", last made {made}" if made else "")
 
@@ -591,7 +629,8 @@ class EmulatedPlant:
             f"Tick: {self.factory_clock} | Shift: {self.current_shift} | "
             f"Cash: ${self.cash_balance:.2f} | Stock: {self.inventory} units unsold | "
             f"In production: {self.units_in_production()} of {self.machine.capacity} units | "
-            f"Health: {self.machine_health:g}% | Active Jobs: {len(self.active_jobs)}"
+            f"Health: {self.machine_health:g}%{self._broken_note()} | "
+            f"Active Jobs: {len(self.active_jobs)}"
         )
         last = self.last_tick
         if last:
@@ -601,6 +640,12 @@ class EmulatedPlant:
                 f"${last['running_cost'] + last['holding_cost']:.2f}"
             )
         return status
+
+    def _broken_note(self) -> str:
+        """What the line's status adds when its machine has broken down: nothing otherwise."""
+        if not self.broken[self.machine.name]:
+            return ""
+        return " (broken down: its jobs are paused until it is repaired)"
 
     def financials(self) -> Dict[str, Any]:
         """Returns the cash balance and the factory's cost structure.

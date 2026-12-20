@@ -8,13 +8,18 @@ so in normal operation the plant refuses none of its actions.
 
 Each product is made on the first machine in the config that can make it; the
 simple plant has one product and one machine. On a plant with several, the
-rules' actions name the product and the machine, but they plan each product
-on its own, so two products that share a machine may ask it for more than it
-holds. Order ids are `<rule>-<tick>-<product>`, unique within a run.
+rules' actions name the product and the machine, and a product planned after
+another on the same machine sees it as the first product's job leaves it
+(repaired, worn and fuller). Order ids are `<rule>-<tick>-<product>`, unique
+within a run.
+
+A machine that has broken down is repaired before anything else is done with
+it, whenever the cash pays for the repair, even if no job is started on it:
+its jobs are paused until then.
 """
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from digital_factory.plant.config import MachineConfig, PlantConfig, ProductConfig
 from digital_factory.plant.interface import Action, MachineView, Snapshot
@@ -77,10 +82,21 @@ class _Job:
 
     def describe(self, machine: _Machine, product: str) -> str:
         name = machine.config.name
-        if self.qty == 0:
-            return f"started nothing on {name}"
         repaired = f"repaired {name}, then " if self.repair else ""
+        if self.qty == 0:
+            return f"{repaired}started nothing on {name}"
         return f"{repaired}started {self.qty} {product} on {name}"
+
+    def after(self, machine: _Machine) -> MachineView:
+        """The machine as this job leaves it: repaired if it was, worn by the units, fuller."""
+        view = machine.view
+        health = FULL_HEALTH if self.repair else view.health
+        return replace(
+            view,
+            health=round(health - machine.wear(self.qty), 1),
+            in_production=view.in_production + self.qty,
+            broken=view.broken and not self.repair,
+        )
 
 
 def _units(cash: float, unit_cost: float) -> int:
@@ -91,38 +107,50 @@ def _units(cash: float, unit_cost: float) -> int:
 def _plan(machine: _Machine, qty: int, unit_cost: float, cash: float, careful: bool) -> _Job:
     """Whether to repair the machine first, and how many of `qty` units to start on it.
 
-    The machine is repaired first when it is broken or its health can't cover
-    the job's wear, provided the cash then still pays for at least one unit.
-    The job is then cut to what the cash pays for and to the wear the
-    machine's health covers, so the plant takes it.
+    A machine that has broken down is repaired whenever the cash pays for the
+    repair, since its jobs are paused until then. Otherwise it is repaired
+    first when it is worn out (0 health) or its health can't cover the job's
+    wear, provided the cash then still pays for at least one unit. The job is
+    then cut to what the cash pays for and to the wear the machine's health
+    covers, so the plant takes it.
 
     `careful` is match_forecast's way: job spending never takes the cash below
     the repair cost, which stays in reserve, and a job may not wear the machine
     out. Otherwise (max_production) no cash is kept back, and a job may use the
     machine's last health point.
     """
+    reserve = machine.config.repair_cost if careful else 0
+    after_repair = cash - machine.config.repair_cost - reserve
+    if machine.view.broken:
+        if cash < machine.config.repair_cost:
+            return _Job(False, 0)
+        return _Job(True, _after_repair(machine, qty, unit_cost, after_repair, careful))
     if qty <= 0:
         return _Job(False, 0)
-    reserve = machine.config.repair_cost if careful else 0
     health = machine.view.health
-    worn = machine.view.broken or machine.covered(qty, health, careful) < qty
-    after_repair = cash - machine.config.repair_cost - reserve
+    worn_out = health <= 0  # the plant starts no job on it
+    worn = worn_out or machine.covered(qty, health, careful) < qty
     if worn and after_repair >= unit_cost:
-        qty = min(machine.covered(qty, FULL_HEALTH, careful), _units(after_repair, unit_cost))
-        return _Job(True, qty)
-    if machine.view.broken:
+        return _Job(True, _after_repair(machine, qty, unit_cost, after_repair, careful))
+    if worn_out:
         return _Job(False, 0)
     return _Job(
         False, min(machine.covered(qty, health, careful), _units(cash - reserve, unit_cost))
     )
 
 
-def _machine_for(snapshot: Snapshot, config: PlantConfig, product: str) -> _Machine:
-    """The first machine in the config that can make `product`, in its state now."""
+def _after_repair(machine: _Machine, qty: int, unit_cost: float, cash: float, careful: bool) -> int:
+    """The units of `qty` to start on the machine once it is repaired, with `cash` left."""
+    return min(machine.covered(qty, FULL_HEALTH, careful), _units(cash, unit_cost))
+
+
+def _machine_for(
+    machines: dict[str, MachineView], shift: str, config: PlantConfig, product: str
+) -> _Machine:
+    """The first machine in the config that can make `product`, as `machines` has it now."""
     for machine in config.machines:
         if product in machine.products:
-            view = next(v for v in snapshot.machines if v.name == machine.name)
-            return _Machine(machine, view, snapshot.shift)
+            return _Machine(machine, machines[machine.name], shift)
     raise ValueError(f"No machine in config {config.name!r} makes {product!r}.")
 
 
@@ -143,7 +171,8 @@ class Idle:
 class _ProductByProduct:
     """A rule that decides each product in turn, on the machine that makes it.
 
-    The cash a product's job spends is no longer there for the next product.
+    The cash a product's job spends is no longer there for the next product,
+    and the next product on the same machine sees it as the job leaves it.
     """
 
     name: str
@@ -152,12 +181,14 @@ class _ProductByProduct:
         actions: list[Action] = []
         notes: list[str] = []
         cash = snapshot.cash
+        machines = {view.name: view for view in snapshot.machines}
         for product in config.products:
-            machine = _machine_for(snapshot, config, product.name)
+            machine = _machine_for(machines, snapshot.shift, config, product.name)
             job, note = self._job(snapshot, forecast, product, machine, cash)
             order_id = f"{self.name}-{snapshot.tick}-{product.name}"
             actions += job.actions(order_id, machine, product.name, config)
             cash -= job.cost(machine, product)
+            machines[machine.config.name] = job.after(machine)
             notes.append(note)
         return Decision(tuple(actions), " ".join(notes))
 
@@ -176,12 +207,14 @@ class MaxProduction(_ProductByProduct):
     """Each tick, fills each machine: as many units as its free capacity and the cash allow.
 
     A full load is the units that would fill the machine now: its capacity
-    less the units in production on it. When the machine is broken, or its
+    less the units in production on it. When the machine is worn out, or its
     health can't cover the wear of a full load (the plant refuses a job that
     wears a machine by more than its health), it is repaired first, provided
-    the cash then still pays for a unit. The job is cut to what the cash pays
-    for and, if the machine wasn't repaired, to the wear its health covers.
-    It keeps no cash in reserve and ignores demand, so unsold stock piles up.
+    the cash then still pays for a unit. A machine that has broken down is
+    repaired whenever the cash pays for it, even when it is full. The job is
+    cut to what the cash pays for and, if the machine wasn't repaired, to the
+    wear its health covers. It keeps no cash in reserve and ignores demand, so
+    unsold stock piles up.
     """
 
     name = "max_production"
@@ -194,7 +227,7 @@ class MaxProduction(_ProductByProduct):
         machine: _Machine,
         cash: float,
     ) -> tuple[_Job, str]:
-        if machine.free == 0:
+        if machine.free == 0 and not machine.view.broken:
             return _Job(False, 0), f"{machine.config.name} is full."
         job = _plan(machine, machine.free, product.unit_cost, cash, careful=False)
         note = f"{machine.config.name} has room for {machine.free}: "
@@ -219,12 +252,13 @@ class MatchForecast(_ProductByProduct):
     The rule starts the forecast demand for R less that surplus, if positive,
     so never more than the forecast demand for R. It cuts the job to the
     machine's free capacity. Job spending never takes the cash below the
-    machine's repair cost, which it keeps in reserve. If the machine is
-    broken or the job would wear it out (wear at least its health), the rule
+    machine's repair cost, which it keeps in reserve. If the machine is worn
+    out or the job would wear it out (wear at least its health), the rule
     repairs it first, provided the cash then still pays for the reserve and a
     unit; otherwise it cuts the job to the wear the health covers with some
-    left. With no forecast for R (a horizon shorter than the job), it starts
-    nothing.
+    left. A machine that has broken down is repaired whenever the cash pays
+    for the repair, even with nothing to start. With no forecast for R (a
+    horizon shorter than the job), it starts nothing.
     """
 
     name = "match_forecast"
@@ -240,7 +274,9 @@ class MatchForecast(_ProductByProduct):
         ready = snapshot.tick + product.job_duration
         point = forecast.get(ready, {}).get(product.name)
         if point is None:
-            return _Job(False, 0), f"No forecast of {product.name} for tick {ready}."
+            job = _plan(machine, 0, product.unit_cost, cash, careful=True)
+            repaired = f" Repaired {machine.config.name}." if job.repair else ""
+            return job, f"No forecast of {product.name} for tick {ready}.{repaired}"
         surplus = _surplus(snapshot, forecast, product.name, ready)
         wanted = max(0, point.demand - surplus)
         job = _plan(machine, min(wanted, machine.free), product.unit_cost, cash, careful=True)

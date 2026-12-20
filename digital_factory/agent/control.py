@@ -344,40 +344,58 @@ def _report_tool_error(e: Exception) -> str:
 def _stalled_reason(plant: Plant) -> Optional[str]:
     """Why no money can come into the plant any more, or None if it still can.
 
-    That is when nothing is in production or in stock, and no job can start
-    on any machine: each is worn out with no cash to repair it, or there is no
-    cash for the materials of anything it makes.
+    That is when nothing is in stock, no job in production can finish, and no
+    job can start on any machine. A job can't finish while its machine is
+    broken down with no cash to repair it. No job can start on a machine that
+    is broken down or worn out with no cash to repair it, or with no cash for
+    the materials of anything it makes.
     """
     snapshot, config = plant.snapshot(), plant.config
-    if snapshot.jobs or any(snapshot.stock.values()):
+    if any(snapshot.stock.values()):
+        return None
+    machines = {machine.name: machine for machine in config.machines}
+    views = {view.name: view for view in snapshot.machines}
+    if any(
+        not views[job.machine].broken or snapshot.cash >= machines[job.machine].repair_cost
+        for job in snapshot.jobs
+    ):
         return None
     unit_costs = {product.name: product.unit_cost for product in config.products}
-    views = {view.name: view for view in snapshot.machines}
     stalls = {
         _machine_stall(machine, views[machine.name], snapshot.cash, unit_costs)
         for machine in config.machines
     }
     if None in stalls:
         return None
-    if stalls == {"cash"}:
-        return "there isn't enough cash to start another job"
-    if stalls == {"worn"} and len(config.machines) == 1:
-        return "the machine is worn out and there isn't enough cash to repair it"
-    if stalls == {"worn"}:
-        return "the machines are worn out and there isn't enough cash to repair them"
-    return "the machines are worn out or there isn't enough cash for their materials"
+    return _stall_words(stalls, len(config.machines))
 
 
 def _machine_stall(
     machine: MachineConfig, view: MachineView, cash: float, unit_costs: Dict[str, float]
 ) -> Optional[str]:
-    """Why no job can start on a machine: "worn" (and no cash to repair it), "cash" (none for
-    the materials of anything it makes), or None if one can."""
+    """Why no job can start on a machine: "broken" or "worn" (and no cash to repair it), "cash"
+    (none for the materials of anything it makes), or None if one can."""
+    if view.broken and cash < machine.repair_cost:
+        return "broken"
     if view.health < min(machine.wear_per_unit.values()) and cash < machine.repair_cost:
         return "worn"
     if cash < min(unit_costs[product] for product in machine.products):
         return "cash"
     return None
+
+
+def _stall_words(stalls: set[str | None], machines: int) -> str:
+    """The stop reason for these stalls of a plant's machines, in words."""
+    if stalls == {"cash"}:
+        return "there isn't enough cash to start another job"
+    state = " or ".join(
+        words for kind, words in (("worn", "worn out"), ("broken", "broken down")) if kind in stalls
+    )
+    if machines == 1:
+        return f"the machine is {state} and there isn't enough cash to repair it"
+    if "cash" not in stalls:
+        return f"the machines are {state} and there isn't enough cash to repair them"
+    return f"the machines are {state} or there isn't enough cash for their materials"
 
 
 class FactoryAgent:
@@ -588,7 +606,8 @@ class FactoryAgent:
         to the person.
 
         A failed or refused turn would most likely go the same way on the next
-        tick, at the same cost. And once nothing is in production or in stock
+        tick, at the same cost. And once nothing is in stock, no job in
+        production can finish (a broken-down machine's jobs wait for a repair)
         and no job can start, no money can come in: later ticks would only add
         running costs, and spend tokens.
         """

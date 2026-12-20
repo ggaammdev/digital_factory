@@ -8,6 +8,7 @@ each machine with its own numbers.
 """
 
 from digital_factory.plant.config import (
+    BreakdownConfig,
     MachineConfig,
     PlantConfig,
     ProductConfig,
@@ -23,6 +24,9 @@ DAY_TICKS = 24  # a tick is about an hour
 
 def rules_text(config: PlantConfig, demand: DemandSource) -> str:
     """The plant's rules, a paragraph each: production, sales, running costs, market, wear.
+
+    The wear paragraph also tells of breakdowns, for a plant whose machines
+    can break down.
 
     The market paragraph describes each product's cycle, or for demand
     replayed from a file, the file's span and ranges.
@@ -126,8 +130,24 @@ def _wear(machine: MachineConfig) -> str:
         f"Every unit started wears the machine: {plural(day, 'health point')} on the day shift, "
         f"{plain_number(night)} on the night shift. A job can't start if it would wear the "
         f"machine below 0. A repair costs {dollars(machine.repair_cost)} and restores health "
-        "to 100%."
+        f"to 100%.{_breakdown(machine.breakdown)}"
     )
+
+
+def _breakdown(breakdown: BreakdownConfig) -> str:
+    """The breakdown sentences of a plant's one machine, if it can break down."""
+    if not breakdown.possible:
+        return ""
+    return (
+        f" Below {plain_number(breakdown.below_health)} health the machine may break down at "
+        "the start of a tick, the likelier the lower its health: up to a "
+        f"{_percent(breakdown.max_probability)} chance per tick at 0 health. While it is broken "
+        "down its jobs are paused and no job can start; a repair ends the breakdown."
+    )
+
+
+def _percent(chance: float) -> str:
+    return f"{plain_number(round(chance * 100, 2))}%"
 
 
 # --- A plant that names its products and machines ---
@@ -224,5 +244,29 @@ def _plant_wear(config: PlantConfig) -> str:
         "Every unit started wears its machine, by so many health points on the day shift and "
         f"on the night shift: {wear}. The shift is the same for the whole plant. A job can't "
         "start if it would wear its machine below 0. A repair restores a machine's health to "
-        f"100% and costs {repairs}."
+        f"100% and costs {repairs}.{_plant_breakdowns(config)}"
+    )
+
+
+def _plant_breakdowns(config: PlantConfig) -> str:
+    """The breakdown sentences, if any machine can break down."""
+    breaking = [m for m in config.machines if m.breakdown.possible]
+    if not breaking:
+        return ""
+    chances = "; ".join(
+        f"{m.name} below {plain_number(m.breakdown.below_health)} health, up to "
+        f"{_percent(m.breakdown.max_probability)}"
+        for m in breaking
+    )
+    others = [m.name for m in config.machines if not m.breakdown.possible]
+    never = (
+        f" {names(others)} never {'breaks' if len(others) == 1 else 'break'} down."
+        if others
+        else ""
+    )
+    return (
+        " A machine whose health is below its threshold may break down at the start of a tick, "
+        "the likelier the lower its health, up to its chance per tick at 0 health: "
+        f"{chances}.{never} A broken-down machine's jobs are paused and it can't start a job "
+        "until it is repaired; a repair ends the breakdown."
     )

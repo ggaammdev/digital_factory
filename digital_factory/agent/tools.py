@@ -165,7 +165,8 @@ class PlantTools:
 def tool_descriptions(config: PlantConfig) -> dict[str, str]:
     """The description Claude reads for each tool, by name, with the plant's own numbers.
 
-    The line breaks are part of what Claude reads.
+    The line breaks are part of what Claude reads. A plant whose machines can
+    break down says so in the repair and status tools.
     """
     if not config.one_of_each:
         return _plant_descriptions(config)
@@ -185,6 +186,11 @@ def tool_descriptions(config: PlantConfig) -> dict[str, str]:
         "repair_machine": (
             f"Fixes the machine ({dollars(machine.repair_cost)} cost).\n"
             "Resets machine_health to 100."
+            + (
+                "\nIt also ends a breakdown, so the paused jobs resume."
+                if config.breakdowns
+                else ""
+            )
         ),
         "change_shift": (
             "Toggles between the DAY and NIGHT crews.\nOn the night shift each unit started "
@@ -192,7 +198,9 @@ def tool_descriptions(config: PlantConfig) -> dict[str, str]:
         ),
         "get_status": (
             "Returns a snapshot: tick, shift, cash, unsold stock, units in production against the"
-            "\nline's capacity, machine health, active jobs, and the last tick's sales and costs."
+            "\nline's capacity, machine health"
+            + (" and whether the machine has broken down" if config.breakdowns else "")
+            + ", active jobs, and the last tick's sales and costs."
         ),
         "get_financials": (
             "Returns the cash balance and the cost structure: unit cost, typical price, running "
@@ -216,8 +224,9 @@ def _plant_descriptions(config: PlantConfig) -> dict[str, str]:
         "repair_machine": (
             "Fixes a machine ("
             + ", ".join(f"{m.name} {dollars(m.repair_cost)}" for m in machines)
-            + ").\nResets its health to 100. Name the machine; it may be left out only when the "
-            "plant has just one."
+            + ").\nResets its health to 100"
+            + (" and ends a breakdown, so its paused jobs resume" if config.breakdowns else "")
+            + ". Name the machine; it may be left out only when the plant has just one."
         ),
         "change_shift": (
             "Toggles between the DAY and NIGHT crews, for the whole plant.\nOn the night shift "
@@ -231,8 +240,10 @@ def _plant_descriptions(config: PlantConfig) -> dict[str, str]:
         ),
         "get_status": (
             "Returns a snapshot: tick, shift, cash, unsold stock of each product, each machine's"
-            "\nunits in production against its capacity, its health and the product it last "
-            "made,\nactive jobs, and the last tick's sales of each product and costs."
+            "\nunits in production against its capacity, its health"
+            + (", whether it has broken down" if config.breakdowns else "")
+            + " and the product it last made,\nactive jobs, and the last tick's sales of each "
+            "product and costs."
         ),
         "get_financials": (
             "Returns the cash balance and the cost structure: running cost per tick; for each "

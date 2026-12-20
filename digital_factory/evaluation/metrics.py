@@ -2,7 +2,8 @@
 
 The numbers a plant manager asks for: profit, revenue and costs, how much of
 the demand was met, how busy the line was, how many units it finished, how
-much stock waited, and how many actions the plant refused. They are given for
+much stock waited, how long machines were broken down, and how many actions
+the plant refused. They are given for
 the whole plant, and per product and per machine. They come from the history
 the plant wrote (`plant/history.py`) and from the decision log in the same
 file, so they can be computed for any run from its file alone.
@@ -38,7 +39,7 @@ PRODUCTS_QUERY = """
 """
 MACHINES_QUERY = """
     SELECT machine, capacity, units_in_production, units_finished, repairs, repair_cost,
-           changeovers
+           changeovers, broken
     FROM machine_history
     WHERE ? IS NULL OR tick <= ?
     ORDER BY tick, rowid
@@ -85,6 +86,7 @@ class MachineRow:
     repairs: int  # repairs made since the previous tick
     repair_cost: float
     changeovers: int  # jobs started since the previous tick that needed a changeover
+    broken: int  # 1 if it had broken down: its jobs were paused all tick
 
 
 @dataclass(frozen=True)
@@ -105,7 +107,8 @@ class ProductMetrics:
 
 @dataclass(frozen=True)
 class MachineMetrics:
-    """A machine's metrics over a run: how busy it was, and its repairs and changeovers."""
+    """A machine's metrics over a run: how busy it was, its repairs and changeovers, and the
+    ticks it spent broken down."""
 
     capacity: int
     units_finished: int
@@ -113,6 +116,7 @@ class MachineMetrics:
     repairs: int
     repair_cost: float
     changeovers: int
+    downtime_ticks: int  # ticks it was broken down, its jobs paused
 
 
 @dataclass(frozen=True)
@@ -262,6 +266,7 @@ def summarize_machine(rows: Sequence[MachineRow]) -> MachineMetrics:
         repairs=sum(row.repairs for row in rows),
         repair_cost=round(sum(row.repair_cost for row in rows), 2),
         changeovers=sum(row.changeovers for row in rows),
+        downtime_ticks=sum(row.broken for row in rows),
     )
 
 

@@ -60,7 +60,10 @@ class MachineView:
     health: float  # % (0 to 100)
     in_production: int  # units in production on it now
     capacity: int  # units it can have in production at once
-    broken: bool  # it can't start a job until it is repaired
+    # It has broken down: its jobs are paused and it starts no job until it is
+    # repaired. (A machine at 0 health is worn out, not broken: it starts no
+    # job either, but its jobs carry on.)
+    broken: bool
     current_product: str | None  # the product of the last job started on it, if any
 
 

@@ -479,9 +479,13 @@ def render_welcome() -> None:
 # --- Sidebar --------------------------------------------------------------------
 
 
-def render_health_meter(health: float, repair_cost: float, label: str = "Machine health") -> None:
+def render_health_meter(
+    health: float, repair_cost: float, label: str = "Machine health", broken: bool = False
+) -> None:
     colors = theme()
-    if health >= HEALTH_WARNING:
+    if broken:
+        color, icon, status = CRITICAL, "critical", "Broken down: repair it to resume its jobs"
+    elif health >= HEALTH_WARNING:
         color, icon, status = colors["accent"], "ok", "Running normally"
     elif health >= HEALTH_CRITICAL:
         color, icon, status = WARNING, "warning", f"Wearing down: plan a repair (${repair_cost:g})"
@@ -577,7 +581,7 @@ def render_health_meters(snapshot: Snapshot, config: PlantConfig) -> None:
     repair_costs = {machine.name: machine.repair_cost for machine in config.machines}
     for machine in snapshot.machines:
         label = "Machine health" if len(snapshot.machines) == 1 else f"{machine.name} health"
-        render_health_meter(machine.health, repair_costs[machine.name], label)
+        render_health_meter(machine.health, repair_costs[machine.name], label, machine.broken)
 
 
 def render_jobs(snapshot: Snapshot, config: PlantConfig) -> None:

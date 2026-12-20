@@ -62,10 +62,27 @@ class ProductConfig:
 
 @dataclass(frozen=True)
 class BreakdownConfig:
-    """When a machine may break: below `below_health`, more likely the lower its health."""
+    """When a machine may break down: below `below_health`, more likely the lower its health.
+
+    A machine whose health is below `below_health` breaks down in a tick with
+    the chance `max_probability × (below_health − health) / below_health`:
+    none at the threshold, `max_probability` at 0 health. Zero in either
+    number means the machine never breaks down.
+    """
 
     below_health: float
     max_probability: float
+
+    @property
+    def possible(self) -> bool:
+        """Whether the machine can break down at all."""
+        return self.below_health > 0 and self.max_probability > 0
+
+    def chance(self, health: float) -> float:
+        """The chance that a machine at `health` breaks down in a tick."""
+        if not self.possible or health >= self.below_health:
+            return 0.0
+        return self.max_probability * (self.below_health - max(health, 0.0)) / self.below_health
 
 
 @dataclass(frozen=True)
@@ -121,6 +138,11 @@ class PlantConfig:
         """
         return len(self.products) == 1 and len(self.machines) == 1
 
+    @property
+    def breakdowns(self) -> bool:
+        """Whether any of the plant's machines can break down."""
+        return any(machine.breakdown.possible for machine in self.machines)
+
 
 def plain_number(value: float) -> int | float:
     """A number as people write it: 200.0 as 200, 202.5 as it is.
@@ -153,7 +175,8 @@ def load(path: str | os.PathLike[str]) -> PlantConfig:
     Raises ConfigError, naming the file and the key, for a file that can't be
     read or isn't TOML, an unknown or missing key, or a bad value: numbers
     must be positive, except those for which zero means none (noise, swings,
-    phase, changeover and breakdowns).
+    phase, changeover and breakdowns); a breakdown's health threshold is at
+    most 100 and its chance at most 1.
     """
     try:
         with open(path, "rb") as f:
@@ -197,14 +220,18 @@ class _Table:
         """The key's full name, such as 'machines[0].capacity'."""
         return f"{self.where}.{key}" if self.where else key
 
-    def number(self, key: str, zero: bool = False) -> float:
-        """A positive number (or zero, if `zero`), as a float."""
+    def number(self, key: str, zero: bool = False, most: float | None = None) -> float:
+        """A positive number (or zero, if `zero`), at most `most` if given, as a float."""
         value = self.data[key]
         if not _is_number(value):
             raise ConfigError(f"{self.name(key)!r} must be a number, not {value!r}.")
         if value < 0 or (value == 0 and not zero):
             least = "zero or more" if zero else "more than zero"
             raise ConfigError(f"{self.name(key)!r} must be {least}, not {value!r}.")
+        if most is not None and value > most:
+            raise ConfigError(
+                f"{self.name(key)!r} must be at most {plain_number(most)}, not {value!r}."
+            )
         return float(value)
 
     def whole(self, key: str, zero: bool = False) -> int:
@@ -301,8 +328,8 @@ def _machine(table: _Table, products: list[str]) -> MachineConfig:
         changeover_ticks=table.whole("changeover_ticks", zero=True),
         wear_per_unit={shift: wear.number(shift) for shift in SHIFTS},
         breakdown=BreakdownConfig(
-            below_health=breakdown.number("below_health", zero=True),
-            max_probability=breakdown.number("max_probability", zero=True),
+            below_health=breakdown.number("below_health", zero=True, most=100),
+            max_probability=breakdown.number("max_probability", zero=True, most=1),
         ),
     )
 
