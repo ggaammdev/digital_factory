@@ -176,7 +176,8 @@ def load(path: str | os.PathLike[str]) -> PlantConfig:
     read or isn't TOML, an unknown or missing key, or a bad value: numbers
     must be positive, except those for which zero means none (noise, swings,
     phase, changeover and breakdowns); a breakdown's health threshold is at
-    most 100 and its chance at most 1.
+    most 100 and its chance at most 1. Every product must be made on some
+    machine.
     """
     try:
         with open(path, "rb") as f:
@@ -271,6 +272,7 @@ def _plant(data: dict[str, Any], folder: Path) -> PlantConfig:
     names = _unique_names(products, "products")
     machines = tuple(_machine(t, names) for t in table.tables("machines", _keys(MachineConfig)))
     _unique_names(machines, "machines")
+    _check_made(names, machines)
     return PlantConfig(
         name=table.text("name"),
         starting_cash=table.number("starting_cash"),
@@ -288,6 +290,15 @@ def _unique_names(items: Iterable[ProductConfig | MachineConfig], kind: str) -> 
         if names.count(name) > 1:
             raise ConfigError(f"Two of the {kind} are named {name!r}.")
     return names
+
+
+def _check_made(products: list[str], machines: tuple[MachineConfig, ...]) -> None:
+    """Every product is made on some machine: a product none makes could never be produced."""
+    for product in products:
+        if not any(product in machine.products for machine in machines):
+            raise ConfigError(
+                f"No machine makes the product {product!r}: list it in a machine's products."
+            )
 
 
 def _product(table: _Table) -> ProductConfig:

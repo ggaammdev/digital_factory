@@ -48,6 +48,13 @@ class TestPlantConfig(unittest.TestCase):
         with self.assertRaisesRegex(ConfigError, r"'machines\[0\]\.capacity' must be more than"):
             load(self.simple_with("capacity = 30", "capacity = 0"))
 
+    def test_a_product_no_machine_makes_fails_naming_it(self):
+        product = SIMPLE[SIMPLE.index("[[products]]") : SIMPLE.index("[[machines]]")]
+        spare = product.replace('name = "unit"', 'name = "spare"')
+
+        with self.assertRaisesRegex(ConfigError, r"No machine makes the product 'spare'"):
+            load(self.simple_with("[[machines]]", spare + "[[machines]]"))
+
 
 if __name__ == "__main__":
     unittest.main()
