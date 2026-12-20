@@ -215,7 +215,7 @@ class TestSeveralMachinesAndProducts(unittest.TestCase):
     def test_the_tools_and_the_rules_cover_every_product_and_machine(self):
         tools = PlantTools(self.plant)
         llm = ScriptedChatModel(replies=[])
-        agent = FactoryAgent(tools, load_system_instruction(self.plant.rules_text()), llm=llm)
+        agent = FactoryAgent(tools, load_system_instruction(self.plant), llm=llm)
 
         schemas = {tool.name: tool.args for tool in agent.lc_tools}
         self.assertEqual(list(schemas["start_job"]), ["order_id", "qty", "product", "machine"])

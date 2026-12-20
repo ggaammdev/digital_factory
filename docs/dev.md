@@ -66,7 +66,7 @@ digital_factory/
     chat.py                 the Streamlit chat page: supervised mode and closed-loop control
     cli.py                  the command line: supervised mode and closed-loop control
 app.py                      launcher for the chat page: streamlit run app.py
-configs/                    plant configs in TOML: simple.toml is the default plant
+configs/                    plant configs in TOML: simple.toml is the default plant, complex.toml the complex one
   demand/sample_week.csv    a synthetic week of demand to replay
 scripts/
   make_sample_demand.py     writes configs/demand/sample_week.csv, the same bytes every time

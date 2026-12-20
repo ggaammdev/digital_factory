@@ -32,7 +32,7 @@ class TestPlantConfig(unittest.TestCase):
 
         self.assertEqual(result.message, "Job J1 started. Cost: $280. Est. Duration: 5 ticks.")
         self.assertEqual(plant.snapshot().cash, 5000 - 4 * 70)
-        instruction = load_system_instruction(plant.rules_text())
+        instruction = load_system_instruction(plant)
         self.assertIn("Starting a job costs $70 per unit in materials", instruction)
         self.assertIn("Materials cost $70 per unit", PlantTools(plant).descriptions["start_job"])
 

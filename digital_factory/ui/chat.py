@@ -159,7 +159,7 @@ def start_new_session() -> None:
     """
     config = load(os.environ.get(CONFIG_VARIABLE) or DEFAULT_CONFIG_PATH)
     plant = EmulatedPlant(config=config, history=History(DB_PATH))
-    instruction = load_system_instruction(plant.rules_text())
+    instruction = load_system_instruction(plant)
     snapshot = plant.snapshot()
     st.session_state.plant = plant
     st.session_state.agent = FactoryAgent(

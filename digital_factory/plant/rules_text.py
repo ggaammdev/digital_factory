@@ -229,7 +229,7 @@ def _product_cycle(product: ProductConfig) -> str:
         f"{d.base + d.swing + d.noise} units per tick, the price roughly between "
         f"{dollars(d.base_price - spread)} and {dollars(d.base_price + spread)}, around "
         f"{dollars(d.base_price)}, on {cycle} of {plural(d.cycle_ticks, 'tick')} that peaks "
-        f"around tick {peak}."
+        f"around tick {peak} and every {plural(d.cycle_ticks, 'tick')} after."
     )
 
 

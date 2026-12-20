@@ -133,7 +133,7 @@ class TestBreakdowns(unittest.TestCase):
 
     def test_claude_is_told_of_breakdowns_and_a_chance_over_1_is_refused(self):
         tools = PlantTools(self.plant)
-        rules = load_system_instruction(self.plant.rules_text())
+        rules = load_system_instruction(self.plant)
 
         self.assertIn("M1 below 60 health, up to 50%. M2 never breaks down.", rules)
         self.assertIn("ends a breakdown", tools.descriptions["repair_machine"])

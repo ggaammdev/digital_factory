@@ -172,7 +172,7 @@ def run_agent(
         guard = budget.check(model, spec.ticks, ledger)
         llm = make_claude(model)
     plant, db = _new_plant(spec, folder)
-    instruction = load_system_instruction(plant.rules_text())
+    instruction = load_system_instruction(plant)
     agent = FactoryAgent(PlantTools(plant), instruction, llm=llm, decisions=DecisionLog(db))
     progress = Progress()
     try:

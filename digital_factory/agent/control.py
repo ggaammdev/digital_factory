@@ -72,26 +72,38 @@ COMPACTION_BETA = "compact-2026-01-12"
 CACHE = {"type": "ephemeral"}
 
 # The system instruction's template sits next to this module. The plant's
-# rules, in words, take the place of RULES_PLACEHOLDER.
+# rules, in words, take the place of RULES_PLACEHOLDER, and each placeholder
+# of MACHINE_WORDS reads as written for a plant with several machines, or in
+# the singular for a plant with one.
 SYSTEM_INSTRUCTION_PATH = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "system_instruction.txt"
 )
 RULES_PLACEHOLDER = "{rules}"
+MACHINE_WORDS = {
+    "{its machines}": ("its machine", "its machines"),
+    "{the machines before they fail}": (
+        "the machine before it fails",
+        "the machines before they fail",
+    ),
+}
 
 logger = logging.getLogger(__name__)
 
 
-def load_system_instruction(rules: str, path: str = SYSTEM_INSTRUCTION_PATH) -> str:
-    """The system instruction Claude reads: the template next to this module, with `rules`.
-
-    `rules` is the plant's rules in words, as `Plant.rules_text()` gives them.
-    """
+def load_system_instruction(plant: Plant, path: str = SYSTEM_INSTRUCTION_PATH) -> str:
+    """The system instruction Claude reads for `plant`: the template next to this module, with
+    the plant's rules in words (`Plant.rules_text()`) and the words for its machines, one or
+    several, filled in."""
     try:
         with open(path, "r") as f:
-            return f.read().replace(RULES_PLACEHOLDER, rules)
+            template = f.read()
     except FileNotFoundError:
         print(f"Error: System instruction file not found at {path}")
         return "You are a helpful factory manager."
+    several = len(plant.config.machines) > 1
+    for placeholder, words in MACHINE_WORDS.items():
+        template = template.replace(placeholder, words[several])
+    return template.replace(RULES_PLACEHOLDER, plant.rules_text())
 
 
 class ClaudeChatModel(ChatAnthropic):

@@ -10,7 +10,7 @@ Today the loop runs against an **emulated plant**: a simulated factory that stan
 - **Emulated plant**: A Python simulation of a factory (the state engine), with a production line of limited capacity, sales limited by each hour's demand, unsold stock, and running costs every tick. It enforces the plant's hard constraints (cash, line capacity, machine health): a decision the plant couldn't carry out is refused, not applied.
 - **Demand profile**: Market demand and prices follow a daily cycle, with noise, or are replayed from a CSV file; the agent sees an 8-tick forecast. A seed fixes the noise: the same seed gives the same demand and prices, however often anyone reads the forecast.
 - **State feed and write-back path**: The agent reaches the plant only through 8 tools. Three read its state (status, financials, forecast), four send control signals (start or cancel a job, repair the machine, change shift), and one records a request it can't carry out.
-- **Closed-loop control (autopilot)**: Claude runs the factory on its own, one decision cycle per tick, for a set number of ticks, and leaves a one-sentence note each tick as a decision log. As a fallback, the run ends early and control returns to you if you stop it, if a turn fails or is refused, or once the factory can do nothing more (no job running and too little cash to start one or repair the machine).
+- **Closed-loop control (autopilot)**: Claude runs the factory on its own, one decision cycle per tick, for a set number of ticks, and leaves a one-sentence note each tick as a decision log. As a fallback, the run ends early and control returns to you if you stop it, if a turn fails or is refused, or once the factory can do nothing more (nothing in stock, no job that can still finish, and too little cash to start a job or repair a machine; a broken-down machine's jobs can't finish until it is repaired).
 - **Supervised mode (chat)**: A person directs the agent turn by turn: asks for specific actions, questions its decisions, or overrides them. This is the mode for demonstrations, testing and oversight.
 - **Persistent Memory**: Factory state and job history are logged to a local SQLite database (`factory.db`), with the run's seed, plant config and start time. Conversations are not stored there. A `factory.db` written by an older version is kept: it is renamed to `factory.db.bak-<version>` and a new file is started.
 - **Session Memory**: Each session's conversation is checkpointed by LangGraph, so the agent remembers earlier turns (in memory, for the life of the process).
@@ -49,6 +49,29 @@ These numbers make the sensible strategy a modest one. In runs of the fixed-rule
 ```bash
 python -m digital_factory.evaluation run --config configs/simple.toml --who rules --seeds 0-19 --ticks 72
 ```
+
+### The complex plant
+
+`configs/complex.toml` is a harder plant, of no particular industry: three machines, two products and random breakdowns.
+
+| | |
+|---|---|
+| Starting cash | $8,000 |
+| Product A | $40 of materials per unit, finished 4 ticks after its job starts, $2 storage per unsold unit per tick. Demand about 1 to 9 units per tick, at about $91 to $129. |
+| Product B | $120 of materials per unit, finished 7 ticks after its job starts, $5 storage per unsold unit per tick. Demand about 0 to 4 units per tick, at about $280 to $380. |
+| Market | Both follow a 24-tick day, half a day apart: B sells best when A sells least. The agent sees a 10-tick forecast. |
+| Machines | M2 makes only A and holds 12 units in production; M3 makes only B and holds 12. M1 makes both and holds 16, but a job of the other product than its last job takes 2 ticks longer (a changeover). |
+| Running costs | $500 per tick, busy or idle |
+| Wear and breakdowns | Each unit started wears its machine by 1 health point (1.5 on M3), more on the night shift. Below 60 health a machine may break down at the start of a tick, the likelier the lower its health, up to a 25% chance at 0. A broken-down machine's jobs are paused until it is repaired, which costs $250 for M1, $200 for M2 and $300 for M3 and restores it to 100%. |
+
+The benchmark policies send each product's units to the machines that make it, first those that need no changeover, so M1 changes over only when a product doesn't fit elsewhere, and they repair a broken-down machine at once. On seeds 0 to 19 (72 ticks each), producing to match the forecast demand earned $4,251 on average (from $1,331 to $5,598, every run in profit), 6.4% of its sales, and met 76% of the demand. It loses sales to breakdowns, to the delay of M1's changeovers, and to forecast errors, since it keeps no stock in reserve. Producing as much as possible lost $7,189 on average to unsold stock of A, and an idle factory loses $12,000 a day. To reproduce the figures, and to run the agent on this plant:
+
+```bash
+python -m digital_factory.evaluation run --config configs/complex.toml --who rules --seeds 0-19 --ticks 72
+python -m digital_factory --config configs/complex.toml
+```
+
+For the chat UI, set `DIGITAL_FACTORY_CONFIG=configs/complex.toml`.
 
 ## Replaying demand from a file
 
@@ -173,6 +196,7 @@ The code is in the `digital_factory` package:
 - `digital_factory/ui/cli.py`: The command-line interface, run with `python -m digital_factory`.
 - `app.py`: A small launcher for the chat UI, for `streamlit run app.py`.
 - `configs/simple.toml`: The simple plant's config.
+- `configs/complex.toml`: The complex plant's config: three machines, two products and random breakdowns.
 - `configs/demand/sample_week.csv`: A synthetic week of demand to replay, written by `scripts/make_sample_demand.py`.
 
 The tests are in `tests/`:

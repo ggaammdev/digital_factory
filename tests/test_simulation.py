@@ -442,7 +442,7 @@ class TestDescriptionsMatchTheConfig(unittest.TestCase):
         plant = EmulatedPlant()
         self.config = plant.config
         self.product, self.machine = self.config.products[0], self.config.machines[0]
-        self.instruction = load_system_instruction(plant.rules_text())
+        self.instruction = load_system_instruction(plant)
         self.docs = " ".join(" ".join(d.split()) for d in PlantTools(plant).descriptions.values())
 
     def test_system_instruction_states_the_config_numbers(self):

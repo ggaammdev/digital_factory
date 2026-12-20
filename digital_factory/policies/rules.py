@@ -6,12 +6,18 @@ plant's existing control logic. Each is pure (see `policies.base`), and each
 keeps its jobs within the plant's limits (free capacity, cash, machine health),
 so in normal operation the plant refuses none of its actions.
 
-Each product is made on the first machine in the config that can make it; the
+The rules plan one product at a time, in the config's order. A product's
+units go to the machines that make it, one after another, as far as each has
+room. The machines that can start it with no changeover come first, so a
+machine changes over only when the product doesn't fit elsewhere; within
+each group, the machines that make fewer products come first, so a shared
+machine stays free for its other products. A product planned after another
+sees the machines and the cash as the first product's jobs leave them
+(repaired, worn, fuller, last used for that product, and paid for). The
 simple plant has one product and one machine. On a plant with several, the
-rules' actions name the product and the machine, and a product planned after
-another on the same machine sees it as the first product's job leaves it
-(repaired, worn and fuller). Order ids are `<rule>-<tick>-<product>`, unique
-within a run.
+rules' actions name the product and the machine. Order ids are
+`<rule>-<tick>-<product>`, with `-<machine>` on a plant with several
+machines, unique within a run.
 
 A machine that has broken down is repaired before anything else is done with
 it, whenever the cash pays for the repair, even if no job is started on it:
@@ -41,6 +47,11 @@ class _Machine:
         """Units that can start on it now: its capacity less the units in production."""
         return max(0, self.view.capacity - self.view.in_production)
 
+    def changes_over(self, product: str) -> bool:
+        """Whether a job of `product` started on it now takes its changeover time longer."""
+        last = self.view.current_product
+        return self.config.changeover_ticks > 0 and last is not None and last != product
+
     def wear(self, qty: int) -> float:
         """The health a job of `qty` units takes from it, rounded as the plant rounds it."""
         return round(qty * self.config.wear_per_unit[self.shift], 1)
@@ -67,18 +78,23 @@ class _Job:
     def actions(
         self, order_id: str, machine: _Machine, product: str, config: PlantConfig
     ) -> list[Action]:
-        """The repair and the start, naming the product and the machine if the plant has several."""
+        """The repair and the start, naming the product and the machine if the plant has several.
+
+        On a plant with several machines the order id also names the machine, as
+        a product's units may start on more than one in a tick.
+        """
         where = {} if len(config.machines) == 1 else {"machine": machine.config.name}
         what = {} if len(config.products) == 1 else {"product": product}
         actions = [Action("repair_machine", where)] if self.repair else []
         if self.qty > 0:
+            order_id += f"-{machine.config.name}" if where else ""
             start = {"order_id": order_id, "qty": self.qty, **what, **where}
             actions.append(Action("start_job", start))
         return actions
 
-    def cost(self, machine: _Machine, product: ProductConfig) -> float:
+    def cost(self, machine: _Machine, unit_cost: float) -> float:
         repair = machine.config.repair_cost if self.repair else 0
-        return repair + self.qty * product.unit_cost
+        return repair + self.qty * unit_cost
 
     def describe(self, machine: _Machine, product: str) -> str:
         name = machine.config.name
@@ -87,8 +103,9 @@ class _Job:
             return f"{repaired}started nothing on {name}"
         return f"{repaired}started {self.qty} {product} on {name}"
 
-    def after(self, machine: _Machine) -> MachineView:
-        """The machine as this job leaves it: repaired if it was, worn by the units, fuller."""
+    def after(self, machine: _Machine, product: str) -> MachineView:
+        """The machine as this job of `product` leaves it: repaired if it was, worn by the
+        units, fuller, and last used for `product` if any unit started."""
         view = machine.view
         health = FULL_HEALTH if self.repair else view.health
         return replace(
@@ -96,6 +113,7 @@ class _Job:
             health=round(health - machine.wear(self.qty), 1),
             in_production=view.in_production + self.qty,
             broken=view.broken and not self.repair,
+            current_product=product if self.qty > 0 else view.current_product,
         )
 
 
@@ -144,14 +162,46 @@ def _after_repair(machine: _Machine, qty: int, unit_cost: float, cash: float, ca
     return min(machine.covered(qty, FULL_HEALTH, careful), _units(cash, unit_cost))
 
 
-def _machine_for(
+def _fill(
+    machines: list[_Machine], qty: int | None, unit_cost: float, cash: float, careful: bool
+) -> list[_Job]:
+    """The job on each of `machines`, in turn, for `qty` units in all.
+
+    Each machine takes what is left of `qty`, as far as it has room, and as
+    `_plan` cuts it; with `qty` None, each takes as many units as it has room
+    for. Every machine gets a job, even with nothing left to start, so a
+    machine that has broken down is repaired.
+    """
+    jobs: list[_Job] = []
+    for machine in machines:
+        left = machine.free if qty is None else qty - sum(job.qty for job in jobs)
+        job = _plan(machine, min(left, machine.free), unit_cost, cash, careful)
+        cash -= job.cost(machine, unit_cost)
+        jobs.append(job)
+    return jobs
+
+
+def _machines_for(
     machines: dict[str, MachineView], shift: str, config: PlantConfig, product: str
-) -> _Machine:
-    """The first machine in the config that can make `product`, as `machines` has it now."""
-    for machine in config.machines:
-        if product in machine.products:
-            return _Machine(machine, machines[machine.name], shift)
-    raise ValueError(f"No machine in config {config.name!r} makes {product!r}.")
+) -> list[_Machine]:
+    """The machines that make `product`, as `machines` has them now, in the order a rule fills
+    them: those that start it with no changeover first, then those that make fewer products,
+    then in the config's order."""
+    makers = [
+        _Machine(machine, machines[machine.name], shift)
+        for machine in config.machines
+        if product in machine.products
+    ]
+    if not makers:
+        raise ValueError(f"No machine in config {config.name!r} makes {product!r}.")
+    return sorted(makers, key=lambda m: (m.changes_over(product), len(m.config.products)))
+
+
+def _described(machines: list[_Machine], jobs: list[_Job], product: str) -> str:
+    """What the jobs do, in words: each that repairs or starts something, or else that nothing
+    started on the first machine."""
+    doing = [(m, job) for m, job in zip(machines, jobs, strict=True) if job.repair or job.qty > 0]
+    return ", ".join(job.describe(m, product) for m, job in doing or [(machines[0], jobs[0])])
 
 
 class Idle:
@@ -169,10 +219,10 @@ class Idle:
 
 
 class _ProductByProduct:
-    """A rule that decides each product in turn, on the machine that makes it.
+    """A rule that decides each product in turn, on the machines that make it.
 
-    The cash a product's job spends is no longer there for the next product,
-    and the next product on the same machine sees it as the job leaves it.
+    The cash a product's jobs spend is no longer there for the next product,
+    and the next product on the same machines sees them as the jobs leave them.
     """
 
     name: str
@@ -181,25 +231,27 @@ class _ProductByProduct:
         actions: list[Action] = []
         notes: list[str] = []
         cash = snapshot.cash
-        machines = {view.name: view for view in snapshot.machines}
+        views = {view.name: view for view in snapshot.machines}
         for product in config.products:
-            machine = _machine_for(machines, snapshot.shift, config, product.name)
-            job, note = self._job(snapshot, forecast, product, machine, cash)
+            machines = _machines_for(views, snapshot.shift, config, product.name)
+            jobs, note = self._jobs(snapshot, forecast, product, machines, cash)
             order_id = f"{self.name}-{snapshot.tick}-{product.name}"
-            actions += job.actions(order_id, machine, product.name, config)
-            cash -= job.cost(machine, product)
-            machines[machine.config.name] = job.after(machine)
+            for machine, job in zip(machines, jobs, strict=True):
+                actions += job.actions(order_id, machine, product.name, config)
+                cash -= job.cost(machine, product.unit_cost)
+                views[machine.config.name] = job.after(machine, product.name)
             notes.append(note)
         return Decision(tuple(actions), " ".join(notes))
 
-    def _job(
+    def _jobs(
         self,
         snapshot: Snapshot,
         forecast: Forecast,
         product: ProductConfig,
-        machine: _Machine,
+        machines: list[_Machine],
         cash: float,
-    ) -> tuple[_Job, str]:
+    ) -> tuple[list[_Job], str]:
+        """The job on each of `machines` for `product`, in their order, and a note on them."""
         raise NotImplementedError
 
 
@@ -207,31 +259,40 @@ class MaxProduction(_ProductByProduct):
     """Each tick, fills each machine: as many units as its free capacity and the cash allow.
 
     A full load is the units that would fill the machine now: its capacity
-    less the units in production on it. When the machine is worn out, or its
-    health can't cover the wear of a full load (the plant refuses a job that
-    wears a machine by more than its health), it is repaired first, provided
-    the cash then still pays for a unit. A machine that has broken down is
-    repaired whenever the cash pays for it, even when it is full. The job is
-    cut to what the cash pays for and, if the machine wasn't repaired, to the
-    wear its health covers. It keeps no cash in reserve and ignores demand, so
-    unsold stock piles up.
+    less the units in production on it. A machine that makes several
+    products is filled with the first product planned that can start on it
+    with no changeover (see the module's docstring), so it keeps making what
+    it made first. When the machine is worn out, or its health can't cover
+    the wear of a full load (the plant refuses a job that wears a machine by
+    more than its health), it is repaired first, provided the cash then still
+    pays for a unit. A machine that has broken down is repaired whenever the
+    cash pays for it, even when it is full. The job is cut to what the cash
+    pays for and, if the machine wasn't repaired, to the wear its health
+    covers. It keeps no cash in reserve and ignores demand, so unsold stock
+    piles up.
     """
 
     name = "max_production"
 
-    def _job(
+    def _jobs(
         self,
         snapshot: Snapshot,
         forecast: Forecast,
         product: ProductConfig,
-        machine: _Machine,
+        machines: list[_Machine],
         cash: float,
-    ) -> tuple[_Job, str]:
-        if machine.free == 0 and not machine.view.broken:
-            return _Job(False, 0), f"{machine.config.name} is full."
-        job = _plan(machine, machine.free, product.unit_cost, cash, careful=False)
-        note = f"{machine.config.name} has room for {machine.free}: "
-        return job, note + job.describe(machine, product.name) + "."
+    ) -> tuple[list[_Job], str]:
+        jobs = _fill(machines, None, product.unit_cost, cash, careful=False)
+        return jobs, " ".join(
+            _room(machine, job, product.name) for machine, job in zip(machines, jobs, strict=True)
+        )
+
+
+def _room(machine: _Machine, job: _Job, product: str) -> str:
+    """max_production's note on a machine: full, or its room and the job on it."""
+    if machine.free == 0 and not machine.view.broken:
+        return f"{machine.config.name} is full."
+    return f"{machine.config.name} has room for {machine.free}: {job.describe(machine, product)}."
 
 
 class MatchForecast(_ProductByProduct):
@@ -250,41 +311,48 @@ class MatchForecast(_ProductByProduct):
     over); the jobs that finish at R are added last.
 
     The rule starts the forecast demand for R less that surplus, if positive,
-    so never more than the forecast demand for R. It cuts the job to the
-    machine's free capacity. Job spending never takes the cash below the
-    machine's repair cost, which it keeps in reserve. If the machine is worn
-    out or the job would wear it out (wear at least its health), the rule
-    repairs it first, provided the cash then still pays for the reserve and a
-    unit; otherwise it cuts the job to the wear the health covers with some
-    left. A machine that has broken down is repaired whenever the cash pays
-    for the repair, even with nothing to start. With no forecast for R (a
-    horizon shorter than the job), it starts nothing.
+    so never more than the forecast demand for R, on the machines that make
+    the product, in the order the module's docstring gives, each up to its
+    free capacity. Units started on a machine that changes over are ready
+    its changeover time after R; the rule doesn't plan for that. On each
+    machine, job spending never takes the cash below the machine's repair
+    cost, which it keeps in reserve. If the machine is worn out or the job
+    would wear it out (wear at least its health), the rule repairs it first,
+    provided the cash then still pays for the reserve and a unit; otherwise
+    it cuts the job to the wear the health covers with some left. A machine
+    that has broken down is repaired whenever the cash pays for the repair,
+    even with nothing to start. With no forecast for R (a horizon shorter
+    than the job), it starts nothing.
     """
 
     name = "match_forecast"
 
-    def _job(
+    def _jobs(
         self,
         snapshot: Snapshot,
         forecast: Forecast,
         product: ProductConfig,
-        machine: _Machine,
+        machines: list[_Machine],
         cash: float,
-    ) -> tuple[_Job, str]:
+    ) -> tuple[list[_Job], str]:
         ready = snapshot.tick + product.job_duration
         point = forecast.get(ready, {}).get(product.name)
         if point is None:
-            job = _plan(machine, 0, product.unit_cost, cash, careful=True)
-            repaired = f" Repaired {machine.config.name}." if job.repair else ""
-            return job, f"No forecast of {product.name} for tick {ready}.{repaired}"
+            jobs = _fill(machines, 0, product.unit_cost, cash, careful=True)
+            repaired = "".join(
+                f" Repaired {machine.config.name}."
+                for machine, job in zip(machines, jobs, strict=True)
+                if job.repair
+            )
+            return jobs, f"No forecast of {product.name} for tick {ready}.{repaired}"
         surplus = _surplus(snapshot, forecast, product.name, ready)
         wanted = max(0, point.demand - surplus)
-        job = _plan(machine, min(wanted, machine.free), product.unit_cost, cash, careful=True)
+        jobs = _fill(machines, wanted, product.unit_cost, cash, careful=True)
         note = (
             f"Tick {ready}: forecast {point.demand} {product.name}, {surplus} already covered, "
             f"{wanted} wanted: "
         )
-        return job, note + job.describe(machine, product.name) + "."
+        return jobs, note + _described(machines, jobs, product.name) + "."
 
 
 def _surplus(snapshot: Snapshot, forecast: Forecast, product: str, ready: int) -> int:

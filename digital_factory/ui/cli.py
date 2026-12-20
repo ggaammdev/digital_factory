@@ -147,7 +147,7 @@ def main() -> None:
     tools = PlantTools(plant)
 
     # 3. Load System Instruction
-    system_instruction = load_system_instruction(plant.rules_text())
+    system_instruction = load_system_instruction(plant)
 
     # 4. Initialize Agent, which records its decisions in factory.db too
     agent = FactoryAgent(tools, system_instruction, decisions=DecisionLog(DB_PATH))
