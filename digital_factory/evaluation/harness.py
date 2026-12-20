@@ -20,6 +20,9 @@ to the last tick, so its costs accrue as they do for a rule.
 
 A run on Claude is billed. It needs `paid`, the budget guard must allow it,
 and its cost goes to the ledger however the run ends.
+
+A run longer than the config's demand (a demand file ends at its last row)
+fails at start, before anything is written or billed.
 """
 
 import json
@@ -43,6 +46,7 @@ from digital_factory.evaluation import budget
 from digital_factory.evaluation.metrics import compute
 from digital_factory.evaluation.runner import run_policy
 from digital_factory.plant.config import PlantConfig
+from digital_factory.plant.demand import demand_source
 from digital_factory.plant.emulated import EmulatedPlant
 from digital_factory.plant.history import History
 from digital_factory.policies.rules import POLICIES
@@ -68,6 +72,10 @@ class RunSpec:
 
     def folder(self, runs_dir: Path, who: str) -> Path:
         return runs_dir / f"{self.config.name}__{who}__seed{self.seed}"
+
+    def check(self) -> None:
+        """Raise DemandError, saying why, if the config's demand ends before the run would."""
+        demand_source(self.config, self.seed).check_run(0, self.ticks)
 
 
 @dataclass(frozen=True)
@@ -112,6 +120,7 @@ class Progress:
 
 def run_rule(spec: RunSpec, rule: str, runs_dir: Path = RUNS_DIR) -> Outcome:
     """Run the benchmark rule `rule` (a name in POLICIES), unless that run is done."""
+    spec.check()
     who = f"rule-{rule}"
     folder = spec.folder(runs_dir, who)
     if (done := _finished(folder)) is not None:
@@ -151,6 +160,7 @@ def run_agent(
     budget guard allows it, and its cost goes to the ledger in `runs_dir`
     whatever happens.
     """
+    spec.check()
     who = f"agent-{model}"
     folder = spec.folder(runs_dir, who)
     if (done := _finished(folder)) is not None:

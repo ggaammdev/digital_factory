@@ -1,4 +1,4 @@
-"""The emulated plant's rules in words, written from its config.
+"""The emulated plant's rules in words, written from its config and its demand.
 
 This is what Claude is told about how the plant works (`Plant.rules_text()`,
 which the system instruction includes), so it states the numbers the
@@ -14,19 +14,24 @@ from digital_factory.plant.config import (
     plain_number,
     plural,
 )
+from digital_factory.plant.demand import CsvDemand, DemandSource
 
 DAY_TICKS = 24  # a tick is about an hour
 
 
-def rules_text(config: PlantConfig) -> str:
-    """The plant's rules, a paragraph each: production, sales, running costs, market, wear."""
+def rules_text(config: PlantConfig, demand: DemandSource) -> str:
+    """The plant's rules, a paragraph each: production, sales, running costs, market, wear.
+
+    The market paragraph describes the product's cycle, or for demand
+    replayed from a file, the file's span and ranges.
+    """
     product, machine = config.products[0], config.machines[0]
     return "\n\n".join(
         (
             _production(product, machine),
             _sales(product),
             _running_costs(config),
-            _market(config, product),
+            _market(config, product, demand),
             _wear(machine),
         )
     )
@@ -59,7 +64,20 @@ def _running_costs(config: PlantConfig) -> str:
     )
 
 
-def _market(config: PlantConfig, product: ProductConfig) -> str:
+def _market(config: PlantConfig, product: ProductConfig, demand: DemandSource) -> str:
+    if isinstance(demand, CsvDemand):
+        opening = _replayed(demand, product.name)
+    else:
+        opening = _cycle(product)
+    return (
+        f"{opening} The forecast covers the next "
+        f"{plural(config.forecast_horizon, 'tick')} and includes some random noise. Units "
+        f"started now are ready to sell {plural(product.job_duration, 'tick')} from now, so the "
+        "later part of the forecast is what they will sell into."
+    )
+
+
+def _cycle(product: ProductConfig) -> str:
     d = product.demand
     cycle = "a daily cycle" if d.cycle_ticks == DAY_TICKS else "a cycle"
     spread = d.price_swing + d.price_noise
@@ -68,10 +86,19 @@ def _market(config: PlantConfig, product: ProductConfig) -> str:
         f"together: demand between about {max(0, d.base - d.swing - d.noise)} and "
         f"{d.base + d.swing + d.noise} units per tick, the price roughly between "
         f"{dollars(d.base_price - spread)} and {dollars(d.base_price + spread)}, around "
-        f"{dollars(d.base_price)}. The forecast covers the next "
-        f"{plural(config.forecast_horizon, 'tick')} and includes some random noise. Units "
-        f"started now are ready to sell {plural(product.job_duration, 'tick')} from now, so the "
-        "later part of the forecast is what they will sell into."
+        f"{dollars(d.base_price)}."
+    )
+
+
+def _replayed(demand: CsvDemand, product: str) -> str:
+    points = [ticks[product] for ticks in demand.points.values()]
+    units = [point.demand for point in points]
+    prices = [point.price for point in points]
+    return (
+        f"Demand and price are replayed from a file that ends at tick {demand.last_tick}: "
+        f"demand between {min(units)} and {max(units)} units per tick, the price between "
+        f"{dollars(min(prices))} and {dollars(max(prices))}. The plant can't run past that "
+        "tick, and the forecast doesn't reach beyond it."
     )
 
 

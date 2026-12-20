@@ -14,6 +14,7 @@ from digital_factory.agent.control import (
 from digital_factory.agent.tools import PlantTools
 from digital_factory.decision_log import DecisionLog
 from digital_factory.plant.config import DEFAULT_CONFIG_PATH, ConfigError, load
+from digital_factory.plant.demand import DemandError, demand_source
 from digital_factory.plant.emulated import EmulatedPlant
 from digital_factory.plant.history import History
 
@@ -43,7 +44,15 @@ def run_autopilot(agent: FactoryAgent, ticks: int, user_id: str, session_id: str
     middle of a turn could leave a tool call without its result in the
     session, which the API would reject on every later request. A second
     Ctrl+C stops at once.
+
+    A run longer than the plant's demand (a demand file ends at its last
+    row) doesn't start.
     """
+    try:
+        agent.tools.plant.check_run(ticks)
+    except ValueError as error:
+        print(f"[Autopilot] Not started: {error}")
+        return
     stop_requested = False
 
     def request_stop(signum: int, frame: FrameType | None) -> None:
@@ -125,7 +134,8 @@ def main() -> None:
         parser.error("--autopilot needs at least 1 tick")
     try:
         config = load(args.config)
-    except ConfigError as error:
+        demand_source(config, seed=0)  # a demand file is read and checked here
+    except (ConfigError, DemandError) as error:
         parser.error(str(error))
 
     print("Initializing Digital Factory...")

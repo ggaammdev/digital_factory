@@ -104,6 +104,13 @@ class Plant(Protocol):
         """Move the plant on by one tick."""
         ...
 
+    def check_run(self, ticks: int) -> None:
+        """Raise ValueError, saying why, if the plant can't run `ticks` more ticks.
+
+        A plant whose demand is replayed from a file ends where the file does.
+        """
+        ...
+
     def status_text(self) -> str:
         """The one-line status Claude and the command line read."""
         ...

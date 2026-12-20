@@ -22,6 +22,7 @@ from digital_factory.evaluation.harness import (
     run_rule,
 )
 from digital_factory.plant.config import DEFAULT_CONFIG_PATH, ConfigError, PlantConfig, load
+from digital_factory.plant.demand import DemandError
 from digital_factory.policies.rules import POLICIES
 
 ROW = "{:<28} {:>4} {:>7} {:>11} {:>7} {:>7} {:>6} {:>8}  {}"
@@ -171,10 +172,20 @@ def show_budget() -> int:
     return 0
 
 
+def _check_run_args(args: argparse.Namespace) -> None:
+    """Stop with a usage error, before any run, if the runs can't be done as asked."""
+    if args.ticks < 1:
+        _parser().error("--ticks needs at least 1 tick")
+    try:
+        RunSpec(args.config, args.seeds[0], args.ticks).check()
+    except DemandError as error:
+        _parser().error(str(error))
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     args = _parser().parse_args(argv)
-    if args.command == "run" and args.ticks < 1:
-        _parser().error("--ticks needs at least 1 tick")
+    if args.command == "run":
+        _check_run_args(args)
     # The plant's and the agent's progress messages would bury the table.
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s: %(message)s")
     sys.exit(run(args) if args.command == "run" else show_budget())

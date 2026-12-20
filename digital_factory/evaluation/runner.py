@@ -39,8 +39,10 @@ def run_policy(
 ) -> Snapshot:
     """Let `policy` run `plant` for `ticks` ticks, recording each decision in `decisions`.
 
-    Returns the plant's state after the last tick.
+    Returns the plant's state after the last tick. Raises ValueError before
+    the first tick if the plant can't run that long (`Plant.check_run`).
     """
+    plant.check_run(ticks)
     for _ in range(ticks):
         rule_tick(plant, policy, decisions)
     return plant.snapshot()

@@ -1,19 +1,17 @@
 import logging
-import math
 import os
-import random
 from datetime import datetime
 from typing import Any, Dict, List
 
 from digital_factory.plant.config import (
     DEFAULT_CONFIG_PATH,
-    DemandConfig,
     MachineConfig,
     PlantConfig,
     ProductConfig,
     load,
     plain_number,
 )
+from digital_factory.plant.demand import DemandSource, demand_source
 from digital_factory.plant.history import History
 from digital_factory.plant.interface import (
     ACTION_KINDS,
@@ -48,6 +46,10 @@ class EmulatedPlant:
     Its numbers come from its config (`configs/simple.toml` by default). It
     runs one machine and one product for now.
 
+    Its demand comes from the source its config names (`plant/demand.py`):
+    each product's daily cycle and noise, or a file replayed tick by tick,
+    which ends at its last row (`check_run` says whether a run fits).
+
     Its seed fixes everything random about it: the same seed gives the same
     demand and prices, however often anyone asks for a forecast. Given no
     seed, it takes one from `os.urandom` and keeps it in `seed`.
@@ -67,6 +69,7 @@ class EmulatedPlant:
             raise ValueError("The emulated plant runs exactly one product and one machine.")
         self.product: ProductConfig = self.config.products[0]
         self.machine: MachineConfig = self.config.machines[0]
+        self.demand: DemandSource = demand_source(self.config, self.seed)
 
         # --- Core State Variables ---
         self.inventory = 0  # Finished units in stock, not yet sold
@@ -217,30 +220,26 @@ class EmulatedPlant:
 
     # --- 4. Market Logic (Dynamic) ---
     def _market(self, product: ProductConfig, tick: int) -> MarketPoint:
-        """What the market actually does for a product at a tick.
+        """What the market actually does for a product at a tick, from the demand source.
 
-        Its noise comes from a generator of its own, seeded with the plant's
-        seed, the product and the tick, so it is the same whenever it is drawn.
+        It is the same whenever it is asked for, so asking never changes it.
         """
-        rng = random.Random(f"{self.seed}:actual:{product.name}:{tick}")
-        return _market_point(product.demand, tick, rng)
-
-    def _forecast_point(self, product: ProductConfig, for_tick: int) -> MarketPoint:
-        """The forecast made now for a product at a later tick.
-
-        It has noise of its own, so a forecast and what the market actually
-        does at that tick differ a little, like a real forecast. The noise
-        depends on the tick it is made at, so asking twice in a tick gives the
-        same forecast, and asking never changes what the market does.
-        """
-        rng = random.Random(f"{self.seed}:forecast:{product.name}:{self.factory_clock}:{for_tick}")
-        return _market_point(product.demand, for_tick, rng)
+        return self.demand.actual(tick)[product.name]
 
     def forecast(self) -> dict[int, dict[str, MarketPoint]]:
-        """Forecast demand (units buyers will take) and unit price for the coming ticks."""
+        """Forecast demand (units buyers will take) and unit price for the coming ticks.
+
+        A forecast differs a little from what the market will do, like a real
+        one, and asking twice in a tick gives the same numbers. Demand replayed
+        from a file has no forecast past the file's last tick.
+        """
         ticks = range(self.factory_clock + 1, self.factory_clock + self.config.forecast_horizon + 1)
-        products = self.config.products
-        return {tick: {p.name: self._forecast_point(p, tick) for p in products} for tick in ticks}
+        forecasts = {tick: self.demand.forecast(self.factory_clock, tick) for tick in ticks}
+        return {tick: points for tick, points in forecasts.items() if points}
+
+    def check_run(self, ticks: int) -> None:
+        """Raise DemandError (a ValueError) if the demand ends before `ticks` more ticks."""
+        self.demand.check_run(self.factory_clock, ticks)
 
     # --- Core Simulation Loop ---
     def tick(self) -> None:
@@ -248,7 +247,11 @@ class EmulatedPlant:
         Advances the simulation by one time step: jobs progress, finished units
         go into stock, stock sells up to this tick's demand, costs are paid,
         and the state is logged.
+
+        Past the end of demand replayed from a file it raises DemandError and
+        changes nothing.
         """
+        market = self._market(self.product, self.factory_clock + 1)
         self.factory_clock += 1
 
         # Finished jobs put their units into stock.
@@ -264,7 +267,6 @@ class EmulatedPlant:
 
         # Buyers take what they want this tick, as far as the stock goes; the
         # rest of the demand is lost.
-        market = self._market(self.product, self.factory_clock)
         sold = min(self.inventory, market.demand)
         revenue = round(sold * market.price, 2)
         self.inventory -= sold
@@ -356,20 +358,11 @@ class EmulatedPlant:
         }
 
     def rules_text(self) -> str:
-        """How the plant works, in words, with the numbers of its config."""
-        return rules_text(self.config)
+        """How the plant works, in words, with the numbers of its config and its demand."""
+        return rules_text(self.config, self.demand)
 
     def log_issue(self, category: str, description: str) -> str:
         """Logs an issue."""
         entry = f"[{category}] {description}"
         self.logger.warning(entry)
         return "LOGGED"
-
-
-def _market_point(demand: DemandConfig, tick: int, rng: random.Random) -> MarketPoint:
-    """Demand and price at a tick: the daily cycle plus noise drawn from `rng`."""
-    cycle = math.sin((tick - demand.phase) * (2 * math.pi / demand.cycle_ticks))
-    units = round(demand.base + cycle * demand.swing + rng.randint(-demand.noise, demand.noise))
-    noise = rng.uniform(-demand.price_noise, demand.price_noise)
-    price = demand.base_price + cycle * demand.price_swing + noise
-    return MarketPoint(demand=max(0, units), price=round(price, 2))

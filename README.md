@@ -8,7 +8,7 @@ Today the loop runs against an **emulated plant**: a simulated factory that stan
 
 - **Control logic**: Claude (Opus 5.5 by default) through LangChain, running as a LangGraph tool-calling loop. It acts as the plant's operational policy: what to produce, when to repair, which shift to run.
 - **Emulated plant**: A Python simulation of a factory (the state engine), with a production line of limited capacity, sales limited by each hour's demand, unsold stock, and running costs every tick. It enforces the plant's hard constraints (cash, line capacity, machine health): a decision the plant couldn't carry out is refused, not applied.
-- **Demand profile**: Market demand and prices follow a daily cycle, with noise; the agent sees an 8-tick forecast. A seed fixes the noise: the same seed gives the same demand and prices, however often anyone reads the forecast.
+- **Demand profile**: Market demand and prices follow a daily cycle, with noise, or are replayed from a CSV file; the agent sees an 8-tick forecast. A seed fixes the noise: the same seed gives the same demand and prices, however often anyone reads the forecast.
 - **State feed and write-back path**: The agent reaches the plant only through 8 tools. Three read its state (status, financials, forecast), four send control signals (start or cancel a job, repair the machine, change shift), and one records a request it can't carry out.
 - **Closed-loop control (autopilot)**: Claude runs the factory on its own, one decision cycle per tick, for a set number of ticks, and leaves a one-sentence note each tick as a decision log. As a fallback, the run ends early and control returns to you if you stop it, if a turn fails or is refused, or once the factory can do nothing more (no job running and too little cash to start one or repair the machine).
 - **Supervised mode (chat)**: A person directs the agent turn by turn: asks for specific actions, questions its decisions, or overrides them. This is the mode for demonstrations, testing and oversight.
@@ -48,6 +48,25 @@ These numbers make the sensible strategy a modest one. In runs of the fixed-rule
 
 ```bash
 python -m digital_factory.evaluation run --config configs/simple.toml --who rules --seeds 0-19 --ticks 72
+```
+
+## Replaying demand from a file
+
+Instead of the synthetic daily cycle, a plant can replay demand and prices from a CSV file. This is where a plant's own demand data would connect. Set the config's `[demand]` table to:
+
+```toml
+[demand]
+source = "csv"
+path = "demand/sample_week.csv"  # relative to the config file
+forecast_noise = { demand = 1, price = 5.0 }
+```
+
+The file has the columns `tick,product,demand,price` and one row per product for every tick from 1 to its last. Each tick's demand and price are exactly the file's. The forecast is the file's coming rows, each off by up to `forecast_noise` either way (units and dollars), drawn from the plant's seed. Each product still needs its `[products.demand]` table: its `base_price` is the typical price that the financials report. A plant can't run past the file's last tick, and a run longer than the file fails at start, with a message that says so.
+
+`configs/demand/sample_week.csv` is a synthetic week, 168 ticks for the simple plant's `unit`: its daily cycle, half the demand on the last two days, and a spike of demand at ticks 79 to 81. The data is made up; no company's records are in it. `scripts/make_sample_demand.py` wrote it from a fixed seed, and running the script again reproduces it byte for byte:
+
+```bash
+python scripts/make_sample_demand.py
 ```
 
 ## From emulated plant to digital twin
@@ -143,6 +162,7 @@ The code is in the `digital_factory` package:
 
 - `digital_factory/plant/interface.py`: The plant interface the agent and the UI use: snapshots, forecasts, actions and their results.
 - `digital_factory/plant/config.py`: The plant's numbers: its products, machines and costs, read from a TOML file in `configs/`.
+- `digital_factory/plant/demand.py`: Where demand comes from: the synthetic daily cycle, or a CSV file replayed tick by tick.
 - `digital_factory/plant/rules_text.py`: The plant's rules in words, written from its config, for the system instruction.
 - `digital_factory/plant/emulated.py`: The emulated plant: the factory simulation and its rules.
 - `digital_factory/plant/history.py`: The plant's history: its state, sales and jobs per tick, and the run's seed, in a SQLite file.
@@ -153,6 +173,7 @@ The code is in the `digital_factory` package:
 - `digital_factory/ui/cli.py`: The command-line interface, run with `python -m digital_factory`.
 - `app.py`: A small launcher for the chat UI, for `streamlit run app.py`.
 - `configs/simple.toml`: The simple plant's config.
+- `configs/demand/sample_week.csv`: A synthetic week of demand to replay, written by `scripts/make_sample_demand.py`.
 
 The tests are in `tests/`:
 

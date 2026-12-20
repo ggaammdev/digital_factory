@@ -187,11 +187,13 @@ def queue_prompt(text: str | None = None) -> None:
 
 
 def start_autopilot() -> None:
-    st.session_state.autopilot = {
-        "step": 0,
-        "total": int(st.session_state.autopilot_ticks),
-        "stop": False,
-    }
+    total = int(st.session_state.autopilot_ticks)
+    try:
+        st.session_state.plant.check_run(total)  # demand from a file ends at its last row
+    except ValueError as error:
+        st.session_state.autopilot_result = f"Not started: {error}"
+        return
+    st.session_state.autopilot = {"step": 0, "total": total, "stop": False}
     st.session_state.autopilot_result = None
 
 

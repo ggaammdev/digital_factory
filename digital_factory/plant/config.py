@@ -4,6 +4,10 @@ A config is plain, frozen data, read from a TOML file by `load`; its fields
 carry the names of the file's keys. It holds lists of products and machines,
 so a plant with several of each needs no new shape. `configs/simple.toml` is
 the simple plant: one product, `unit`, made on one machine, `line`.
+
+Its `[demand]` table says where demand comes from: "synthetic", each
+product's own cycle and noise, or "csv", a file replayed tick by tick (see
+`plant/demand.py`), whose path is relative to the config file.
 """
 
 import math
@@ -18,7 +22,7 @@ from typing import Any
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parents[2] / "configs" / "simple.toml"
 
 SHIFTS = ("DAY", "NIGHT")
-DEMAND_SOURCES = ("synthetic",)
+DEMAND_SOURCES = ("synthetic", "csv")
 
 
 class ConfigError(ValueError):
@@ -74,10 +78,25 @@ class MachineConfig:
 
 
 @dataclass(frozen=True)
+class ForecastNoise:
+    """The most a forecast of replayed demand is off, either way: units and $ of price."""
+
+    demand: int
+    price: float
+
+
+@dataclass(frozen=True)
 class DemandSourceConfig:
-    """Where demand comes from: "synthetic" is each product's own cycle and noise."""
+    """Where demand comes from.
+
+    "synthetic" is each product's own cycle and noise, and has no other key.
+    "csv" replays the file at `path` (absolute once loaded), and its forecast
+    adds up to `forecast_noise` to the file's later rows.
+    """
 
     source: str
+    path: Path | None = None
+    forecast_noise: ForecastNoise | None = None
 
 
 @dataclass(frozen=True)
@@ -120,7 +139,7 @@ def load(path: str | os.PathLike[str]) -> PlantConfig:
     """
     try:
         with open(path, "rb") as f:
-            return _plant(tomllib.load(f))
+            return _plant(tomllib.load(f), Path(path).parent)
     except (OSError, tomllib.TOMLDecodeError, ConfigError) as error:
         reason = error.strerror if isinstance(error, OSError) and error.strerror else error
         raise ConfigError(f"{path}: {reason}") from error
@@ -201,7 +220,7 @@ class _Table:
         return [_Table(item, f"{self.name(key)}[{i}]", keys) for i, item in enumerate(items)]
 
 
-def _plant(data: dict[str, Any]) -> PlantConfig:
+def _plant(data: dict[str, Any], folder: Path) -> PlantConfig:
     table = _Table(data, "", _keys(PlantConfig))
     products = tuple(_product(t) for t in table.tables("products", _keys(ProductConfig)))
     names = _unique_names(products, "products")
@@ -214,7 +233,7 @@ def _plant(data: dict[str, Any]) -> PlantConfig:
         forecast_horizon=table.whole("forecast_horizon"),
         products=products,
         machines=machines,
-        demand=_demand_source(table.table("demand", _keys(DemandSourceConfig))),
+        demand=_demand_source(table.data["demand"], table.name("demand"), folder),
     )
 
 
@@ -270,10 +289,26 @@ def _machine(table: _Table, products: list[str]) -> MachineConfig:
     )
 
 
-def _demand_source(table: _Table) -> DemandSourceConfig:
+def _demand_source(data: Any, where: str, folder: Path) -> DemandSourceConfig:
+    """The [demand] table: `source` alone, or for "csv" also `path` and `forecast_noise`."""
+    csv = isinstance(data, dict) and data.get("source") == "csv"
+    table = _Table(data, where, _keys(DemandSourceConfig) if csv else ("source",))
     source = table.text("source")
     if source not in DEMAND_SOURCES:
         raise ConfigError(
             f"{table.name('source')!r} must be one of {DEMAND_SOURCES}, not {source!r}."
         )
-    return DemandSourceConfig(source=source)
+    if not csv:
+        return DemandSourceConfig(source=source)
+    path = (folder / table.text("path")).resolve()
+    if not path.is_file():
+        raise ConfigError(f"{table.name('path')!r} names no file: {path}")
+    noise = table.table("forecast_noise", _keys(ForecastNoise))
+    return DemandSourceConfig(
+        source=source,
+        path=path,
+        forecast_noise=ForecastNoise(
+            demand=noise.whole("demand", zero=True),
+            price=noise.number("price", zero=True),
+        ),
+    )
