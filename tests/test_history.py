@@ -37,7 +37,15 @@ class TestHistory(unittest.TestCase):
 
         self.assertEqual(schema_version(self.path), SCHEMA_VERSION)
         self.assertEqual(
-            tables(self.path), {"factory_history", "job_history", "sales_history", "run_info"}
+            tables(self.path),
+            {
+                "factory_history",
+                "job_history",
+                "sales_history",
+                "product_history",
+                "machine_history",
+                "run_info",
+            },
         )
 
     def test_a_file_of_another_version_is_renamed_and_a_new_one_started(self):
@@ -69,7 +77,7 @@ class TestHistory(unittest.TestCase):
         self.assertEqual((info["seed"], info["config"]), ("42", "simple"))
         self.assertRegex(info["started_at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d")
         self.assertEqual((info["starting_cash"], info["capacity"]), ("5000.0", "30"))
-        self.assertEqual(SCHEMA_VERSION, 3)
+        self.assertEqual(SCHEMA_VERSION, 4)
 
     def test_a_plant_without_a_history_writes_nothing(self):
         cwd = os.getcwd()

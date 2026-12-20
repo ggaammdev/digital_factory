@@ -1,9 +1,11 @@
 """The numbers that define a plant: its products, its machines and its costs.
 
 A config is plain, frozen data, read from a TOML file by `load`; its fields
-carry the names of the file's keys. It holds lists of products and machines,
-so a plant with several of each needs no new shape. `configs/simple.toml` is
-the simple plant: one product, `unit`, made on one machine, `line`.
+carry the names of the file's keys. It holds lists of products and machines:
+each product has its own costs, job duration and market, each machine its
+own capacity, wear, repair cost, changeover time and the products it makes.
+`configs/simple.toml` is the simple plant: one product, `unit`, made on one
+machine, `line`.
 
 Its `[demand]` table says where demand comes from: "synthetic", each
 product's own cycle and noise, or "csv", a file replayed tick by tick (see
@@ -109,6 +111,16 @@ class PlantConfig:
     machines: tuple[MachineConfig, ...]
     demand: DemandSourceConfig
 
+    @property
+    def one_of_each(self) -> bool:
+        """Whether the plant has one product and one machine, as the simple plant does.
+
+        Such a plant is described without naming either: its tools take no
+        product or machine, and its status, financials and rules speak of
+        "the line" and "the machine".
+        """
+        return len(self.products) == 1 and len(self.machines) == 1
+
 
 def plain_number(value: float) -> int | float:
     """A number as people write it: 200.0 as 200, 202.5 as it is.
@@ -127,6 +139,12 @@ def dollars(amount: float) -> str:
 def plural(number: float, noun: str) -> str:
     """A number of things in words: '1 tick', '5 ticks', '1.6 health points'."""
     return f"{plain_number(number)} {noun}{'' if number == 1 else 's'}"
+
+
+def names(items: Iterable[str]) -> str:
+    """Names in words: 'A', 'A and B', 'A, B and C'."""
+    items = list(items)
+    return items[0] if len(items) == 1 else f"{', '.join(items[:-1])} and {items[-1]}"
 
 
 def load(path: str | os.PathLike[str]) -> PlantConfig:

@@ -2,8 +2,9 @@
 
 This is what Claude is told about how the plant works (`Plant.rules_text()`,
 which the system instruction includes), so it states the numbers the
-emulated plant uses. Like the emulated plant, it covers one machine and one
-product for now.
+emulated plant uses. A plant with one product and one machine is described
+as one production line, naming neither; any other names each product and
+each machine with its own numbers.
 """
 
 from digital_factory.plant.config import (
@@ -11,6 +12,7 @@ from digital_factory.plant.config import (
     PlantConfig,
     ProductConfig,
     dollars,
+    names,
     plain_number,
     plural,
 )
@@ -22,15 +24,25 @@ DAY_TICKS = 24  # a tick is about an hour
 def rules_text(config: PlantConfig, demand: DemandSource) -> str:
     """The plant's rules, a paragraph each: production, sales, running costs, market, wear.
 
-    The market paragraph describes the product's cycle, or for demand
+    The market paragraph describes each product's cycle, or for demand
     replayed from a file, the file's span and ranges.
     """
+    if not config.one_of_each:
+        return "\n\n".join(
+            (
+                _plant_production(config),
+                _plant_sales(config),
+                _running_costs(config, "the machines are"),
+                _plant_market(config, demand),
+                _plant_wear(config),
+            )
+        )
     product, machine = config.products[0], config.machines[0]
     return "\n\n".join(
         (
             _production(product, machine),
             _sales(product),
-            _running_costs(config),
+            _running_costs(config, "the line is"),
             _market(config, product, demand),
             _wear(machine),
         )
@@ -56,10 +68,10 @@ def _sales(product: ProductConfig) -> str:
     )
 
 
-def _running_costs(config: PlantConfig) -> str:
+def _running_costs(config: PlantConfig, busy: str) -> str:
     return (
         f"Running the factory costs {dollars(config.running_cost_per_tick)} per tick for "
-        "wages, power and rent, whether or not the line is busy. An idle factory loses money, "
+        f"wages, power and rent, whether or not {busy} busy. An idle factory loses money, "
         "and cash can fall below zero."
     )
 
@@ -91,14 +103,20 @@ def _cycle(product: ProductConfig) -> str:
 
 
 def _replayed(demand: CsvDemand, product: str) -> str:
+    return (
+        f"Demand and price are replayed from a file that ends at tick {demand.last_tick}: "
+        f"{_replayed_ranges(demand, product)}. The plant can't run past that tick, and the "
+        "forecast doesn't reach beyond it."
+    )
+
+
+def _replayed_ranges(demand: CsvDemand, product: str) -> str:
     points = [ticks[product] for ticks in demand.points.values()]
     units = [point.demand for point in points]
     prices = [point.price for point in points]
     return (
-        f"Demand and price are replayed from a file that ends at tick {demand.last_tick}: "
         f"demand between {min(units)} and {max(units)} units per tick, the price between "
-        f"{dollars(min(prices))} and {dollars(max(prices))}. The plant can't run past that "
-        "tick, and the forecast doesn't reach beyond it."
+        f"{dollars(min(prices))} and {dollars(max(prices))}"
     )
 
 
@@ -109,4 +127,102 @@ def _wear(machine: MachineConfig) -> str:
         f"{plain_number(night)} on the night shift. A job can't start if it would wear the "
         f"machine below 0. A repair costs {dollars(machine.repair_cost)} and restores health "
         "to 100%."
+    )
+
+
+# --- A plant that names its products and machines ---
+
+
+def _plant_production(config: PlantConfig) -> str:
+    products, machines = config.products, config.machines
+    jobs = "; ".join(
+        f"{p.name} {dollars(p.unit_cost)} per unit, finished {plural(p.job_duration, 'tick')} later"
+        for p in products
+    )
+    holds = "; ".join(
+        f"{m.name} makes {names(m.products)} and holds {plural(m.capacity, 'unit')}"
+        for m in machines
+    )
+    return (
+        f"The factory has {plural(len(machines), 'machine')} and makes "
+        f"{plural(len(products), 'product')}: {names(p.name for p in products)}. A job makes one "
+        "product on one machine, so starting a job names both, and a repair names its machine. "
+        "Starting a job costs the product's materials per unit, paid up front, and its units are "
+        f"finished after the product's job duration: {jobs}. Each machine makes only the "
+        "products listed for it and holds at most its capacity in production at once, across "
+        f"its jobs: {holds}. {_changeovers(config)}Cancelling a job does not refund its cost."
+    )
+
+
+def _changeovers(config: PlantConfig) -> str:
+    """The changeover sentence, if any machine that makes several products has one."""
+    times = [
+        f"{plural(m.changeover_ticks, 'tick')} on {m.name}"
+        for m in config.machines
+        if m.changeover_ticks and len(m.products) > 1
+    ]
+    if not times:
+        return ""
+    return (
+        "When a machine starts a job for another product than its last job made, the job takes "
+        f"longer by the machine's changeover time: {names(times)}. "
+    )
+
+
+def _plant_sales(config: PlantConfig) -> str:
+    storage = ", ".join(f"{dollars(p.holding_cost_per_tick)} for {p.name}" for p in config.products)
+    return (
+        "Finished units go into their product's stock. Each tick, buyers take up to that tick's "
+        "demand for each product from its stock, at that tick's price. Demand that the stock "
+        "can't meet is lost, and units left unsold stay in stock at a storage cost per unit per "
+        f"tick: {storage}."
+    )
+
+
+def _plant_market(config: PlantConfig, demand: DemandSource) -> str:
+    if isinstance(demand, CsvDemand):
+        ranges = " ".join(f"{p.name}: {_replayed_ranges(demand, p.name)}." for p in config.products)
+        opening = (
+            "Each product's demand and price are replayed from a file that ends at tick "
+            f"{demand.last_tick}. {ranges} The plant can't run past that tick, and the forecast "
+            "doesn't reach beyond it."
+        )
+    else:
+        cycles = " ".join(_product_cycle(p) for p in config.products)
+        opening = f"Each product's demand and price rise and fall together. {cycles}"
+    ready = ", ".join(f"{plural(p.job_duration, 'tick')} for {p.name}" for p in config.products)
+    return (
+        f"{opening} The forecast covers the next {plural(config.forecast_horizon, 'tick')} "
+        "and includes some random noise. Units started now are ready to sell after the "
+        f"product's job duration ({ready}, plus any changeover), so the later part of the "
+        "forecast is what they will sell into."
+    )
+
+
+def _product_cycle(product: ProductConfig) -> str:
+    d = product.demand
+    cycle = "a daily cycle" if d.cycle_ticks == DAY_TICKS else "a cycle"
+    spread = d.price_swing + d.price_noise
+    peak = round((d.phase + d.cycle_ticks / 4) % d.cycle_ticks)
+    return (
+        f"{product.name}: demand between about {max(0, d.base - d.swing - d.noise)} and "
+        f"{d.base + d.swing + d.noise} units per tick, the price roughly between "
+        f"{dollars(d.base_price - spread)} and {dollars(d.base_price + spread)}, around "
+        f"{dollars(d.base_price)}, on {cycle} of {plural(d.cycle_ticks, 'tick')} that peaks "
+        f"around tick {peak}."
+    )
+
+
+def _plant_wear(config: PlantConfig) -> str:
+    wear = ", ".join(
+        f"{m.name} {plain_number(m.wear_per_unit['DAY'])} and "
+        f"{plain_number(m.wear_per_unit['NIGHT'])}"
+        for m in config.machines
+    )
+    repairs = ", ".join(f"{dollars(m.repair_cost)} for {m.name}" for m in config.machines)
+    return (
+        "Every unit started wears its machine, by so many health points on the day shift and "
+        f"on the night shift: {wear}. The shift is the same for the whole plant. A job can't "
+        "start if it would wear its machine below 0. A repair restores a machine's health to "
+        f"100% and costs {repairs}."
     )

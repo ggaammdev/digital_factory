@@ -2,9 +2,12 @@
 
 The plant simulates; `History` stores. A plant given no history writes
 nothing, so a throwaway copy of a plant can run without touching the file.
-Besides the ticks, the file holds what defines the run (`run_info`): the
-plant's seed, its config's name, when it started, and its starting cash and
-capacity, which the operational metrics need besides the ticks.
+Each tick has the plant's totals (`factory_history`, `sales_history`), a
+row per product (`product_history`) and a row per machine
+(`machine_history`). Besides the ticks, the file holds what defines the run
+(`run_info`): the plant's seed, its config's name, when it started, and its
+starting cash and capacity, which the operational metrics need besides the
+ticks.
 
 The file carries a schema version in `PRAGMA user_version`. A file written
 with another version is not changed or deleted: it is renamed to
@@ -20,12 +23,21 @@ import sqlite3
 from collections.abc import Iterator, Mapping
 from contextlib import closing, contextmanager
 
-from digital_factory.plant.interface import Snapshot
+from digital_factory.plant.interface import (
+    MACHINE_WORK,
+    PRODUCT_SALES,
+    Snapshot,
+    machine_work,
+    product_sales,
+)
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 TABLES = (
-    # The plant's state at the end of each tick.
+    # The plant's state at the end of each tick. `inventory` is the stock of
+    # every product and `units_in_production` the units on every machine;
+    # `machine_health` is the health of a plant's one machine (NULL with
+    # several: see machine_history).
     """
     CREATE TABLE IF NOT EXISTS factory_history (
         tick INTEGER PRIMARY KEY,
@@ -50,7 +62,9 @@ TABLES = (
     )
     """,
     # What each tick's market wanted, what was finished and sold, and what the
-    # tick cost. Repairs are those made since the previous tick.
+    # tick cost, over every product. `price` is the price of a plant's one
+    # product (NULL with several: see product_history). Repairs are those
+    # made since the previous tick.
     """
     CREATE TABLE IF NOT EXISTS sales_history (
         tick INTEGER PRIMARY KEY,
@@ -63,6 +77,40 @@ TABLES = (
         units_finished INTEGER,
         repairs INTEGER,
         repair_cost REAL
+    )
+    """,
+    # Each product's market, sales and storage in each tick, and its stock at
+    # the tick's end.
+    """
+    CREATE TABLE IF NOT EXISTS product_history (
+        tick INTEGER,
+        product TEXT,
+        demand INTEGER,
+        price REAL,
+        units_sold INTEGER,
+        revenue REAL,
+        holding_cost REAL,
+        units_finished INTEGER,
+        stock INTEGER,
+        PRIMARY KEY (tick, product)
+    )
+    """,
+    # Each machine's state at the end of each tick, and what it did in the
+    # tick: units finished on it, and the repairs and changeovers since the
+    # previous tick.
+    """
+    CREATE TABLE IF NOT EXISTS machine_history (
+        tick INTEGER,
+        machine TEXT,
+        health REAL,
+        units_in_production INTEGER,
+        broken INTEGER,
+        capacity INTEGER,
+        units_finished INTEGER,
+        repairs INTEGER,
+        repair_cost REAL,
+        changeovers INTEGER,
+        PRIMARY KEY (tick, machine)
     )
     """,
     # What defines the run: its seed, its config's name, when it started, its
@@ -95,6 +143,16 @@ SALES_COLUMNS = (
     "units_finished",
     "repairs",
     "repair_cost",
+)
+PRODUCT_COLUMNS = ("tick", "product", *PRODUCT_SALES, "stock")
+MACHINE_COLUMNS = (
+    "tick",
+    "machine",
+    "health",
+    "units_in_production",
+    "broken",
+    "capacity",
+    *MACHINE_WORK,
 )
 
 logger = logging.getLogger(__name__)
@@ -192,24 +250,21 @@ class History:
     def log_state(self, snapshot: Snapshot) -> None:
         """Store the plant's state and the sales and costs of the tick that just ended.
 
-        A failed write is logged and doesn't stop the plant.
+        A row of totals, a row per product and a row per machine. A failed
+        write is logged and doesn't stop the plant.
         """
         # Every run restarts the clock at 0, so a tick logged by an earlier
         # run is replaced rather than rejected as a duplicate.
-        state = (
-            snapshot.tick,
-            snapshot.cash,
-            sum(snapshot.stock.values()),
-            snapshot.machines[0].health,  # the plant has one machine for now
-            len(snapshot.jobs),
-            snapshot.shift,
-            sum(machine.in_production for machine in snapshot.machines),
-        )
-        sales = tuple(snapshot.last_tick[key] for key in SALES_COLUMNS)
         try:
             with connection(self.db_path) as conn:
-                conn.execute(_insert("factory_history", STATE_COLUMNS), state)
-                conn.execute(_insert("sales_history", SALES_COLUMNS), sales)
+                conn.execute(_insert("factory_history", STATE_COLUMNS), _state_row(snapshot))
+                conn.execute(_insert("sales_history", SALES_COLUMNS), _sales_row(snapshot))
+                conn.executemany(
+                    _insert("product_history", PRODUCT_COLUMNS), _product_rows(snapshot)
+                )
+                conn.executemany(
+                    _insert("machine_history", MACHINE_COLUMNS), _machine_rows(snapshot)
+                )
         except sqlite3.Error as e:
             logger.error("Failed to log state: %s", e)
 
@@ -229,3 +284,50 @@ class History:
                 )
         except sqlite3.Error as e:
             logger.error("Failed to log job: %s", e)
+
+
+def _state_row(snapshot: Snapshot) -> tuple:
+    machines = snapshot.machines
+    return (
+        snapshot.tick,
+        snapshot.cash,
+        sum(snapshot.stock.values()),
+        machines[0].health if len(machines) == 1 else None,
+        len(snapshot.jobs),
+        snapshot.shift,
+        sum(machine.in_production for machine in machines),
+    )
+
+
+def _sales_row(snapshot: Snapshot) -> tuple:
+    # The tick's totals; with several products there is no one price.
+    last = {"price": None, **snapshot.last_tick}
+    return tuple(last[key] for key in SALES_COLUMNS)
+
+
+def _product_rows(snapshot: Snapshot) -> list[tuple]:
+    return [
+        (
+            snapshot.tick,
+            product,
+            *(sales[key] for key in PRODUCT_SALES),
+            snapshot.stock[product],
+        )
+        for product, sales in product_sales(snapshot).items()
+    ]
+
+
+def _machine_rows(snapshot: Snapshot) -> list[tuple]:
+    work = machine_work(snapshot)
+    return [
+        (
+            snapshot.tick,
+            machine.name,
+            machine.health,
+            machine.in_production,
+            int(machine.broken),
+            machine.capacity,
+            *(work[machine.name][key] for key in MACHINE_WORK),
+        )
+        for machine in snapshot.machines
+    ]

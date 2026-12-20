@@ -17,11 +17,17 @@ from typing import Any, Protocol
 from digital_factory.plant.config import PlantConfig
 
 # The kinds of action a plant accepts, and their arguments:
-#   start_job       order_id: str, qty: int
+#   start_job       order_id: str, qty: int, product: str, machine: str
 #   cancel_job      order_id: str
-#   repair_machine  (none)
+#   repair_machine  machine: str
 #   change_shift    shift: "DAY" or "NIGHT"
+# A plant with one product may be sent no product, and one with one machine
+# no machine; with several, an action that leaves one out is refused.
 ACTION_KINDS = ("start_job", "cancel_job", "repair_machine", "change_shift")
+
+# What the most recent tick sold of each product, and what each machine did.
+PRODUCT_SALES = ("demand", "price", "units_sold", "revenue", "holding_cost", "units_finished")
+MACHINE_WORK = ("units_finished", "repairs", "repair_cost", "changeovers")
 
 
 @dataclass(frozen=True)
@@ -78,7 +84,44 @@ class Snapshot:
     stock: Mapping[str, int]  # product -> finished units not yet sold
     machines: tuple[MachineView, ...]
     jobs: tuple[JobView, ...]
-    last_tick: Mapping[str, Any]  # sales and costs of the most recent tick; empty before it
+    # Sales and costs of the most recent tick; empty before it. Its figures are
+    # the tick's totals. A plant with one product and one machine has no more;
+    # any other also gives them per product under "products" and per machine
+    # under "machines" (see `product_sales` and `machine_work`).
+    last_tick: Mapping[str, Any]
+
+
+def product_sales(snapshot: Snapshot) -> dict[str, dict[str, Any]]:
+    """What the most recent tick sold of each product, by name: the keys of PRODUCT_SALES.
+
+    Empty before the first tick. For a plant with one product and one
+    machine they are the tick's own figures.
+    """
+    last = snapshot.last_tick
+    if not last:
+        return {}
+    if "products" in last:
+        return {name: dict(sales) for name, sales in last["products"].items()}
+    (product,) = snapshot.stock
+    return {product: {key: last[key] for key in PRODUCT_SALES}}
+
+
+def machine_work(snapshot: Snapshot) -> dict[str, dict[str, Any]]:
+    """What each machine did in the most recent tick, by name: the keys of MACHINE_WORK.
+
+    Units finished on it, and the repairs and changeovers since the tick
+    before. Empty before the first tick. For a plant with one product and one
+    machine they are the tick's own figures, with no changeover (a machine
+    that makes one product never changes over).
+    """
+    last = snapshot.last_tick
+    if not last:
+        return {}
+    if "machines" in last:
+        return {name: dict(work) for name, work in last["machines"].items()}
+    (machine,) = snapshot.machines
+    work = {key: last[key] for key in ("units_finished", "repairs", "repair_cost")}
+    return {machine.name: {**work, "changeovers": 0}}
 
 
 class Plant(Protocol):
@@ -115,7 +158,7 @@ class Plant(Protocol):
         """The one-line status Claude and the command line read."""
         ...
 
-    def financials(self) -> dict[str, float]:
+    def financials(self) -> dict[str, Any]:
         """The cash balance and the plant's cost structure."""
         ...
 

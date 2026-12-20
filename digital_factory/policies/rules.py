@@ -7,8 +7,10 @@ keeps its jobs within the plant's limits (free capacity, cash, machine health),
 so in normal operation the plant refuses none of its actions.
 
 Each product is made on the first machine in the config that can make it; the
-simple plant has one product and one machine. Order ids are
-`<rule>-<tick>-<product>`, unique within a run.
+simple plant has one product and one machine. On a plant with several, the
+rules' actions name the product and the machine, but they plan each product
+on its own, so two products that share a machine may ask it for more than it
+holds. Order ids are `<rule>-<tick>-<product>`, unique within a run.
 """
 
 import math
@@ -57,10 +59,16 @@ class _Job:
     repair: bool
     qty: int
 
-    def actions(self, order_id: str) -> list[Action]:
-        actions = [Action("repair_machine", {})] if self.repair else []
+    def actions(
+        self, order_id: str, machine: _Machine, product: str, config: PlantConfig
+    ) -> list[Action]:
+        """The repair and the start, naming the product and the machine if the plant has several."""
+        where = {} if len(config.machines) == 1 else {"machine": machine.config.name}
+        what = {} if len(config.products) == 1 else {"product": product}
+        actions = [Action("repair_machine", where)] if self.repair else []
         if self.qty > 0:
-            actions.append(Action("start_job", {"order_id": order_id, "qty": self.qty}))
+            start = {"order_id": order_id, "qty": self.qty, **what, **where}
+            actions.append(Action("start_job", start))
         return actions
 
     def cost(self, machine: _Machine, product: ProductConfig) -> float:
@@ -147,7 +155,8 @@ class _ProductByProduct:
         for product in config.products:
             machine = _machine_for(snapshot, config, product.name)
             job, note = self._job(snapshot, forecast, product, machine, cash)
-            actions += job.actions(f"{self.name}-{snapshot.tick}-{product.name}")
+            order_id = f"{self.name}-{snapshot.tick}-{product.name}"
+            actions += job.actions(order_id, machine, product.name, config)
             cash -= job.cost(machine, product)
             notes.append(note)
         return Decision(tuple(actions), " ".join(notes))

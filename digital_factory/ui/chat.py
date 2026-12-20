@@ -37,10 +37,10 @@ from digital_factory.agent.control import (
 from digital_factory.agent.tools import PlantTools
 from digital_factory.decision_log import DecisionLog
 from digital_factory.evaluation.metrics import compute
-from digital_factory.plant.config import DEFAULT_CONFIG_PATH, load
+from digital_factory.plant.config import DEFAULT_CONFIG_PATH, PlantConfig, load, plural
 from digital_factory.plant.emulated import EmulatedPlant
 from digital_factory.plant.history import History
-from digital_factory.plant.interface import Snapshot
+from digital_factory.plant.interface import Snapshot, product_sales
 
 # The plant's history and the decision log, in the working directory.
 DB_PATH = "factory.db"
@@ -112,10 +112,16 @@ def signed_money(value: float) -> str:
 def describe_tool(name: str, args: dict) -> str:
     """A short, readable label for a tool call."""
     order = md_literal(args.get("order_id", "?"))
+    product = f" of {md_literal(args['product'])}" if args.get("product") else ""
+    machine = f" on {md_literal(args['machine'])}" if args.get("machine") else ""
     labels = {
-        "start_job": f"Start job {order} · {md_literal(args.get('qty', '?'))} units",
+        "start_job": f"Start job {order} · {md_literal(args.get('qty', '?'))} units"
+        + product
+        + machine,
         "cancel_job": f"Cancel job {order}",
-        "repair_machine": "Repair the machine",
+        "repair_machine": f"Repair {md_literal(args['machine'])}"
+        if args.get("machine")
+        else "Repair the machine",
         "change_shift": "Change shift",
         "get_status": "Check factory status",
         "get_financials": "Check financials",
@@ -443,10 +449,19 @@ def render_live_turn(run: TurnRun) -> None:
         thinking.empty()
 
 
+def job_length(config: PlantConfig) -> str:
+    """How long a job takes, in words: '5 ticks', or '4 to 7 ticks' across products."""
+    durations = [product.job_duration for product in config.products]
+    if min(durations) == max(durations):
+        return plural(durations[0], "tick")
+    return f"{min(durations)} to {max(durations)} ticks"
+
+
 def render_welcome() -> None:
+    length = job_length(st.session_state.plant.config)
     st.markdown(
         "Ask about the factory or tell it what to do. Every message moves the "
-        "clock on one tick (about an hour). A job takes 5 ticks, and then its units "
+        f"clock on one tick (about an hour). A job takes {length}, and then its units "
         "sell as far as demand allows, while running costs are due every tick. "
         "Or start the autopilot in the sidebar, and Claude runs the factory on its own."
     )
@@ -464,7 +479,7 @@ def render_welcome() -> None:
 # --- Sidebar --------------------------------------------------------------------
 
 
-def render_health_meter(health: float, repair_cost: float) -> None:
+def render_health_meter(health: float, repair_cost: float, label: str = "Machine health") -> None:
     colors = theme()
     if health >= HEALTH_WARNING:
         color, icon, status = colors["accent"], "ok", "Running normally"
@@ -487,9 +502,9 @@ def render_health_meter(health: float, repair_cost: float) -> None:
         f"""
         <div style="font-size:0.875rem">
           <div style="display:flex;justify-content:space-between;margin-bottom:6px">
-            <span>Machine health</span><strong>{health:.0f}%</strong>
+            <span>{label}</span><strong>{health:.0f}%</strong>
           </div>
-          <div role="meter" aria-label="Machine health" aria-valuemin="0"
+          <div role="meter" aria-label="{label}" aria-valuemin="0"
                aria-valuemax="100" aria-valuenow="{health:.0f}"
                style="height:8px;border-radius:4px;background:rgba({r},{g},{b},0.22);overflow:hidden">
             <div style="width:{width}%;height:100%;border-radius:4px;background:{color}"></div>
@@ -501,6 +516,30 @@ def render_health_meter(health: float, repair_cost: float) -> None:
         </div>
         """
     )
+
+
+def storage_costs(config: PlantConfig) -> str:
+    """What stock costs to store, in words, for the Stock tile's help."""
+    if len(config.products) == 1:
+        return f"Each costs ${config.products[0].holding_cost_per_tick:g} per tick to store."
+    costs = ", ".join(f"${p.holding_cost_per_tick:g} for {p.name}" for p in config.products)
+    return f"Each unit costs so much per tick to store: {costs}."
+
+
+def last_tick_text(snapshot: Snapshot) -> str:
+    """What the last tick sold and cost, in a sentence (before Markdown escaping)."""
+    last = snapshot.last_tick
+    costs = f"Costs ${last['running_cost'] + last['holding_cost']:,.0f}."
+    if "products" not in last:  # a plant with one product and one machine
+        return (
+            f"Last tick: sold {last['units_sold']} of {last['demand']} units wanted "
+            f"at ${last['price']:,.2f}, for ${last['revenue']:,.0f}. {costs}"
+        )
+    sold = ", ".join(
+        f"{sale['units_sold']} of {sale['demand']} {name} wanted at ${sale['price']:,.2f}"
+        for name, sale in product_sales(snapshot).items()
+    )
+    return f"Last tick: sold {sold}, for ${last['revenue']:,.0f}. {costs}"
 
 
 def percent(value: float | None) -> str:
@@ -533,16 +572,28 @@ def render_metric_tiles(snapshot: Snapshot) -> None:
     )
 
 
-def render_jobs(snapshot: Snapshot) -> None:
+def render_health_meters(snapshot: Snapshot, config: PlantConfig) -> None:
+    """A health meter per machine; a plant with one calls it the machine's."""
+    repair_costs = {machine.name: machine.repair_cost for machine in config.machines}
+    for machine in snapshot.machines:
+        label = "Machine health" if len(snapshot.machines) == 1 else f"{machine.name} health"
+        render_health_meter(machine.health, repair_costs[machine.name], label)
+
+
+def render_jobs(snapshot: Snapshot, config: PlantConfig) -> None:
+    """Units in production on each machine, and the jobs; a plant that names its machines and
+    products shows each job's."""
     st.markdown("**Production**")
-    machine = snapshot.machines[0]
-    st.caption(f"{machine.in_production} of {machine.capacity} units in production.")
+    for machine in snapshot.machines:
+        named = "" if len(snapshot.machines) == 1 else f"{machine.name}: "
+        st.caption(f"{named}{machine.in_production} of {machine.capacity} units in production.")
     if not snapshot.jobs:
         return
     jobs = pd.DataFrame(
         [
             {
                 "Order": job.id,
+                **({} if config.one_of_each else {"Product": job.product, "Machine": job.machine}),
                 "Units": job.qty,
                 "Ticks left": job.ticks_left,
                 "Cost": job.cost,
@@ -696,29 +747,24 @@ def render_sidebar() -> None:
             delta=signed_money(cash_delta) if cash_delta else None,
             help=f"${snapshot.cash:,.2f}. The change is over the last turn.",
         )
-        holding_cost = config.products[0].holding_cost_per_tick
         inventory.metric(
             "Stock",
             f"{total_stock(snapshot)} units",
             delta=f"{inventory_delta:+d}" if inventory_delta else None,
             delta_color="off",
             help=(
-                f"Finished units waiting to sell. Each costs ${holding_cost:g} "
-                "per tick to store. The change is over the last turn."
+                f"Finished units waiting to sell. {storage_costs(config)} "
+                "The change is over the last turn."
             ),
         )
+        if len(snapshot.stock) > 1:
+            st.caption("Stock: " + ", ".join(f"{n} {name}" for name, n in snapshot.stock.items()))
         last = snapshot.last_tick
         if last:
-            st.caption(
-                md(
-                    f"Last tick: sold {last['units_sold']} of {last['demand']} units wanted "
-                    f"at ${last['price']:,.2f}, for ${last['revenue']:,.0f}. "
-                    f"Costs ${last['running_cost'] + last['holding_cost']:,.0f}."
-                )
-            )
+            st.caption(md(last_tick_text(snapshot)))
 
-        render_health_meter(snapshot.machines[0].health, config.machines[0].repair_cost)
-        render_jobs(snapshot)
+        render_health_meters(snapshot, config)
+        render_jobs(snapshot, config)
         render_metric_tiles(snapshot)
         render_cash_chart()
 

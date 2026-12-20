@@ -2,9 +2,10 @@
 
 The numbers a plant manager asks for: profit, revenue and costs, how much of
 the demand was met, how busy the line was, how many units it finished, how
-much stock waited, and how many actions the plant refused. They come from the
-history the plant wrote (`plant/history.py`) and from the decision log in the
-same file, so they can be computed for any run from its file alone.
+much stock waited, and how many actions the plant refused. They are given for
+the whole plant, and per product and per machine. They come from the history
+the plant wrote (`plant/history.py`) and from the decision log in the same
+file, so they can be computed for any run from its file alone.
 
 The file is only read: it is opened read-only, and a file of another schema
 version is refused rather than backed up.
@@ -13,10 +14,11 @@ version is refused rather than backed up.
 import json
 import os
 import sqlite3
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import closing, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import Any
 
 from digital_factory.plant.history import SCHEMA_VERSION
 
@@ -27,6 +29,19 @@ TICKS_QUERY = """
     FROM factory_history f JOIN sales_history s USING (tick)
     WHERE ? IS NULL OR f.tick <= ?
     ORDER BY f.tick
+"""
+PRODUCTS_QUERY = """
+    SELECT product, demand, units_sold, units_finished, revenue, holding_cost, stock
+    FROM product_history
+    WHERE ? IS NULL OR tick <= ?
+    ORDER BY tick, rowid
+"""
+MACHINES_QUERY = """
+    SELECT machine, capacity, units_in_production, units_finished, repairs, repair_cost,
+           changeovers
+    FROM machine_history
+    WHERE ? IS NULL OR tick <= ?
+    ORDER BY tick, rowid
 """
 
 
@@ -46,6 +61,58 @@ class TickRow:
     storage_cost: float
     repairs: int  # repairs made since the previous tick
     repair_cost: float
+
+
+@dataclass(frozen=True)
+class ProductRow:
+    """One product in one tick of the history."""
+
+    demand: int
+    units_sold: int
+    units_finished: int
+    revenue: float
+    storage_cost: float
+    stock: int  # finished units not yet sold, at the end of the tick
+
+
+@dataclass(frozen=True)
+class MachineRow:
+    """One machine in one tick of the history."""
+
+    capacity: int
+    units_in_production: int  # at the end of the tick
+    units_finished: int
+    repairs: int  # repairs made since the previous tick
+    repair_cost: float
+    changeovers: int  # jobs started since the previous tick that needed a changeover
+
+
+@dataclass(frozen=True)
+class ProductMetrics:
+    """A product's metrics over a run: its market, its sales and its stock."""
+
+    units_demanded: int
+    units_sold: int
+    met_demand_pct: float | None  # units sold / units demanded
+    lost_demand: int
+    revenue: float
+    storage_cost: float
+    units_finished: int
+    throughput: float | None  # units finished per tick
+    average_stock: float | None
+    unsold_stock: int  # units in stock after the last tick
+
+
+@dataclass(frozen=True)
+class MachineMetrics:
+    """A machine's metrics over a run: how busy it was, and its repairs and changeovers."""
+
+    capacity: int
+    units_finished: int
+    utilization_pct: float | None  # mean over ticks of units on the machine / its capacity
+    repairs: int
+    repair_cost: float
+    changeovers: int
 
 
 @dataclass(frozen=True)
@@ -79,6 +146,8 @@ class Metrics:
     throughput: float | None  # units finished per tick
     average_stock: float | None  # mean over ticks of the stock at the tick's end
     refused_actions: int  # actions in the decision log the plant refused
+    products: dict[str, ProductMetrics] = field(default_factory=dict)  # by product
+    machines: dict[str, MachineMetrics] = field(default_factory=dict)  # by machine
 
 
 def compute(db_path: str, until_tick: int | None = None) -> Metrics:
@@ -91,16 +160,32 @@ def compute(db_path: str, until_tick: int | None = None) -> Metrics:
     the rows it reaches, so rows past a session's current tick were left by an
     earlier session.
     """
+    ticks = (until_tick, until_tick)
     with _read_only(db_path) as conn:
         info = dict(conn.execute("SELECT key, value FROM run_info"))
-        rows = [TickRow(*row) for row in conn.execute(TICKS_QUERY, (until_tick, until_tick))]
+        rows = [TickRow(*row) for row in conn.execute(TICKS_QUERY, ticks)]
+        products = _by_name(conn.execute(PRODUCTS_QUERY, ticks), ProductRow)
+        machines = _by_name(conn.execute(MACHINES_QUERY, ticks), MachineRow)
         refused = _refused_actions(conn, until_tick)
-    return summarize(
+    metrics = summarize(
         rows,
         starting_cash=float(_run_value(info, "starting_cash", db_path)),
         capacity=int(_run_value(info, "capacity", db_path)),
         refused_actions=refused,
     )
+    return replace(
+        metrics,
+        products={name: summarize_product(its_rows) for name, its_rows in products.items()},
+        machines={name: summarize_machine(its_rows) for name, its_rows in machines.items()},
+    )
+
+
+def _by_name[Row](rows: Iterable[Sequence[Any]], shape: Callable[..., Row]) -> dict[str, list[Row]]:
+    """Rows of (name, *values), in order, as each name's rows of `shape`."""
+    grouped: dict[str, list[Row]] = {}
+    for name, *values in rows:
+        grouped.setdefault(name, []).append(shape(*values))
+    return grouped
 
 
 def summarize(
@@ -140,6 +225,43 @@ def summarize(
         throughput=_ratio(finished, ticks),
         average_stock=_ratio(sum(row.stock for row in rows), ticks),
         refused_actions=refused_actions,
+    )
+
+
+def summarize_product(rows: Sequence[ProductRow]) -> ProductMetrics:
+    """The metrics of one product over these ticks, in order."""
+    ticks = len(rows)
+    demanded = sum(row.demand for row in rows)
+    sold = sum(row.units_sold for row in rows)
+    finished = sum(row.units_finished for row in rows)
+    return ProductMetrics(
+        units_demanded=demanded,
+        units_sold=sold,
+        met_demand_pct=_ratio(sold, demanded, 100),
+        lost_demand=demanded - sold,
+        revenue=round(sum(row.revenue for row in rows), 2),
+        storage_cost=round(sum(row.storage_cost for row in rows), 2),
+        units_finished=finished,
+        throughput=_ratio(finished, ticks),
+        average_stock=_ratio(sum(row.stock for row in rows), ticks),
+        unsold_stock=rows[-1].stock if rows else 0,
+    )
+
+
+def summarize_machine(rows: Sequence[MachineRow]) -> MachineMetrics:
+    """The metrics of one machine over these ticks, in order.
+
+    Its utilization counts units on it as `summarize` does for the plant.
+    """
+    on_machine = sum(row.units_in_production + row.units_finished for row in rows)
+    capacity = rows[-1].capacity if rows else 0
+    return MachineMetrics(
+        capacity=capacity,
+        units_finished=sum(row.units_finished for row in rows),
+        utilization_pct=_ratio(on_machine, len(rows) * capacity, 100),
+        repairs=sum(row.repairs for row in rows),
+        repair_cost=round(sum(row.repair_cost for row in rows), 2),
+        changeovers=sum(row.changeovers for row in rows),
     )
 
 

@@ -1,9 +1,9 @@
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Dict
 
 from digital_factory.decision_log import action_entry
-from digital_factory.plant.config import PlantConfig, dollars, plain_number, plural
+from digital_factory.plant.config import PlantConfig, dollars, names, plain_number, plural
 from digital_factory.plant.interface import Action, MarketPoint, Plant, Snapshot
 
 
@@ -37,7 +37,12 @@ class PlantTools:
     for the model in plain language with the plant's own numbers (see
     `tool_descriptions`); each method's docstring describes its arguments to
     Claude. Each write tool sends the plant an `Action` and returns the
-    plant's message about it.
+    plant's message about it. `functions` gives the methods Claude is given.
+
+    start_job takes a product and a machine, and repair_machine a machine,
+    which a plant with one product or one machine lets it leave out. A plant
+    with one product and one machine is offered the tools without them, as
+    they always were.
 
     `turn` collects what the current turn read and did, for the decision log;
     `begin_turn` starts a new one.
@@ -52,13 +57,43 @@ class PlantTools:
         """Start collecting a new turn, from the plant's state now."""
         self.turn = TurnActivity(self.plant.snapshot())
 
+    def functions(self) -> dict[str, Callable[..., Any]]:
+        """The tool functions Claude is given, by tool name, in order."""
+        one_of_each = self.plant.config.one_of_each
+        return {
+            "start_job": self._start_job_on_the_line if one_of_each else self.start_job,
+            "cancel_job": self.cancel_job,
+            "repair_machine": self._repair_the_machine if one_of_each else self.repair_machine,
+            "change_shift": self.change_shift,
+            "get_status": self.get_status,
+            "get_financials": self.get_financials,
+            "get_market_forecast": self.get_market_forecast,
+            "log_issue": self.log_issue,
+        }
+
     def _act(self, kind: str, **args: Any) -> str:
-        action = Action(kind, args)
+        """Send the plant an action, with the arguments given (None means left out)."""
+        action = Action(kind, {name: value for name, value in args.items() if value is not None})
         result = self.plant.apply(action)
         self.turn.actions.append(action_entry(action, result, self.plant.applies_actions))
         return result.message
 
-    def start_job(self, order_id: str, qty: int) -> str:
+    def start_job(
+        self, order_id: str, qty: int, product: str | None = None, machine: str | None = None
+    ) -> str:
+        """
+        Starts a production job.
+
+        Args:
+            order_id: Unique identifier for the order.
+            qty: Quantity to produce.
+            product: The product to make. It may be left out when the plant makes just one.
+            machine: The machine to make it on, one that makes the product. It may be left
+                out when the plant has just one.
+        """
+        return self._act("start_job", order_id=order_id, qty=qty, product=product, machine=machine)
+
+    def _start_job_on_the_line(self, order_id: str, qty: int) -> str:
         """
         Starts a production job.
 
@@ -66,7 +101,7 @@ class PlantTools:
             order_id: Unique identifier for the order.
             qty: Quantity to produce.
         """
-        return self._act("start_job", order_id=order_id, qty=qty)
+        return self.start_job(order_id, qty)
 
     def cancel_job(self, order_id: str) -> str:
         """
@@ -77,9 +112,18 @@ class PlantTools:
         """
         return self._act("cancel_job", order_id=order_id)
 
-    def repair_machine(self) -> str:
+    def repair_machine(self, machine: str | None = None) -> str:
+        """
+        Repairs a machine.
+
+        Args:
+            machine: The machine to repair. It may be left out when the plant has just one.
+        """
+        return self._act("repair_machine", machine=machine)
+
+    def _repair_the_machine(self) -> str:
         """Repairs the machine."""
-        return self._act("repair_machine")
+        return self.repair_machine()
 
     def change_shift(self) -> str:
         """Toggles between the DAY and NIGHT crews."""
@@ -97,9 +141,11 @@ class PlantTools:
         return self.plant.financials()
 
     def get_market_forecast(self) -> Dict[str, Dict[str, Any]]:
-        """The market forecast, keyed by tick number."""
+        """The market forecast, keyed by tick number, then by product if the plant has several."""
+        nested = len(self.plant.config.products) > 1
         forecast = {
-            str(tick): _forecast_entry(points) for tick, points in self.plant.forecast().items()
+            str(tick): _forecast_entry(points, nested)
+            for tick, points in self.plant.forecast().items()
         }
         self.turn.reads.append("get_market_forecast")
         self.turn.forecast = forecast
@@ -121,9 +167,10 @@ def tool_descriptions(config: PlantConfig) -> dict[str, str]:
 
     The line breaks are part of what Claude reads.
     """
+    if not config.one_of_each:
+        return _plant_descriptions(config)
     product, machine = config.products[0], config.machines[0]
     day, night = (plain_number(machine.wear_per_unit[shift]) for shift in ("DAY", "NIGHT"))
-    demand = product.demand
     return {
         "start_job": (
             "Starts a production job; its units are finished "
@@ -134,7 +181,7 @@ def tool_descriptions(config: PlantConfig) -> dict[str, str]:
             f"Each unit wears the machine by {plural(day, 'health point')}\n"
             f"on the DAY shift, {night} on NIGHT."
         ),
-        "cancel_job": "Stops a running job immediately. Its cost is not refunded.",
+        "cancel_job": CANCEL_JOB,
         "repair_machine": (
             f"Fixes the machine ({dollars(machine.repair_cost)} cost).\n"
             "Resets machine_health to 100."
@@ -151,16 +198,100 @@ def tool_descriptions(config: PlantConfig) -> dict[str, str]:
             "Returns the cash balance and the cost structure: unit cost, typical price, running "
             "cost\nper tick, storage cost per unsold unit, repair cost and line capacity."
         ),
-        "get_market_forecast": (
-            "Returns the forecast demand (units buyers will take) and unit price for each of the"
-            f"\nnext {plural(config.forecast_horizon, 'tick')}, keyed by tick number. Example: "
-            f'{{"1": {{"demand": {demand.base}, "price": {demand.base_price}}}, ...}}'
-        ),
-        "log_issue": "Use for requests you cannot fulfill or to report issues.",
+        "get_market_forecast": _forecast_description(config),
+        "log_issue": LOG_ISSUE,
     }
 
 
-def _forecast_entry(points: Mapping[str, MarketPoint]) -> Dict[str, Any]:
-    """One tick of the forecast, as the forecast tool shows it: one product, unnested."""
+CANCEL_JOB = "Stops a running job immediately. Its cost is not refunded."
+LOG_ISSUE = "Use for requests you cannot fulfill or to report issues."
+
+
+def _plant_descriptions(config: PlantConfig) -> dict[str, str]:
+    """The tool descriptions of a plant that names its products and machines."""
+    products, machines = config.products, config.machines
+    return {
+        "start_job": _start_job_description(config),
+        "cancel_job": CANCEL_JOB,
+        "repair_machine": (
+            "Fixes a machine ("
+            + ", ".join(f"{m.name} {dollars(m.repair_cost)}" for m in machines)
+            + ").\nResets its health to 100. Name the machine; it may be left out only when the "
+            "plant has just one."
+        ),
+        "change_shift": (
+            "Toggles between the DAY and NIGHT crews, for the whole plant.\nOn the night shift "
+            "each unit started wears its machine more: "
+            + ", ".join(
+                f"{m.name} {plural(m.wear_per_unit['NIGHT'], 'health point')} instead of "
+                f"{plain_number(m.wear_per_unit['DAY'])}"
+                for m in machines
+            )
+            + "."
+        ),
+        "get_status": (
+            "Returns a snapshot: tick, shift, cash, unsold stock of each product, each machine's"
+            "\nunits in production against its capacity, its health and the product it last "
+            "made,\nactive jobs, and the last tick's sales of each product and costs."
+        ),
+        "get_financials": (
+            "Returns the cash balance and the cost structure: running cost per tick; for each "
+            f"product\n({names(p.name for p in products)}) its unit cost, typical price, storage "
+            "cost per unsold unit and job\nduration; for each machine "
+            f"({names(m.name for m in machines)}) the products it makes, its capacity,\nunits "
+            "in production, repair cost and changeover time."
+        ),
+        "get_market_forecast": _forecast_description(config),
+        "log_issue": LOG_ISSUE,
+    }
+
+
+def _start_job_description(config: PlantConfig) -> str:
+    durations = ", ".join(f"{p.name} {plural(p.job_duration, 'tick')}" for p in config.products)
+    costs = ", ".join(f"{p.name} {dollars(p.unit_cost)}" for p in config.products)
+    machines = "".join(
+        f"\n- {m.name} makes {names(m.products)}, holds {plural(m.capacity, 'unit')}, wears "
+        f"{plain_number(m.wear_per_unit['DAY'])} per unit on DAY and "
+        f"{plain_number(m.wear_per_unit['NIGHT'])} on NIGHT"
+        + (f", changes over in {plural(m.changeover_ticks, 'tick')}" if m.changeover_ticks else "")
+        + "."
+        for m in config.machines
+    )
+    return (
+        "Starts a production job of one product on one machine. Its units are finished after "
+        f"the\nproduct's job duration ({durations}), plus the machine's changeover time if its "
+        "last job\nmade another product, and go into the product's stock. Materials cost per "
+        f"unit, paid up\nfront: {costs}. Each machine makes only its products and holds at most "
+        "its capacity in\nproduction at once, across its jobs; each unit started wears it by "
+        f"health points:{machines}\nName the product and the machine; either may be left out "
+        "only when the plant has just one."
+    )
+
+
+def _forecast_description(config: PlantConfig) -> str:
+    """The forecast tool's description: one product's points by tick, or several by product."""
+    horizon = plural(config.forecast_horizon, "tick")
+    if len(config.products) == 1:
+        demand = config.products[0].demand
+        return (
+            "Returns the forecast demand (units buyers will take) and unit price for each of the"
+            f"\nnext {horizon}, keyed by tick number. Example: "
+            f'{{"1": {{"demand": {demand.base}, "price": {demand.base_price}}}, ...}}'
+        )
+    example = ", ".join(
+        f'"{p.name}": {{"demand": {p.demand.base}, "price": {p.demand.base_price}}}'
+        for p in config.products
+    )
+    return (
+        "Returns the forecast demand (units buyers will take) and unit price of each product for"
+        f"\neach of the next {horizon}, keyed by tick number, then by product. Example: "
+        f'{{"1": {{{example}}}, ...}}'
+    )
+
+
+def _forecast_entry(points: Mapping[str, MarketPoint], nested: bool) -> Dict[str, Any]:
+    """One tick of the forecast, as the forecast tool shows it: by product, or one product's."""
+    if nested:
+        return {name: {"demand": p.demand, "price": p.price} for name, p in points.items()}
     (point,) = points.values()
     return {"demand": point.demand, "price": point.price}

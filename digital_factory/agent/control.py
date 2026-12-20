@@ -56,7 +56,8 @@ from langgraph.prebuilt import ToolNode, tools_condition
 from digital_factory.agent.tools import PlantTools
 from digital_factory.agent.usage import USAGE_AT_START, RequestUsage, request_usage
 from digital_factory.decision_log import DecisionLog, DecisionRecord
-from digital_factory.plant.interface import Plant
+from digital_factory.plant.config import MachineConfig
+from digital_factory.plant.interface import MachineView, Plant
 
 # Override with the DIGITAL_FACTORY_MODEL environment variable (e.g. claude-sonnet-5-5).
 DEFAULT_MODEL = "claude-opus-5-5"
@@ -343,18 +344,39 @@ def _report_tool_error(e: Exception) -> str:
 def _stalled_reason(plant: Plant) -> Optional[str]:
     """Why no money can come into the plant any more, or None if it still can.
 
-    That is when nothing is in production or in stock, and no job can start:
-    the machine is worn out with no cash to repair it, or there is no cash for
-    materials.
+    That is when nothing is in production or in stock, and no job can start
+    on any machine: each is worn out with no cash to repair it, or there is no
+    cash for the materials of anything it makes.
     """
     snapshot, config = plant.snapshot(), plant.config
     if snapshot.jobs or any(snapshot.stock.values()):
         return None
-    machine, health = config.machines[0], snapshot.machines[0].health
-    if health < min(machine.wear_per_unit.values()) and snapshot.cash < machine.repair_cost:
-        return "the machine is worn out and there isn't enough cash to repair it"
-    if snapshot.cash < config.products[0].unit_cost:
+    unit_costs = {product.name: product.unit_cost for product in config.products}
+    views = {view.name: view for view in snapshot.machines}
+    stalls = {
+        _machine_stall(machine, views[machine.name], snapshot.cash, unit_costs)
+        for machine in config.machines
+    }
+    if None in stalls:
+        return None
+    if stalls == {"cash"}:
         return "there isn't enough cash to start another job"
+    if stalls == {"worn"} and len(config.machines) == 1:
+        return "the machine is worn out and there isn't enough cash to repair it"
+    if stalls == {"worn"}:
+        return "the machines are worn out and there isn't enough cash to repair them"
+    return "the machines are worn out or there isn't enough cash for their materials"
+
+
+def _machine_stall(
+    machine: MachineConfig, view: MachineView, cash: float, unit_costs: Dict[str, float]
+) -> Optional[str]:
+    """Why no job can start on a machine: "worn" (and no cash to repair it), "cash" (none for
+    the materials of anything it makes), or None if one can."""
+    if view.health < min(machine.wear_per_unit.values()) and cash < machine.repair_cost:
+        return "worn"
+    if cash < min(unit_costs[product] for product in machine.products):
+        return "cash"
     return None
 
 
@@ -377,23 +399,14 @@ class FactoryAgent:
         # The tokens of each request to Claude, and of each compaction, in order.
         self.usage: List[RequestUsage] = []
 
-        # The PlantTools methods become LangChain tools: the name and argument
-        # schema come from each method's signature and docstring, the
-        # description from the tools' descriptions of this plant.
+        # The PlantTools functions become LangChain tools: the argument schema
+        # comes from each function's signature and docstring, the description
+        # from the tools' descriptions of this plant.
         self.lc_tools = [
             StructuredTool.from_function(
-                func, description=tools.descriptions[func.__name__], parse_docstring=True
+                func, name=name, description=tools.descriptions[name], parse_docstring=True
             )
-            for func in (
-                tools.start_job,
-                tools.cancel_job,
-                tools.repair_machine,
-                tools.change_shift,
-                tools.get_status,
-                tools.get_financials,
-                tools.get_market_forecast,
-                tools.log_issue,
-            )
+            for name, func in tools.functions().items()
         ]
 
         if llm is None:

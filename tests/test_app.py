@@ -19,6 +19,7 @@ from digital_factory.decision_log import DecisionLog
 from digital_factory.plant.config import DEFAULT_CONFIG_PATH
 from digital_factory.ui.chat import COMPACTION_NOTE
 from tests.test_agent import SUMMARY, MockClaudeAPI, ScriptedChatModel, tool_call
+from tests.test_machines import write_two_machines
 
 # The launcher at the repository root, as `streamlit run app.py` starts it.
 APP = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app.py")
@@ -75,6 +76,30 @@ class TestChatApp(unittest.TestCase):
             app = self.run_app([])
 
         self.assertEqual(self.metric(app, "Cash"), "$7,000")
+
+    def test_a_plant_with_several_machines_and_products_shows_each_in_the_sidebar(self):
+        with patch.dict(os.environ, {"DIGITAL_FACTORY_CONFIG": str(write_two_machines("."))}):
+            app = self.run_app(
+                [
+                    tool_call(
+                        "start_job", {"order_id": "J1", "qty": 4, "product": "B", "machine": "M1"}
+                    ),
+                    AIMessage(content="Started J1."),
+                ]
+            )
+
+        self.send(app, "Start 4 B on M1")
+
+        self.assertIn("Start job J1 · 4 units of B on M1", [s.label for s in app.get("status")])
+        html = self.html(app)
+        self.assertIn("M1 health", html)
+        self.assertIn("M2 health", html)
+        captions = [c.value for c in app.sidebar.caption]
+        self.assertIn("Stock: 0 A, 0 B", captions)
+        self.assertIn("M1: 4 of 10 units in production.", captions)
+        self.assertIn("M2: 0 of 6 units in production.", captions)
+        jobs = app.sidebar.dataframe[0].value
+        self.assertEqual((jobs["Product"].tolist(), jobs["Machine"].tolist()), (["B"], ["M1"]))
 
     def test_a_turn_shows_reply_and_tool_step_and_updates_the_sidebar(self):
         app = self.run_app(
