@@ -43,14 +43,15 @@ digital_factory/
   decision_log.py           DecisionLog: one row per decision, in the plant's SQLite file
   plant/
     interface.py            the plant as the control logic sees it: Plant, Action, ActionResult, Snapshot
-    config.py               PlantConfig: the plant's products, machines and costs
+    config.py               PlantConfig: the plant's products, machines and costs, and load() from TOML
+    rules_text.py           the plant's rules in words, written from its config, for the system instruction
     emulated.py             EmulatedPlant: the emulated plant, a time-stepped simulation fixed by a seed
     history.py              History: the plant's state, sales and jobs per tick, and what defines the run, in SQLite
   agent/
     control.py              FactoryAgent: the control logic, a LangGraph loop around Claude
     tools.py                PlantTools: the state feed and write-back path
     usage.py                RequestUsage: the tokens of each request to Claude, as the API reports them
-    system_instruction.txt  the agent's system prompt
+    system_instruction.txt  the agent's system prompt; the plant's rules go where it says {rules}
   policies/
     base.py                 Policy and Decision: a benchmark rule decides from a snapshot, the forecast and the config
     rules.py                the benchmark rules idle, max_production and match_forecast, in POLICIES by name
@@ -64,6 +65,7 @@ digital_factory/
     chat.py                 the Streamlit chat page: supervised mode and closed-loop control
     cli.py                  the command line: supervised mode and closed-loop control
 app.py                      launcher for the chat page: streamlit run app.py
+configs/                    plant configs in TOML: simple.toml is the default plant
 tests/                      unit tests (unittest)
 docs/                       documentation for users and contributors
 pyproject.toml              ruff and import-linter settings

@@ -32,6 +32,8 @@ A stop never cuts a turn short. It takes effect once the current tick is over, b
 
 ## The emulated plant's rules
 
+A plant is defined by a TOML file. `configs/simple.toml` is the plant below, the default; its numbers reach both the simulation and what the agent is told: the system instruction and the tool descriptions are written from the config.
+
 | | |
 |---|---|
 | Starting cash | $5,000 |
@@ -45,7 +47,7 @@ A stop never cuts a turn short. It takes effect once the current tick is over, b
 These numbers make the sensible strategy a modest one. In runs of the fixed-rule benchmark policies on seeds 0 to 19 (72 ticks, or three days, each), producing to match the forecast demand earned $946 on average (from $189 to $1,792, every run in profit), under 3% of its sales. Producing as much as possible lost $5,751 on average to unsold stock, and an idle factory loses $7,200 a day. The evaluation harness reproduces these figures:
 
 ```bash
-python -m digital_factory.evaluation run --config simple --who rules --seeds 0-19 --ticks 72
+python -m digital_factory.evaluation run --config configs/simple.toml --who rules --seeds 0-19 --ticks 72
 ```
 
 ## From emulated plant to digital twin
@@ -107,7 +109,7 @@ This opens a chat page in your browser, in supervised mode. Claude's replies str
 
 To switch to closed-loop control, set **Ticks to run** under **Autopilot** in the sidebar (up to 50) and click **Start autopilot**. The ticks run one after another and show up in the chat as they happen; **Stop** ends the run once the current tick is over. Every tick is a billed Claude turn, much like a message you send.
 
-Each browser tab gets its own emulated plant and conversation; **New session** in the sidebar starts over, with a new seed.
+Each browser tab gets its own emulated plant and conversation; **New session** in the sidebar starts over, with a new seed. To run another plant config, name its file in `DIGITAL_FACTORY_CONFIG` (default `configs/simple.toml`).
 
 ### Command line
 
@@ -127,6 +129,8 @@ The banner prints the plant's seed, a new random one each time. To face the same
 python -m digital_factory --seed 42
 ```
 
+`--config PATH` runs another plant config (default `configs/simple.toml`).
+
 Ctrl+C stops the autopilot after the current tick (press it again to stop at once). In either interface you can also ask the agent to:
 - "Start a job for 10 units"
 - "Check factory status"
@@ -138,15 +142,17 @@ Ctrl+C stops the autopilot after the current tick (press it again to stop at onc
 The code is in the `digital_factory` package:
 
 - `digital_factory/plant/interface.py`: The plant interface the agent and the UI use: snapshots, forecasts, actions and their results.
-- `digital_factory/plant/config.py`: The plant's numbers: its products, machines and costs.
+- `digital_factory/plant/config.py`: The plant's numbers: its products, machines and costs, read from a TOML file in `configs/`.
+- `digital_factory/plant/rules_text.py`: The plant's rules in words, written from its config, for the system instruction.
 - `digital_factory/plant/emulated.py`: The emulated plant: the factory simulation and its rules.
 - `digital_factory/plant/history.py`: The plant's history: its state, sales and jobs per tick, and the run's seed, in a SQLite file.
 - `digital_factory/agent/control.py`: The control logic: a LangGraph graph that drives Claude and the factory tools.
 - `digital_factory/agent/tools.py`: The agent's state feed and write-back path: the interface between the agent and the plant.
-- `digital_factory/agent/system_instruction.txt`: The agent's system prompt: its role and the rules of the factory.
+- `digital_factory/agent/system_instruction.txt`: The agent's system prompt: its role, with the plant's rules filled in where it says `{rules}`.
 - `digital_factory/ui/chat.py`: The chat UI (Streamlit), for supervised mode and the autopilot.
 - `digital_factory/ui/cli.py`: The command-line interface, run with `python -m digital_factory`.
 - `app.py`: A small launcher for the chat UI, for `streamlit run app.py`.
+- `configs/simple.toml`: The simple plant's config.
 
 The tests are in `tests/`:
 

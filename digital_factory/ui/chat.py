@@ -14,6 +14,7 @@ or it's stopped.
 
 import base64
 import json
+import os
 import re
 import threading
 import time
@@ -36,12 +37,16 @@ from digital_factory.agent.control import (
 from digital_factory.agent.tools import PlantTools
 from digital_factory.decision_log import DecisionLog
 from digital_factory.evaluation.metrics import compute
+from digital_factory.plant.config import DEFAULT_CONFIG_PATH, load
 from digital_factory.plant.emulated import EmulatedPlant
 from digital_factory.plant.history import History
 from digital_factory.plant.interface import Snapshot
 
 # The plant's history and the decision log, in the working directory.
 DB_PATH = "factory.db"
+
+# The environment variable that names the plant's config file.
+CONFIG_VARIABLE = "DIGITAL_FACTORY_CONFIG"
 
 # Each autopilot tick is a billed Claude turn, so a run is capped.
 DEFAULT_AUTOPILOT_TICKS = 10
@@ -144,9 +149,11 @@ def start_new_session() -> None:
     """A fresh factory, agent and conversation for this browser session.
 
     The plant gets a new random seed, so each session faces its own demand.
+    Its config file is DIGITAL_FACTORY_CONFIG, or configs/simple.toml.
     """
-    plant = EmulatedPlant(history=History(DB_PATH))
-    instruction = load_system_instruction()
+    config = load(os.environ.get(CONFIG_VARIABLE) or DEFAULT_CONFIG_PATH)
+    plant = EmulatedPlant(config=config, history=History(DB_PATH))
+    instruction = load_system_instruction(plant.rules_text())
     snapshot = plant.snapshot()
     st.session_state.plant = plant
     st.session_state.agent = FactoryAgent(

@@ -112,6 +112,10 @@ class Plant(Protocol):
         """The cash balance and the plant's cost structure."""
         ...
 
+    def rules_text(self) -> str:
+        """How the plant works, in words, with its own numbers: for the system instruction."""
+        ...
+
     def log_issue(self, category: str, description: str) -> str:
         """Record a request the control logic can't carry out."""
         ...

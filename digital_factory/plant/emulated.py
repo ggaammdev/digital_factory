@@ -5,7 +5,15 @@ import random
 from datetime import datetime
 from typing import Any, Dict, List
 
-from digital_factory.plant.config import DemandConfig, MachineConfig, PlantConfig, ProductConfig
+from digital_factory.plant.config import (
+    DEFAULT_CONFIG_PATH,
+    DemandConfig,
+    MachineConfig,
+    PlantConfig,
+    ProductConfig,
+    load,
+    plain_number,
+)
 from digital_factory.plant.history import History
 from digital_factory.plant.interface import (
     ACTION_KINDS,
@@ -16,6 +24,7 @@ from digital_factory.plant.interface import (
     MarketPoint,
     Snapshot,
 )
+from digital_factory.plant.rules_text import rules_text
 
 
 class EmulatedPlant:
@@ -36,7 +45,7 @@ class EmulatedPlant:
     An action that would break one of the plant's hard constraints (cash, line
     capacity, machine health) is refused, with a message saying why.
 
-    Its numbers come from its config (`PlantConfig.simple()` by default). It
+    Its numbers come from its config (`configs/simple.toml` by default). It
     runs one machine and one product for now.
 
     Its seed fixes everything random about it: the same seed gives the same
@@ -52,7 +61,7 @@ class EmulatedPlant:
         seed: int | None = None,
         history: History | None = None,
     ):
-        self.config = config or PlantConfig.simple()
+        self.config = config or load(DEFAULT_CONFIG_PATH)
         self.seed = seed if seed is not None else int.from_bytes(os.urandom(4), "big")
         if len(self.config.products) != 1 or len(self.config.machines) != 1:
             raise ValueError("The emulated plant runs exactly one product and one machine.")
@@ -124,7 +133,9 @@ class EmulatedPlant:
             self.cash_balance -= cost
             self.machine_health = 100.0
             self.repairs_since_tick.append(cost)
-            return ActionResult(True, f"Machine repaired. Cost: ${cost}. Health: 100%.")
+            return ActionResult(
+                True, f"Machine repaired. Cost: ${plain_number(cost)}. Health: 100%."
+            )
         else:
             return ActionResult(False, "Insufficient funds for repair.")
 
@@ -183,7 +194,9 @@ class EmulatedPlant:
         self.active_jobs.append(job)
         self._log_job(job, "STARTED")
         return ActionResult(
-            True, f"Job {order_id} started. Cost: ${total_cost}. Est. Duration: {duration} ticks."
+            True,
+            f"Job {order_id} started. Cost: ${plain_number(total_cost)}. "
+            f"Est. Duration: {duration} ticks.",
         )
 
     def _cancel_job(self, order_id: str) -> ActionResult:
@@ -331,14 +344,20 @@ class EmulatedPlant:
         """Returns the cash balance and the factory's cost structure."""
         return {
             "Cash Balance": self.cash_balance,
-            "Unit Cost": self.product.unit_cost,
+            "Unit Cost": plain_number(self.product.unit_cost),
             "Typical Unit Price": self.product.demand.base_price,
-            "Running Cost per Tick": self.config.running_cost_per_tick,
-            "Holding Cost per Unsold Unit per Tick": self.product.holding_cost_per_tick,
-            "Repair Cost": self.machine.repair_cost,
+            "Running Cost per Tick": plain_number(self.config.running_cost_per_tick),
+            "Holding Cost per Unsold Unit per Tick": plain_number(
+                self.product.holding_cost_per_tick
+            ),
+            "Repair Cost": plain_number(self.machine.repair_cost),
             "Line Capacity (units in production at once)": self.machine.capacity,
             "Units in Production": self.units_in_production(),
         }
+
+    def rules_text(self) -> str:
+        """How the plant works, in words, with the numbers of its config."""
+        return rules_text(self.config)
 
     def log_issue(self, category: str, description: str) -> str:
         """Logs an issue."""
@@ -349,7 +368,7 @@ class EmulatedPlant:
 
 def _market_point(demand: DemandConfig, tick: int, rng: random.Random) -> MarketPoint:
     """Demand and price at a tick: the daily cycle plus noise drawn from `rng`."""
-    cycle = math.sin(tick * (2 * math.pi / demand.cycle_ticks))
+    cycle = math.sin((tick - demand.phase) * (2 * math.pi / demand.cycle_ticks))
     units = round(demand.base + cycle * demand.swing + rng.randint(-demand.noise, demand.noise))
     noise = rng.uniform(-demand.price_noise, demand.price_noise)
     price = demand.base_price + cycle * demand.price_swing + noise

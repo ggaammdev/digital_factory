@@ -2,14 +2,15 @@
 
 A run is one decider (the agent on a Claude model, or a benchmark rule) on
 one plant config and seed, for a set number of ticks. It is stored in its own
-folder, `runs/<config>__<who>__seed<k>/`, where `<who>` is `agent-<model>` or
-`rule-<name>`:
+folder, `runs/<config>__<who>__seed<k>/`, where `<config>` is the config's
+name (not its file) and `<who>` is `agent-<model>` or `rule-<name>`:
 
 - `plant.db`: the plant's history and the decision log, started fresh,
 - `result.json`: what was run, how far it got, its operational metrics, and
   for the agent its tokens, cost, and whether compaction happened.
 
-A run whose `result.json` exists is done: it is skipped, never repeated.
+A run whose `result.json` exists is done: it is skipped, never repeated,
+even if the config file has changed since.
 
 The agent runs in closed-loop control, as the autopilot of the command line
 does: one turn per tick, each started by the standing message. If the
@@ -24,7 +25,6 @@ and its cost goes to the ledger however the run ends.
 import json
 import os
 import uuid
-from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -51,9 +51,6 @@ RUNS_DIR = Path("runs")
 RESULT_FILE = "result.json"
 DB_FILE = "plant.db"
 
-# Plant configs by name.
-CONFIGS: dict[str, Callable[[], PlantConfig]] = {"simple": PlantConfig.simple}
-
 PAID_REFUSAL = (
     "An agent run calls the Claude API, which is billed. Add --paid to allow it: "
     f"the budget guard then checks each run against the ${budget.CEILING:.2f} ceiling first."
@@ -65,23 +62,19 @@ INTERRUPTED = "the run was interrupted"
 class RunSpec:
     """What every decider of a comparison shares: the plant config, the seed and the ticks."""
 
-    config: str
+    config: PlantConfig
     seed: int
     ticks: int
 
-    def __post_init__(self) -> None:
-        if self.config not in CONFIGS:
-            raise ValueError(f"Unknown plant config {self.config!r}: choose from {list(CONFIGS)}.")
-
     def folder(self, runs_dir: Path, who: str) -> Path:
-        return runs_dir / f"{self.config}__{who}__seed{self.seed}"
+        return runs_dir / f"{self.config.name}__{who}__seed{self.seed}"
 
 
 @dataclass(frozen=True)
 class Result:
     """A finished run, as `result.json` holds it."""
 
-    config: str
+    config: str  # the config's name
     seed: int
     who: str
     model: str | None
@@ -126,7 +119,7 @@ def run_rule(spec: RunSpec, rule: str, runs_dir: Path = RUNS_DIR) -> Outcome:
     plant, db = _new_plant(spec, folder)
     run_policy(plant, POLICIES[rule], spec.ticks, DecisionLog(db))
     result = Result(
-        config=spec.config,
+        config=spec.config.name,
         seed=spec.seed,
         who=who,
         model=None,
@@ -169,9 +162,8 @@ def run_agent(
         guard = budget.check(model, spec.ticks, ledger)
         llm = make_claude(model)
     plant, db = _new_plant(spec, folder)
-    agent = FactoryAgent(
-        PlantTools(plant), load_system_instruction(), llm=llm, decisions=DecisionLog(db)
-    )
+    instruction = load_system_instruction(plant.rules_text())
+    agent = FactoryAgent(PlantTools(plant), instruction, llm=llm, decisions=DecisionLog(db))
     progress = Progress()
     try:
         _closed_loop(agent, spec.ticks, guard, progress)
@@ -181,7 +173,7 @@ def run_agent(
     while plant.snapshot().tick < spec.ticks:
         plant.tick()  # the rest of the run, with no actions
     result = Result(
-        config=spec.config,
+        config=spec.config.name,
         seed=spec.seed,
         who=who,
         model=model,
@@ -270,7 +262,7 @@ def _new_plant(spec: RunSpec, folder: Path) -> tuple[EmulatedPlant, str]:
         for path in leftovers:
             path.rename(folder / f"interrupted-{n}" / path.name)
     db = str(folder / DB_FILE)
-    plant = EmulatedPlant(config=CONFIGS[spec.config](), seed=spec.seed, history=History(db))
+    plant = EmulatedPlant(config=spec.config, seed=spec.seed, history=History(db))
     return plant, db
 
 

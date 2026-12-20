@@ -13,6 +13,7 @@ from digital_factory.agent.control import (
 )
 from digital_factory.agent.tools import PlantTools
 from digital_factory.decision_log import DecisionLog
+from digital_factory.plant.config import DEFAULT_CONFIG_PATH, ConfigError, load
 from digital_factory.plant.emulated import EmulatedPlant
 from digital_factory.plant.history import History
 
@@ -113,20 +114,30 @@ def main() -> None:
         help="seed for the emulated plant: the same seed gives the same demand and prices "
         "(default: a new random seed)",
     )
+    parser.add_argument(
+        "--config",
+        metavar="PATH",
+        default=DEFAULT_CONFIG_PATH,
+        help="the plant's config file (default: configs/simple.toml)",
+    )
     args = parser.parse_args()
     if args.autopilot is not None and args.autopilot < 1:
         parser.error("--autopilot needs at least 1 tick")
+    try:
+        config = load(args.config)
+    except ConfigError as error:
+        parser.error(str(error))
 
     print("Initializing Digital Factory...")
 
     # 1. Initialize the emulated plant, which logs its history to factory.db
-    plant = EmulatedPlant(seed=args.seed, history=History(DB_PATH))
+    plant = EmulatedPlant(config=config, seed=args.seed, history=History(DB_PATH))
 
     # 2. Initialize Tools
     tools = PlantTools(plant)
 
     # 3. Load System Instruction
-    system_instruction = load_system_instruction()
+    system_instruction = load_system_instruction(plant.rules_text())
 
     # 4. Initialize Agent, which records its decisions in factory.db too
     agent = FactoryAgent(tools, system_instruction, decisions=DecisionLog(DB_PATH))

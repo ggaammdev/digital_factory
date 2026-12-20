@@ -1,6 +1,7 @@
 """python -m digital_factory.evaluation: runs of the agent and the benchmark rules, and the budget.
 
-run --config simple --who rules|agent|<rule> --seeds 0-19 --ticks 72 [--model M] [--paid]
+run --config configs/simple.toml --who rules|agent|<rule> --seeds 0-19 --ticks 72
+    [--model M] [--paid]
 budget
 """
 
@@ -14,13 +15,13 @@ from typing import Any
 from digital_factory.agent.control import DEFAULT_MODEL
 from digital_factory.evaluation import budget
 from digital_factory.evaluation.harness import (
-    CONFIGS,
     PAID_REFUSAL,
     Outcome,
     RunSpec,
     run_agent,
     run_rule,
 )
+from digital_factory.plant.config import DEFAULT_CONFIG_PATH, ConfigError, PlantConfig, load
 from digital_factory.policies.rules import POLICIES
 
 ROW = "{:<28} {:>4} {:>7} {:>11} {:>7} {:>7} {:>6} {:>8}  {}"
@@ -38,6 +39,14 @@ def parse_seeds(text: str) -> list[int]:
     return seeds
 
 
+def plant_config(path: str) -> PlantConfig:
+    """The plant config in the file at `path`, for argparse."""
+    try:
+        return load(path)
+    except ConfigError as error:
+        raise argparse.ArgumentTypeError(str(error)) from error
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m digital_factory.evaluation",
@@ -45,7 +54,13 @@ def _parser() -> argparse.ArgumentParser:
     )
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("run", help="run deciders over seeds and print a table")
-    run.add_argument("--config", choices=list(CONFIGS), default="simple", help="plant config")
+    run.add_argument(
+        "--config",
+        type=plant_config,
+        default=str(DEFAULT_CONFIG_PATH),
+        metavar="PATH",
+        help="the plant's config file (default: configs/simple.toml)",
+    )
     run.add_argument(
         "--who",
         required=True,

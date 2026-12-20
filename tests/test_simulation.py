@@ -8,9 +8,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from digital_factory.agent.control import SYSTEM_INSTRUCTION_PATH
+from digital_factory.agent.control import load_system_instruction
 from digital_factory.agent.tools import PlantTools
-from digital_factory.plant.config import PlantConfig
+from digital_factory.plant.config import DEFAULT_CONFIG_PATH, load
 from digital_factory.plant.emulated import EmulatedPlant
 from digital_factory.plant.history import History
 from digital_factory.plant.interface import Action, ActionResult, JobView, MachineView, MarketPoint
@@ -380,7 +380,8 @@ class TestPlantInterface(unittest.TestCase):
             self.assertIsInstance(points["unit"], MarketPoint)
 
     def test_the_simple_config_is_the_default(self):
-        self.assertEqual(self.plant.config, PlantConfig.simple())
+        self.assertEqual(self.plant.config, load(DEFAULT_CONFIG_PATH))
+        self.assertEqual(self.plant.config.name, "simple")
         self.assertTrue(self.plant.applies_actions)
 
 
@@ -412,7 +413,7 @@ class TestSeed(unittest.TestCase):
         self.assertNotEqual(self.market_series(7), self.market_series(8))
 
     def test_the_stated_demand_and_price_ranges_hold_for_the_market_and_the_forecast(self):
-        d = PlantConfig.simple().products[0].demand
+        d = load(DEFAULT_CONFIG_PATH).products[0].demand
         spread = d.price_swing + d.price_noise
         for seed in range(3):
             plant = EmulatedPlant(seed=seed)
@@ -434,20 +435,17 @@ class TestSeed(unittest.TestCase):
         self.assertEqual(plant.seed, 258)
 
 
-class TestDescriptionsMatchTheEngine(unittest.TestCase):
-    """The rules Claude reads must state the numbers the engine uses."""
-
-    config = PlantConfig.simple()
-    product, machine = config.products[0], config.machines[0]
+class TestDescriptionsMatchTheConfig(unittest.TestCase):
+    """The rules Claude reads must state the numbers of the plant's config."""
 
     def setUp(self):
-        self.instruction = open(SYSTEM_INSTRUCTION_PATH).read()
-        self.docs = " ".join(
-            " ".join(getattr(PlantTools, name).__doc__.split())
-            for name in ("start_job", "change_shift", "get_market_forecast")
-        )
+        plant = EmulatedPlant()
+        self.config = plant.config
+        self.product, self.machine = self.config.products[0], self.config.machines[0]
+        self.instruction = load_system_instruction(plant.rules_text())
+        self.docs = " ".join(" ".join(d.split()) for d in PlantTools(plant).descriptions.values())
 
-    def test_system_instruction_states_the_engine_numbers(self):
+    def test_system_instruction_states_the_config_numbers(self):
         c, p, m = self.config, self.product, self.machine
         for fact in (
             f"${p.unit_cost:g} per unit",
@@ -462,8 +460,9 @@ class TestDescriptionsMatchTheEngine(unittest.TestCase):
             f"repair costs ${m.repair_cost:g}",
         ):
             self.assertIn(fact, self.instruction)
+        self.assertNotIn("{rules}", self.instruction)
 
-    def test_tool_descriptions_state_the_engine_numbers(self):
+    def test_tool_descriptions_state_the_config_numbers(self):
         c, p, m = self.config, self.product, self.machine
         for fact in (
             f"${p.unit_cost:g} per unit",
@@ -471,6 +470,7 @@ class TestDescriptionsMatchTheEngine(unittest.TestCase):
             f"at most {m.capacity} units",
             f"{m.wear_per_unit['NIGHT']:g} health points instead of {m.wear_per_unit['DAY']:g}",
             f"next {c.forecast_horizon} ticks",
+            f"(${m.repair_cost:g} cost)",
         ):
             self.assertIn(fact, self.docs)
 

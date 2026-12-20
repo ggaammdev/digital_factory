@@ -4,15 +4,7 @@ How the factory works
 
 Time moves in ticks of about one hour. The clock advances by one tick each time you finish a reply, so what you saw on an earlier turn may be out of date: jobs may have completed, stock may have sold and cash may have changed. Check the current status before relying on numbers you remember.
 
-The factory has one production line. Starting a job costs $50 per unit in materials, paid up front, and its units are finished 5 ticks later. The line can hold at most 30 units in production at once, across all jobs. Cancelling a job does not refund its cost.
-
-Finished units go into stock. Each tick, buyers take up to that tick's demand from stock, at that tick's price. Demand that the stock can't meet is lost, and units left unsold stay in stock at a storage cost of $2 per unit per tick.
-
-Running the factory costs $300 per tick for wages, power and rent, whether or not the line is busy. An idle factory loses money, and cash can fall below zero.
-
-Demand and price follow a daily cycle of 24 ticks and rise and fall together: demand between about 1 and 7 units per tick, the price roughly between $125 and $175, around $150. The forecast covers the next 8 ticks and includes some random noise. Units started now are ready to sell 5 ticks from now, so the later part of the forecast is what they will sell into.
-
-Every unit started wears the machine: 1 health point on the day shift, 1.6 on the night shift. A job can't start if it would wear the machine below 0. A repair costs $200 and restores health to 100%.
+{rules}
 
 How to work
 

@@ -16,10 +16,12 @@ from digital_factory.agent.tools import PlantTools
 from digital_factory.agent.usage import RequestUsage
 from digital_factory.evaluation import budget
 from digital_factory.evaluation.harness import RunSpec, run_agent
+from digital_factory.plant.config import DEFAULT_CONFIG_PATH, load
 from digital_factory.plant.emulated import EmulatedPlant
 from tests.test_agent import MockClaudeAPI, ScriptedChatModel
 
 HAIKU, OPUS = "claude-haiku-5-5", "claude-opus-5-5"
+SIMPLE = load(DEFAULT_CONFIG_PATH)
 
 
 class UsageAPI(MockClaudeAPI):
@@ -111,12 +113,12 @@ class TestHarness(unittest.TestCase):
         reason = guard.stop_reason([tick, tick])  # $40.00, and the next tick could cost $20.00
         self.assertIn("ceiling", reason)
         with self.assertRaises(budget.Refused):
-            run_agent(RunSpec("simple", 0, 3), OPUS, runs_dir=self.runs)  # without paid
+            run_agent(RunSpec(SIMPLE, 0, 3), OPUS, runs_dir=self.runs)  # without paid
 
     def test_scripted_agent_run_writes_its_result_at_no_cost(self):
         llm = ScriptedChatModel(replies=[AIMessage("Waiting.") for _ in range(3)])
 
-        outcome = run_agent(RunSpec("simple", 0, 3), HAIKU, runs_dir=self.runs, llm=llm)
+        outcome = run_agent(RunSpec(SIMPLE, 0, 3), HAIKU, runs_dir=self.runs, llm=llm)
 
         folder = self.runs / f"simple__agent-{HAIKU}__seed0"
         result = json.loads((folder / "result.json").read_text())
@@ -129,7 +131,7 @@ class TestHarness(unittest.TestCase):
         self.assertFalse(self.ledger.exists())
 
     def test_a_finished_run_is_skipped(self):
-        spec = RunSpec("simple", 1, 2)
+        spec = RunSpec(SIMPLE, 1, 2)
         llm = ScriptedChatModel(replies=[AIMessage("Waiting.") for _ in range(2)])
         first = run_agent(spec, HAIKU, runs_dir=self.runs, llm=llm)
 

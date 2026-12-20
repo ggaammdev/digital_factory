@@ -14,6 +14,7 @@ from digital_factory.agent import control
 from digital_factory.agent.control import FactoryAgent, is_autopilot
 from digital_factory.agent.tools import PlantTools
 from digital_factory.decision_log import DecisionLog
+from digital_factory.plant.config import DEFAULT_CONFIG_PATH
 from digital_factory.plant.emulated import EmulatedPlant
 from digital_factory.plant.history import History
 from digital_factory.ui.cli import main, parse_autopilot_command, run_autopilot
@@ -138,6 +139,15 @@ class TestCliMain(unittest.TestCase):
 
         self.assertIn("Seed: 7", output)
         self.assertEqual(History("factory.db").run_info()["seed"], "7")
+
+    def test_config_file_defines_the_plant(self):
+        config = DEFAULT_CONFIG_PATH.read_text()
+        with open("plant.toml", "w") as f:
+            f.write(config.replace("starting_cash = 5000.0", "starting_cash = 7000.0"))
+
+        output = self.run_main(["--config", "plant.toml"], ["status", "exit"])
+
+        self.assertIn("Cash: $7000.00", output)
 
     def test_turns_are_recorded_in_the_decision_log(self):
         self.run_main([], ["hello", "exit"], [AIMessage(content="Hello.")])

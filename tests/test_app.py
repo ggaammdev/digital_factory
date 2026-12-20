@@ -16,6 +16,7 @@ from streamlit.testing.v1 import AppTest
 
 from digital_factory.agent import control as agent
 from digital_factory.decision_log import DecisionLog
+from digital_factory.plant.config import DEFAULT_CONFIG_PATH
 from digital_factory.ui.chat import COMPACTION_NOTE
 from tests.test_agent import SUMMARY, MockClaudeAPI, ScriptedChatModel, tool_call
 
@@ -64,6 +65,16 @@ class TestChatApp(unittest.TestCase):
         self.assertEqual(self.metric(app, "Tick"), "0")
         self.assertEqual(self.metric(app, "Cash"), "$5,000")
         self.assertIn("Running normally", self.html(app))
+
+    def test_the_plant_config_file_comes_from_the_environment(self):
+        config = DEFAULT_CONFIG_PATH.read_text()
+        with open("plant.toml", "w") as f:
+            f.write(config.replace("starting_cash = 5000.0", "starting_cash = 7000.0"))
+
+        with patch.dict(os.environ, {"DIGITAL_FACTORY_CONFIG": "plant.toml"}):
+            app = self.run_app([])
+
+        self.assertEqual(self.metric(app, "Cash"), "$7,000")
 
     def test_a_turn_shows_reply_and_tool_step_and_updates_the_sidebar(self):
         app = self.run_app(

@@ -1,11 +1,28 @@
 """The numbers that define a plant: its products, its machines and its costs.
 
-A config is plain, frozen data. It already holds lists of products and
-machines, so a plant with several of each needs no new shape; the simple plant
-has one product, `unit`, made on one machine, `line`.
+A config is plain, frozen data, read from a TOML file by `load`; its fields
+carry the names of the file's keys. It holds lists of products and machines,
+so a plant with several of each needs no new shape. `configs/simple.toml` is
+the simple plant: one product, `unit`, made on one machine, `line`.
 """
 
-from dataclasses import dataclass
+import math
+import os
+import tomllib
+from collections.abc import Iterable
+from dataclasses import dataclass, fields
+from pathlib import Path
+from typing import Any
+
+# The simple plant, in the repository's configs/ folder.
+DEFAULT_CONFIG_PATH = Path(__file__).resolve().parents[2] / "configs" / "simple.toml"
+
+SHIFTS = ("DAY", "NIGHT")
+DEMAND_SOURCES = ("synthetic",)
+
+
+class ConfigError(ValueError):
+    """A plant config that can't be used: it names the file and the key at fault."""
 
 
 @dataclass(frozen=True)
@@ -14,7 +31,8 @@ class DemandConfig:
 
     Demand is `base` units per tick, raised or lowered by up to `swing` over
     the cycle, plus a whole number of units between `-noise` and `noise`.
-    The price moves with demand the same way, around `base_price`.
+    The price moves with demand the same way, around `base_price`. `phase`
+    shifts the cycle that many ticks later.
     """
 
     base: int
@@ -24,6 +42,7 @@ class DemandConfig:
     price_swing: float
     price_noise: float
     cycle_ticks: int
+    phase: int
 
 
 @dataclass(frozen=True)
@@ -36,12 +55,29 @@ class ProductConfig:
 
 
 @dataclass(frozen=True)
+class BreakdownConfig:
+    """When a machine may break: below `below_health`, more likely the lower its health."""
+
+    below_health: float
+    max_probability: float
+
+
+@dataclass(frozen=True)
 class MachineConfig:
     name: str
     capacity: int  # units the machine can have in production at once
     repair_cost: float  # $ per repair, back to 100% health
     products: tuple[str, ...]  # the products it can make
+    changeover_ticks: int  # extra ticks for a job of another product than its last
     wear_per_unit: dict[str, float]  # health lost per unit started, by shift
+    breakdown: BreakdownConfig
+
+
+@dataclass(frozen=True)
+class DemandSourceConfig:
+    """Where demand comes from: "synthetic" is each product's own cycle and noise."""
+
+    source: str
 
 
 @dataclass(frozen=True)
@@ -52,40 +88,192 @@ class PlantConfig:
     forecast_horizon: int  # ticks covered by the market forecast
     products: tuple[ProductConfig, ...]
     machines: tuple[MachineConfig, ...]
+    demand: DemandSourceConfig
 
-    @classmethod
-    def simple(cls) -> "PlantConfig":
-        """The simple plant: one production line making one product.
 
-        Whole-dollar amounts stay ints, so messages read "$500", not "$500.0".
-        """
-        unit = ProductConfig(
-            name="unit",
-            unit_cost=50,
-            job_duration=5,
-            holding_cost_per_tick=2,
-            demand=DemandConfig(
-                base=4,
-                swing=2,
-                noise=1,
-                base_price=150.0,
-                price_swing=20.0,
-                price_noise=5,
-                cycle_ticks=24,
-            ),
+def plain_number(value: float) -> int | float:
+    """A number as people write it: 200.0 as 200, 202.5 as it is.
+
+    TOML gives amounts as floats; the plant states whole ones without ".0"
+    ("Cost: $200"), in its messages and in what the tools report.
+    """
+    return int(value) if float(value).is_integer() else value
+
+
+def dollars(amount: float) -> str:
+    """An amount of money in words: '$200', '$202.5', to the cent."""
+    return f"${plain_number(round(amount, 2))}"
+
+
+def plural(number: float, noun: str) -> str:
+    """A number of things in words: '1 tick', '5 ticks', '1.6 health points'."""
+    return f"{plain_number(number)} {noun}{'' if number == 1 else 's'}"
+
+
+def load(path: str | os.PathLike[str]) -> PlantConfig:
+    """Read a plant config from a TOML file.
+
+    Raises ConfigError, naming the file and the key, for a file that can't be
+    read or isn't TOML, an unknown or missing key, or a bad value: numbers
+    must be positive, except those for which zero means none (noise, swings,
+    phase, changeover and breakdowns).
+    """
+    try:
+        with open(path, "rb") as f:
+            return _plant(tomllib.load(f))
+    except (OSError, tomllib.TOMLDecodeError, ConfigError) as error:
+        reason = error.strerror if isinstance(error, OSError) and error.strerror else error
+        raise ConfigError(f"{path}: {reason}") from error
+
+
+def _keys(shape: type) -> tuple[str, ...]:
+    """The keys of a config table: the field names of its dataclass."""
+    return tuple(f.name for f in fields(shape))
+
+
+def _is_name(value: Any) -> bool:
+    return isinstance(value, str) and bool(value)
+
+
+def _is_number(value: Any) -> bool:
+    """A finite int or float (TOML's true and false are not numbers)."""
+    return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
+
+
+class _Table:
+    """A TOML table being read: it has exactly the expected keys, and hands out checked values."""
+
+    def __init__(self, data: Any, where: str, keys: Iterable[str]) -> None:
+        self.where = where
+        if not isinstance(data, dict):
+            raise ConfigError(f"{where!r} must be a table.")
+        keys = tuple(keys)
+        for key in data:
+            if key not in keys:
+                raise ConfigError(f"Unknown key {self.name(key)!r}.")
+        for key in keys:
+            if key not in data:
+                raise ConfigError(f"Missing key {self.name(key)!r}.")
+        self.data = data
+
+    def name(self, key: str) -> str:
+        """The key's full name, such as 'machines[0].capacity'."""
+        return f"{self.where}.{key}" if self.where else key
+
+    def number(self, key: str, zero: bool = False) -> float:
+        """A positive number (or zero, if `zero`), as a float."""
+        value = self.data[key]
+        if not _is_number(value):
+            raise ConfigError(f"{self.name(key)!r} must be a number, not {value!r}.")
+        if value < 0 or (value == 0 and not zero):
+            least = "zero or more" if zero else "more than zero"
+            raise ConfigError(f"{self.name(key)!r} must be {least}, not {value!r}.")
+        return float(value)
+
+    def whole(self, key: str, zero: bool = False) -> int:
+        """A positive whole number (or zero, if `zero`)."""
+        value = self.data[key]
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ConfigError(f"{self.name(key)!r} must be a whole number, not {value!r}.")
+        return int(self.number(key, zero))
+
+    def text(self, key: str) -> str:
+        value = self.data[key]
+        if not _is_name(value):
+            raise ConfigError(f"{self.name(key)!r} must be a name in quotes, not {value!r}.")
+        return value
+
+    def texts(self, key: str) -> tuple[str, ...]:
+        """A non-empty list of names."""
+        values = self.data[key]
+        if not isinstance(values, list) or not values or not all(_is_name(v) for v in values):
+            raise ConfigError(f"{self.name(key)!r} must be a list of names, not {values!r}.")
+        return tuple(values)
+
+    def table(self, key: str, keys: Iterable[str]) -> "_Table":
+        return _Table(self.data[key], self.name(key), keys)
+
+    def tables(self, key: str, keys: Iterable[str]) -> list["_Table"]:
+        """A non-empty array of tables, such as [[products]]."""
+        items = self.data[key]
+        if not isinstance(items, list) or not items:
+            raise ConfigError(f"{self.name(key)!r} must hold at least one [[{key}]] table.")
+        return [_Table(item, f"{self.name(key)}[{i}]", keys) for i, item in enumerate(items)]
+
+
+def _plant(data: dict[str, Any]) -> PlantConfig:
+    table = _Table(data, "", _keys(PlantConfig))
+    products = tuple(_product(t) for t in table.tables("products", _keys(ProductConfig)))
+    names = _unique_names(products, "products")
+    machines = tuple(_machine(t, names) for t in table.tables("machines", _keys(MachineConfig)))
+    _unique_names(machines, "machines")
+    return PlantConfig(
+        name=table.text("name"),
+        starting_cash=table.number("starting_cash"),
+        running_cost_per_tick=table.number("running_cost_per_tick"),
+        forecast_horizon=table.whole("forecast_horizon"),
+        products=products,
+        machines=machines,
+        demand=_demand_source(table.table("demand", _keys(DemandSourceConfig))),
+    )
+
+
+def _unique_names(items: Iterable[ProductConfig | MachineConfig], kind: str) -> list[str]:
+    names = [item.name for item in items]
+    for name in names:
+        if names.count(name) > 1:
+            raise ConfigError(f"Two of the {kind} are named {name!r}.")
+    return names
+
+
+def _product(table: _Table) -> ProductConfig:
+    return ProductConfig(
+        name=table.text("name"),
+        unit_cost=table.number("unit_cost"),
+        job_duration=table.whole("job_duration"),
+        holding_cost_per_tick=table.number("holding_cost_per_tick"),
+        demand=_market(table.table("demand", _keys(DemandConfig))),
+    )
+
+
+def _market(table: _Table) -> DemandConfig:
+    return DemandConfig(
+        base=table.whole("base"),
+        swing=table.whole("swing", zero=True),
+        noise=table.whole("noise", zero=True),
+        base_price=table.number("base_price"),
+        price_swing=table.number("price_swing", zero=True),
+        price_noise=table.number("price_noise", zero=True),
+        cycle_ticks=table.whole("cycle_ticks"),
+        phase=table.whole("phase", zero=True),
+    )
+
+
+def _machine(table: _Table, products: list[str]) -> MachineConfig:
+    makes = table.texts("products")
+    for product in makes:
+        if product not in products:
+            raise ConfigError(f"{table.name('products')!r} names an unknown product {product!r}.")
+    wear = table.table("wear_per_unit", SHIFTS)
+    breakdown = table.table("breakdown", _keys(BreakdownConfig))
+    return MachineConfig(
+        name=table.text("name"),
+        capacity=table.whole("capacity"),
+        repair_cost=table.number("repair_cost"),
+        products=makes,
+        changeover_ticks=table.whole("changeover_ticks", zero=True),
+        wear_per_unit={shift: wear.number(shift) for shift in SHIFTS},
+        breakdown=BreakdownConfig(
+            below_health=breakdown.number("below_health", zero=True),
+            max_probability=breakdown.number("max_probability", zero=True),
+        ),
+    )
+
+
+def _demand_source(table: _Table) -> DemandSourceConfig:
+    source = table.text("source")
+    if source not in DEMAND_SOURCES:
+        raise ConfigError(
+            f"{table.name('source')!r} must be one of {DEMAND_SOURCES}, not {source!r}."
         )
-        line = MachineConfig(
-            name="line",
-            capacity=30,
-            repair_cost=200,
-            products=("unit",),
-            wear_per_unit={"DAY": 1.0, "NIGHT": 1.6},
-        )
-        return cls(
-            name="simple",
-            starting_cash=5000.0,
-            running_cost_per_tick=300,
-            forecast_horizon=8,
-            products=(unit,),
-            machines=(line,),
-        )
+    return DemandSourceConfig(source=source)

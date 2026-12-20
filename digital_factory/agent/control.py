@@ -70,19 +70,24 @@ COMPACTION_BETA = "compact-2026-01-12"
 
 CACHE = {"type": "ephemeral"}
 
-# The system instruction sits next to this module.
+# The system instruction's template sits next to this module. The plant's
+# rules, in words, take the place of RULES_PLACEHOLDER.
 SYSTEM_INSTRUCTION_PATH = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "system_instruction.txt"
 )
+RULES_PLACEHOLDER = "{rules}"
 
 logger = logging.getLogger(__name__)
 
 
-def load_system_instruction(path: str = SYSTEM_INSTRUCTION_PATH) -> str:
-    """The system instruction Claude reads, from the text file next to this module."""
+def load_system_instruction(rules: str, path: str = SYSTEM_INSTRUCTION_PATH) -> str:
+    """The system instruction Claude reads: the template next to this module, with `rules`.
+
+    `rules` is the plant's rules in words, as `Plant.rules_text()` gives them.
+    """
     try:
         with open(path, "r") as f:
-            return f.read()
+            return f.read().replace(RULES_PLACEHOLDER, rules)
     except FileNotFoundError:
         print(f"Error: System instruction file not found at {path}")
         return "You are a helpful factory manager."
@@ -372,11 +377,13 @@ class FactoryAgent:
         # The tokens of each request to Claude, and of each compaction, in order.
         self.usage: List[RequestUsage] = []
 
-        # The PlantTools methods become LangChain tools as they are: the name,
-        # description and argument schema come from each method's signature
-        # and docstring.
+        # The PlantTools methods become LangChain tools: the name and argument
+        # schema come from each method's signature and docstring, the
+        # description from the tools' descriptions of this plant.
         self.lc_tools = [
-            StructuredTool.from_function(func, parse_docstring=True)
+            StructuredTool.from_function(
+                func, description=tools.descriptions[func.__name__], parse_docstring=True
+            )
             for func in (
                 tools.start_job,
                 tools.cancel_job,
