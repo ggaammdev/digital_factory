@@ -1,0 +1,126 @@
+# The plant 'small', written by scripts/make_plant_config.py. To change it, run
+# the script again rather than editing this file:
+#   venv/bin/python scripts/make_plant_config.py --name small --skus 20 --families 4 --stock-families 2 --groups 2 --machines 4 --orders-per-tick 3 --load 0.85 --seed 0 --running-cost-share 0.25 --due-in 12 30 --max-probability 0.15
+# 20 SKUs in 4 families (2 made to stock), 4 machines in 2 groups, about 3 orders a tick.
+# Money is in dollars; times are in ticks of about an hour.
+
+name = "small"
+starting_cash = 37974.0
+running_cost_per_tick = 934.0
+forecast_horizon = 10
+forecast_noise = 0.15
+
+[orders]
+source = "synthetic"
+
+[[groups]]
+name = "G1"
+
+[[groups]]
+name = "G2"
+
+[[machines]]
+name = "M01"
+group = "G1"
+rate = 13
+changeover_ticks = 1
+repair_cost = 300.0
+wear_per_unit = 0.2
+breakdown = { below_health = 60, max_probability = 0.15 }
+
+[[machines]]
+name = "M02"
+group = "G1"
+rate = 13
+changeover_ticks = 1
+repair_cost = 300.0
+wear_per_unit = 0.2
+breakdown = { below_health = 60, max_probability = 0.15 }
+
+[[machines]]
+name = "M03"
+group = "G2"
+rate = 13
+changeover_ticks = 1
+repair_cost = 300.0
+wear_per_unit = 0.2
+breakdown = { below_health = 60, max_probability = 0.15 }
+
+[[machines]]
+name = "M04"
+group = "G2"
+rate = 13
+changeover_ticks = 1
+repair_cost = 300.0
+wear_per_unit = 0.2
+breakdown = { below_health = 60, max_probability = 0.15 }
+
+[[families]]
+name = "F001"
+group = "G1"
+kind = "order"
+skus = 5
+top_fraction = 0.2
+top_share = 0.8
+unit_cost = 45.83
+price = 91.36
+holding_cost_per_tick = 0.2
+orders_per_tick = 0.75
+qty = [5, 40]
+cycle = { swing = 0.31, ticks = 24, phase = 19 }
+due_in = [12, 30]
+rush_share = 0.1
+rush_due_in = [3, 6]
+rush_premium = 1.25
+late_penalty = 0.05
+cancel_after = 12
+
+[[families]]
+name = "F002"
+group = "G1"
+kind = "stock"
+skus = 5
+top_fraction = 0.2
+top_share = 0.8
+unit_cost = 68.42
+price = 115.84
+holding_cost_per_tick = 0.2
+orders_per_tick = 0.75
+qty = [1, 10]
+cycle = { swing = 0.22, ticks = 24, phase = 4 }
+stock_cover = 6
+
+[[families]]
+name = "F003"
+group = "G2"
+kind = "order"
+skus = 5
+top_fraction = 0.2
+top_share = 0.8
+unit_cost = 40.26
+price = 80.75
+holding_cost_per_tick = 0.2
+orders_per_tick = 0.75
+qty = [5, 40]
+cycle = { swing = 0.22, ticks = 24, phase = 9 }
+due_in = [12, 30]
+rush_share = 0.1
+rush_due_in = [3, 6]
+rush_premium = 1.25
+late_penalty = 0.05
+cancel_after = 12
+
+[[families]]
+name = "F004"
+group = "G2"
+kind = "stock"
+skus = 5
+top_fraction = 0.2
+top_share = 0.8
+unit_cost = 39.68
+price = 85.55
+holding_cost_per_tick = 0.2
+orders_per_tick = 0.75
+qty = [1, 10]
+cycle = { swing = 0.38, ticks = 24, phase = 9 }
+stock_cover = 6
