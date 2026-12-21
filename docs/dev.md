@@ -39,6 +39,7 @@ The settings for ruff and import-linter are in `pyproject.toml`. It holds tool s
 
 ```
 digital_factory/
+  __init__.py
   __main__.py               python -m digital_factory: the command line
   decision_log.py           DecisionLog: one row per decision, in the plant's SQLite file
   plant/
@@ -69,19 +70,44 @@ digital_factory/
     chat.py                 the Streamlit chat page: supervised mode and closed-loop control
     cli.py                  the command line: supervised mode and closed-loop control
 app.py                      launcher for the chat page: streamlit run app.py
-configs/                    plant configs in TOML: simple.toml is the default plant, complex.toml the complex one, limited.toml the complex one with write-back limits
+configs/
+  simple.toml               the default plant: one line, one product
+  complex.toml              three machines, two products, changeovers and random breakdowns
+  limited.toml              extends complex.toml with write-back limits on the agent
   demand/sample_week.csv    a synthetic week of demand to replay
 scripts/
   make_sample_demand.py     writes configs/demand/sample_week.csv, the same bytes every time
-tests/                      unit tests (unittest)
-docs/                       documentation for users and contributors
+tests/                      unit tests (unittest), one file per area; the README lists them
+docs/
+  dev.md                    these notes
+  evaluation.md             the evaluation report, written by the report command: don't edit it by hand
 pyproject.toml              ruff and import-linter settings
 requirements.txt            app dependencies, exact pins
 requirements-dev.txt        checking tools, exact pins
 .github/workflows/ci.yml    CI
 ```
 
-Running the app writes the plant's history to `factory.db` in the repository root. It is git-ignored, and so is `runs/`, the folder for evaluation run data: one folder per run (`plant.db` and `result.json`), and `runs/ledger.jsonl`, the cost of every paid run. Agent runs of the evaluation harness are billed: they need `--paid`, and the budget guard refuses one that could take the ledger's total past $50.00. `python -m digital_factory.evaluation budget` prints what is spent and what remains. `python -m digital_factory.evaluation report` writes the evaluation report, `docs/evaluation.md`, from the `result.json` files in `runs/` alone (`--runs` and `--out` choose other paths); it reads no ledger and no clock, so the same runs give the same file, and every number in it comes from the runs. Tests run the harness on the scripted model, in temporary folders, so they never add to the ledger.
+Data the app and the harness write is git-ignored: `factory.db` and its `factory.db.bak-*` backups, and `runs/`.
+
+## Running
+
+```bash
+venv/bin/streamlit run app.py                     # the chat UI; DIGITAL_FACTORY_CONFIG picks the plant config
+venv/bin/python -m digital_factory --help         # the command line: --autopilot, --seed, --config, --fallback
+venv/bin/python -m digital_factory.evaluation --help   # run, shadow, report and budget
+```
+
+The chat UI and the command line call Claude on every turn, and write the plant's history and the decision log to `factory.db` in the working directory. Every session starts at tick 0 in that file and replaces rows only as it reaches them. A `factory.db` of an older schema version is renamed to `factory.db.bak-<version>` and a new one started; nothing deletes it. `DIGITAL_FACTORY_MODEL` picks the interactive model (default `claude-opus-5-5`).
+
+## Runs, the ledger and the report
+
+The evaluation harness (`evaluation/harness.py`, through the `run` and `shadow` commands) keeps three things apart:
+
+- **A run** is one decider on one plant config and seed: a rule (`run --who rules` or a rule's name, free), the agent in closed-loop control (`run --who agent --paid`) or the agent in shadow mode beside a driver rule (`shadow --paid`). It is stored in `runs/<config>__<who>__seed<k>/`, where `<config>` is the config's `name` (not its file name) and `<who>` is `rule-<name>`, `agent-<model>` or `shadow-<model>-vs-<rule>`. The folder holds `plant.db`, the plant's history and decision log, started fresh, and `result.json`: what was run, how far it got, its operational metrics, the fallback ticks, for the agent its tokens, cost and whether compaction happened, in shadow mode the comparison with the driver, and the commit measured and when the run finished. A run whose `result.json` exists is skipped, even if its config file changed since, so delete its folder to measure it again. A run cut short by an exception or Ctrl+C writes no `result.json`, so it runs again next time, and that attempt first moves the leftover files into `interrupted-<n>/` in the run's folder.
+- **The ledger**, `runs/ledger.jsonl`, has one line per paid run, however it ended: its tokens by type and its cost. The budget guard (`evaluation/budget.py`) reads it. Before a paid run starts, it refuses the run if the ledger's total plus the run's estimate would pass $50.00; the estimate is a fixed first guess per model until a complete 72-tick run on that model is in the ledger, then the costliest such run times 1.25, scaled to the run's ticks. During the run, it stops the run after a tick once another tick could take the spend past $50.00. `budget` prints what is spent, what remains and each model's estimate. Deleting a run's folder doesn't take its cost out of the ledger.
+- **The report**, `docs/evaluation.md`, is written by `report` from the `result.json` files in `runs/` alone (`--runs` and `--out` choose other paths). It reads no ledger and no clock, so the same runs give the same file, and every number in it comes from the runs: costs are the reported runs' own, not the ledger's total. It is committed; `runs/` is not. To change it, change `evaluation/report.py` or the runs, then run `report` again.
+
+Tests run the harness on the scripted model in temporary folders, so they make no paid calls and never add to the ledger.
 
 ## Architecture rules
 
