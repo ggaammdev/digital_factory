@@ -1,5 +1,5 @@
 """Tests for the bounded summary of a plant's state: its counts on a hand-built state, and its
-size and speed on the large plant (Architecture rule 6)."""
+size and speed on the large plant, since nothing sent to Claude may grow with the catalog."""
 
 import json
 import re

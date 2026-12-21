@@ -1,5 +1,5 @@
-"""Architecture rule 7's check: a tick's work grows with the orders, jobs and machines in play,
-so the large plant (5,000 SKUs) runs in seconds, with its history."""
+"""A tick's work grows with the orders, jobs and machines in play, not with the square of
+anything, so the large plant (5,000 SKUs) runs in seconds, with its history."""
 
 import os
 import sqlite3

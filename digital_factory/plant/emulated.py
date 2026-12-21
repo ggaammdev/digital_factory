@@ -46,8 +46,9 @@ machine did in it, and `last_families` each product family's figures.
 
 Given a `History` (`plant/history.py`), the plant writes it at the end of
 each tick: the tick's totals, a row per family and machine, and the orders
-and jobs new or changed since the tick before. A plant without one writes
-nothing.
+and jobs new or changed since the last write that succeeded, so a failed
+write doesn't lose them. A failed write doesn't stop the plant. A plant
+without a history writes nothing.
 
 Its seed fixes everything random about it: the same seed gives the same
 orders, forecasts and breakdowns. Given no seed, it takes one from
@@ -286,7 +287,8 @@ class EmulatedPlant:
         self._totals = _Totals(tick=0)
         self._records = {name: _MachineTick() for name in self._machines}
         self._family_records = {family.name: _FamilyTick() for family in config.families}
-        # The history rows of the orders and jobs new or changed since the last tick written.
+        # The history rows of the orders and jobs new or changed since the last write that
+        # succeeded: they are kept until a write stores them.
         self._order_rows: dict[str, dict[str, Any]] = {}
         self._job_rows: dict[str, dict[str, Any]] = {}
         if history is not None:
@@ -891,7 +893,11 @@ class EmulatedPlant:
 
     def _log_tick(self) -> None:
         """Write the tick just closed to the history, with the orders and jobs new or changed
-        since the tick before; a plant without a history writes nothing."""
+        since the last write that succeeded; a plant without a history writes nothing.
+
+        The order and job rows are kept until a write succeeds, so a failed write's rows go
+        out with the next tick's.
+        """
         if self.history is None:
             return
         tick = self.last_tick["tick"]
@@ -906,8 +912,8 @@ class EmulatedPlant:
             for m in self.config.machines
         ]
         orders, jobs = list(self._order_rows.values()), list(self._job_rows.values())
-        self._order_rows, self._job_rows = {}, {}
-        self.history.log_tick(TickLog((self.last_tick,), families, machines, orders, jobs))
+        if self.history.log_tick(TickLog((self.last_tick,), families, machines, orders, jobs)):
+            self._order_rows, self._job_rows = {}, {}
 
 
 def _machine_view(machine: _Machine) -> MachineView:

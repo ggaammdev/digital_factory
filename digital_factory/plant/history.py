@@ -20,8 +20,12 @@ holds six tables:
   it changes: moved, held, released, started, finished or cancelled.
 
 The plant hands over each tick's rows, with the orders and jobs new or
-changed since the tick before, as one `TickLog`, which is written in one
-transaction with one statement per table. Every run restarts the clock at 0
+changed since the last write that succeeded, as one `TickLog`, which is
+written in one transaction with one statement per table. A failed write is
+logged and counted in `History.failed_writes`, and doesn't stop the plant;
+its order and job rows go out again with the next tick, but its tick, family
+and machine rows are lost, so a run with a failed write has a history with
+gaps. Every run restarts the clock at 0
 and the numbering of orders and jobs, so a row an earlier run wrote to the
 same file is replaced, not kept beside the new one.
 
@@ -155,8 +159,9 @@ class TickLog:
 
     `ticks` holds the tick's one row of totals; `family_ticks` and
     `machine_ticks` a row per family and machine; `orders` and `jobs` the
-    rows of the orders and jobs new or changed since the tick before, as
-    they are now. A row may hold other keys besides its table's columns.
+    rows of the orders and jobs new or changed since the last write that
+    succeeded, as they are now. A row may hold other keys besides its
+    table's columns.
     """
 
     ticks: Sequence[Mapping[str, Any]]
@@ -239,6 +244,7 @@ class History:
 
     def __init__(self, db_path: str) -> None:
         self.db_path = db_path
+        self.failed_writes = 0  # writes that failed, each logged: the file has gaps if any
         prepare_file(db_path)
         with connection(db_path) as conn:
             for table in TABLES:
@@ -248,13 +254,15 @@ class History:
         """Store what defines the run, one row per key, each value as text.
 
         A key stored by an earlier run on the same file is replaced. A failed
-        write is logged and doesn't stop the plant.
+        write is logged and counted in `failed_writes`, and doesn't stop the
+        plant.
         """
         rows = [(key, str(value)) for key, value in info.items()]
         try:
             with connection(self.db_path) as conn:
                 conn.executemany(_insert("run_info", ("key", "value")), rows)
         except sqlite3.Error as e:
+            self.failed_writes += 1
             logger.error("Failed to log run info: %s", e)
 
     def run_info(self) -> dict[str, str]:
@@ -262,10 +270,12 @@ class History:
         with connection(self.db_path) as conn:
             return dict(conn.execute("SELECT key, value FROM run_info"))
 
-    def log_tick(self, log: TickLog) -> None:
+    def log_tick(self, log: TickLog) -> bool:
         """Store one tick's rows, in one transaction: a statement per table.
 
-        A failed write is logged and doesn't stop the plant.
+        Returns whether they were stored. A failed write stores none of them;
+        it is logged and counted in `failed_writes`, and doesn't stop the
+        plant.
         """
         rows = {
             table: [tuple(row[column] for column in COLUMNS[table]) for row in getattr(log, table)]
@@ -276,4 +286,7 @@ class History:
                 for table, table_rows in rows.items():
                     conn.executemany(_insert(table, COLUMNS[table]), table_rows)
         except sqlite3.Error as e:
+            self.failed_writes += 1
             logger.error("Failed to log a tick: %s", e)
+            return False
+        return True

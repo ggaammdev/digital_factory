@@ -10,6 +10,10 @@ A run is stored in its own folder, `runs/<config>__<who>__seed<k>/`, where
 - `result.json`: what was run, how far it got, its operational metrics
   (`metrics.py`), and the commit measured and when the run finished.
 
+A run in which a write to the history failed is stored with `complete`
+false and a `stop_reason` saying how many writes failed: its history has
+gaps, so its metrics can't be trusted.
+
 A run whose `result.json` exists is done: it is skipped, never repeated,
 even if the config file has changed since. Because the folder's name doesn't
 say how many ticks the run lasted, a skip first checks that the stored run is
@@ -81,7 +85,7 @@ class Result:
     paid: bool
     ticks: int  # the ticks the plant ran
     ticks_completed: int  # the ticks the decider ran
-    complete: bool  # the decider ran every tick
+    complete: bool  # the decider ran every tick and every write to the history succeeded
     stop_reason: str | None
     metrics: dict[str, Any]
     tokens: dict[str, int] | None  # None for a planner alone
@@ -107,8 +111,9 @@ def run_planner_run(spec: RunSpec, planner: Planner, runs_dir: Path = RUNS_DIR) 
     folder = spec.folder(runs_dir, who)
     if (done := _finished(folder, spec, who)) is not None:
         return Outcome(done, skipped=True)
-    plant, db = _new_plant(spec, folder)
-    run_planner(plant, planner, spec.ticks, DecisionLog(db))
+    plant, history = _new_plant(spec, folder)
+    run_planner(plant, planner, spec.ticks, DecisionLog(history.db_path))
+    gaps = _history_gaps(history)
     result = Result(
         config=spec.config.name,
         seed=spec.seed,
@@ -118,9 +123,9 @@ def run_planner_run(spec: RunSpec, planner: Planner, runs_dir: Path = RUNS_DIR) 
         paid=False,
         ticks=spec.ticks,
         ticks_completed=spec.ticks,
-        complete=True,
-        stop_reason=None,
-        metrics=compute(db).as_dict(),
+        complete=gaps is None,
+        stop_reason=gaps,
+        metrics=compute(history.db_path).as_dict(),
         tokens=None,
         cost=0.0,
     )
@@ -148,8 +153,19 @@ def _finished(folder: Path, spec: RunSpec, who: str) -> dict[str, Any] | None:
     return stored
 
 
-def _new_plant(spec: RunSpec, folder: Path) -> tuple[EmulatedPlant, str]:
-    """A new plant for the run, writing to a new `plant.db` in its folder.
+def _history_gaps(history: History) -> str | None:
+    """Why the run's stored history is incomplete, or None if every write to it succeeded."""
+    if history.failed_writes == 0:
+        return None
+    writes = "write" if history.failed_writes == 1 else "writes"
+    return (
+        f"{history.failed_writes} history {writes} failed, so the stored history has gaps "
+        "and the metrics can't be trusted"
+    )
+
+
+def _new_plant(spec: RunSpec, folder: Path) -> tuple[EmulatedPlant, History]:
+    """A new plant for the run, writing to a new history, `plant.db`, in its folder.
 
     The files of an interrupted earlier attempt are moved into
     `interrupted-<n>/`, so nothing of it mixes into the new run.
@@ -163,9 +179,9 @@ def _new_plant(spec: RunSpec, folder: Path) -> tuple[EmulatedPlant, str]:
         (folder / f"interrupted-{n}").mkdir()
         for path in leftovers:
             path.rename(folder / f"interrupted-{n}" / path.name)
-    db = str(folder / DB_FILE)
-    plant = EmulatedPlant(config=spec.config, seed=spec.seed, history=History(db))
-    return plant, db
+    history = History(str(folder / DB_FILE))
+    plant = EmulatedPlant(config=spec.config, seed=spec.seed, history=history)
+    return plant, history
 
 
 def _save(folder: Path, result: Result) -> dict[str, Any]:

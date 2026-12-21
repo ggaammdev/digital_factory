@@ -1,5 +1,5 @@
-"""Tests for the plant's SQLite history: its tables against the plant's own figures, and the
-schema version."""
+"""Tests for the plant's SQLite history: its tables against the plant's own figures, the
+schema version, and a failed write."""
 
 import os
 import sqlite3
@@ -8,7 +8,9 @@ import unittest
 from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
+from unittest import mock
 
+from digital_factory.plant import history as history_module
 from digital_factory.plant.config import load
 from digital_factory.plant.emulated import EmulatedPlant
 from digital_factory.plant.history import SCHEMA_VERSION, TABLES, History, schema_version
@@ -206,6 +208,35 @@ class TestTotals(HistoryTest):
         self.assertEqual(live, {job.id: job.state for job in snapshot.jobs})
         waiting = sum(state != "running" for state in live.values())
         self.assertEqual(waiting, totals[-1]["jobs_queued"])
+
+
+class TestFailedWrite(HistoryTest):
+    def run_plant(self, path, fail_at=None):
+        """Five ticks of the small plant, seed 0, with the write of tick `fail_at` failing."""
+        history = History(path)
+        plant = EmulatedPlant(self.config, seed=0, history=history)
+        for tick in range(5):
+            queue_new_orders(plant)
+            if tick != fail_at:
+                plant.tick()
+                continue
+            disk_error = sqlite3.OperationalError("disk I/O error")
+            with (
+                mock.patch.object(history_module, "connection", side_effect=disk_error),
+                self.assertLogs("digital_factory.plant.history", "ERROR"),
+            ):
+                plant.tick()
+        with closing(sqlite3.connect(path)) as conn:
+            rows = {t: conn.execute(f"SELECT * FROM {t} ORDER BY id").fetchall()
+                    for t in ("orders", "jobs")}  # fmt: skip
+        return history.failed_writes, rows
+
+    def test_a_failed_writes_order_and_job_rows_go_out_with_the_next_tick(self):
+        failed, rows = self.run_plant(self.path, fail_at=2)
+        clean, expected = self.run_plant(os.path.join(self.folder, "clean.db"))
+        self.assertEqual((failed, clean), (1, 0))
+        self.assertGreater(len(expected["orders"]), 0)
+        self.assertEqual(rows, expected)
 
 
 if __name__ == "__main__":
