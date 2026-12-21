@@ -19,13 +19,26 @@ Every plan takes three steps, shared by all the planners here:
 
 A machine's queued work is counted in ticks: until the last of its jobs that
 isn't held is expected to finish, plus, for each job the plan gives it, its
-changeover and units over the machine's rate. Ties go to the first machine in
-config order. A broken machine the plan doesn't repair gets a new job only
-when every machine of its group is down.
+units and the changeovers it adds over the machine's rate. Ties go to the
+first machine in config order. A broken machine the plan doesn't repair gets
+a new job only when every machine of its group is down.
 
 The planners differ only in where a new job goes in its machine's queue
-(`DispatchPlanner.position`): `first_come` puts it at the end. A planner never
-moves a job once it is queued: that is left to the review.
+(`DispatchPlanner.position`):
+
+- `first_come`: at the end.
+- `earliest_due`: before the first waiting job that is due later.
+- `family_batch`: right after the last job of its family on the machine (its
+  running job included, held jobs not) that is due within `BATCH_WINDOW`
+  ticks of it, which saves a changeover; with none, as `earliest_due`.
+
+A job is due at its orders' earliest due tick. A job of a stock family is due
+at the tick its SKU's stock runs out at the expected demand of step 3: now
+plus the stock over the demand per tick, rounded down. A job with no due tick
+(no demand, or a made-to-order job whose orders were all cancelled) counts as
+due last, and a new one goes at the end. Held jobs compare by their due tick
+like the others. A planner never moves a job once it is queued: that is left
+to the review.
 """
 
 import math
@@ -33,11 +46,15 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
 from digital_factory.plant.config import MachineConfig, PlantConfig, names, plural
-from digital_factory.plant.interface import Action, OrderView, Snapshot
+from digital_factory.plant.interface import Action, JobView, OrderView, Snapshot
 from digital_factory.policies.base import Forecast, Plan, Planner, PlannerSettings
 
 # Leeway for a target that floating point puts a hair above a whole number of units.
 _ROUNDING = 1e-9
+
+# `family_batch` puts a new job after a job of its family due at most this many ticks before
+# or after it.
+BATCH_WINDOW = 6
 
 
 @dataclass(frozen=True)
@@ -48,15 +65,16 @@ class NewJob:
     family: str
     qty: int
     orders: tuple[str, ...]  # the orders' ids; none for a job for stock
-    due_at: int | None  # the earliest due tick of its orders; None for a job for stock
+    due_at: int | None  # its due tick (see the module's docstring); None: due last
 
 
 @dataclass(frozen=True)
 class Slot:
-    """A job waiting in a machine's queue (queued or held), as a plan sees it."""
+    """A job in a machine's queue, as a plan sees it."""
 
     family: str
-    due_at: int | None
+    due_at: int | None  # its due tick (see the module's docstring); None: due last
+    held: bool = False
 
 
 @dataclass
@@ -68,19 +86,39 @@ class MachinePlan:
     changeover_units: int  # capacity a job of another family than the last spends first
     down: bool = False  # broken, and not repaired by this plan
     work: float = 0.0  # ticks of queued work, the plan's new jobs included
-    family: str | None = None  # the family of its last job that isn't held, or else its last
+    started: str | None = None  # the family of the last job it started (its running job's)
+    running: Slot | None = None  # its running job, if any
     waiting: list[Slot] = field(default_factory=list)  # after the running job, in queue order
 
     def add(self, job: NewJob, position: int | None) -> None:
-        """Count a new job at a position among the jobs waiting (None: the end)."""
-        changeover = 0 if self.family in (None, job.family) else self.changeover_units
-        self.work += (changeover + job.qty) / self.rate
-        slot = Slot(job.family, job.due_at)
-        if position is None or position >= len(self.waiting):
-            self.waiting.append(slot)
-            self.family = job.family
-        else:
-            self.waiting.insert(position, slot)
+        """Count a new job at a position among the jobs waiting (None or past the end: the
+        end): its units, and the changeovers it adds, over the machine's rate."""
+        at = len(self.waiting) if position is None else min(position, len(self.waiting))
+        before, after = self._neighbours(at)
+        added = (
+            self._changeover(before, job.family)
+            + self._changeover(job.family, after)
+            - self._changeover(before, after)
+        )
+        self.work += (added + job.qty) / self.rate
+        self.waiting.insert(at, Slot(job.family, job.due_at))
+
+    def _neighbours(self, at: int) -> tuple[str | None, str | None]:
+        """The families of the jobs that aren't held just before and just after a position
+        among the waiting jobs: before the first, the last job started; after the last, none."""
+        before = next(
+            (self.waiting[i].family for i in range(at - 1, -1, -1) if not self.waiting[i].held),
+            self.started,
+        )
+        after = next((slot.family for slot in self.waiting[at:] if not slot.held), None)
+        return before, after
+
+    def _changeover(self, after: str | None, family: str | None) -> int:
+        """The capacity a job of `family` spends changing over after a job of `after`: none
+        when either is missing or they are the same family."""
+        if after is None or family is None or after == family:
+            return 0
+        return self.changeover_units
 
 
 class DispatchPlanner:
@@ -98,7 +136,7 @@ class DispatchPlanner:
     ) -> Plan:
         """The tick's repairs, then a job per SKU with unassigned orders, then the stock jobs."""
         repaired = repairs(snapshot, config)
-        machines = machine_plans(snapshot, config, repaired)
+        machines = machine_plans(snapshot, forecast, config, repaired)
         for_orders = jobs_for_orders(snapshot)
         for_stock = jobs_for_stock(snapshot, forecast, settings, config)
         actions = [Action("repair_machine", {"machine": name}) for name in repaired]
@@ -127,8 +165,63 @@ class FirstCome(DispatchPlanner):
     name = "first_come"
 
 
+class EarliestDue(DispatchPlanner):
+    """Each new job goes before the first waiting job that is due later: earliest due, first
+    made."""
+
+    name = "earliest_due"
+
+    def position(self, machine: MachinePlan, job: NewJob) -> int | None:
+        """Before the first waiting job due later than the job; None (the end) when none is,
+        or when the job has no due tick."""
+        if job.due_at is None:
+            return None
+        for index, slot in enumerate(machine.waiting):
+            if slot.due_at is None or slot.due_at > job.due_at:
+                return index
+        return None
+
+
+class FamilyBatch(EarliestDue):
+    """Each new job goes right after the last job of its family on the machine that is due
+    within `BATCH_WINDOW` ticks of it, saving a changeover; with none, as `earliest_due`."""
+
+    name = "family_batch"
+
+    def position(self, machine: MachinePlan, job: NewJob) -> int | None:
+        """Right after the last job it batches with (0 when that is the running job); else
+        where `earliest_due` puts it."""
+        partner = last_batch_partner(machine, job)
+        if partner is None:
+            return super().position(machine, job)
+        return partner + 1
+
+
 # The planners by name.
-PLANNERS: dict[str, Planner] = {planner.name: planner for planner in (FirstCome(),)}
+PLANNERS: dict[str, Planner] = {
+    planner.name: planner for planner in (FirstCome(), EarliestDue(), FamilyBatch())
+}
+
+
+def last_batch_partner(machine: MachinePlan, job: NewJob) -> int | None:
+    """The index among the machine's waiting jobs of the last one, not held, that a new job
+    batches with: of its family, due within `BATCH_WINDOW` ticks of it. -1 when only the
+    running job is such a job, None when no job is."""
+    for index in range(len(machine.waiting) - 1, -1, -1):
+        slot = machine.waiting[index]
+        if not slot.held and _batches(slot, job):
+            return index
+    if machine.running is not None and _batches(machine.running, job):
+        return -1
+    return None
+
+
+def _batches(slot: Slot, job: NewJob) -> bool:
+    """Whether a job in a queue is of the new job's family and due within `BATCH_WINDOW` ticks
+    of it (both must have a due tick)."""
+    if slot.family != job.family or slot.due_at is None or job.due_at is None:
+        return False
+    return abs(slot.due_at - job.due_at) <= BATCH_WINDOW
 
 
 def repairs(snapshot: Snapshot, config: PlantConfig) -> list[str]:
@@ -157,10 +250,10 @@ def _worn(machine: MachineConfig, health: float) -> bool:
 
 
 def machine_plans(
-    snapshot: Snapshot, config: PlantConfig, repaired: Sequence[str]
+    snapshot: Snapshot, forecast: Forecast, config: PlantConfig, repaired: Sequence[str]
 ) -> dict[str, MachinePlan]:
-    """Each machine's queue as the snapshot shows it, by name in config order: one pass over
-    the jobs."""
+    """Each machine's queue as the snapshot shows it, with each job's due tick, by name in
+    config order: one pass over the jobs."""
     views = {machine.name: machine for machine in snapshot.machines}
     plans = {
         m.name: MachinePlan(
@@ -168,17 +261,20 @@ def machine_plans(
             rate=m.rate,
             changeover_units=m.changeover_ticks * m.rate,
             down=views[m.name].broken and m.name not in repaired,
-            family=views[m.name].last_family,
+            started=views[m.name].last_family,
         )
         for m in config.machines
     }
+    demand = stock_demand(forecast, config)
     last_finish: dict[str, int] = {}  # machine -> the expected finish of its last job not held
     for job in snapshot.jobs:
         plan = plans[job.machine]
-        if job.state != "running":
-            plan.waiting.append(Slot(job.family, job.due_at))
+        slot = Slot(job.family, due_tick(job, snapshot, demand, config), job.state == "held")
+        if job.state == "running":
+            plan.running = slot
+        else:
+            plan.waiting.append(slot)
         if job.expected_finish is not None:
-            plan.family = job.family
             last_finish[job.machine] = max(job.expected_finish, last_finish.get(job.machine, 0))
     for name, finish in last_finish.items():
         plans[name].work = finish - snapshot.tick + 1
@@ -193,6 +289,24 @@ def least_loaded(
     candidates = [machines[machine.name] for machine in group]
     up = [machine for machine in candidates if not machine.down] or candidates
     return min(up, key=lambda machine: machine.work)
+
+
+def due_tick(
+    job: JobView, snapshot: Snapshot, demand: Mapping[str, float], config: PlantConfig
+) -> int | None:
+    """A queued job's due tick: its orders' earliest; for a job of a stock family, the tick its
+    SKU's stock runs out (`demand`: each stock family's units per tick); else None."""
+    if job.due_at is not None or job.family not in demand:
+        return job.due_at
+    return run_out_tick(snapshot, job.sku, demand[job.family] * config.sku_share(job.sku))
+
+
+def run_out_tick(snapshot: Snapshot, sku: str, demand: float) -> int | None:
+    """The tick a SKU's stock runs out at `demand` units a tick: now plus its stock over the
+    demand, rounded down; None when there is no demand."""
+    if demand <= 0:
+        return None
+    return snapshot.tick + math.floor(snapshot.stock.get(sku, 0) / demand)
 
 
 def jobs_for_orders(snapshot: Snapshot) -> list[NewJob]:
@@ -219,20 +333,22 @@ def jobs_for_stock(
     snapshot: Snapshot, forecast: Forecast, settings: PlannerSettings, config: PlantConfig
 ) -> list[NewJob]:
     """A job for the shortfall of each stock SKU whose stock plus the units of its jobs fall
-    short of its cover target, family by family in config order: one pass over the stock
-    families' SKUs."""
+    short of its cover target, family by family in config order, each due when its SKU's
+    stock runs out: one pass over the stock families' SKUs."""
     in_jobs = units_in_jobs(snapshot)
     jobs = []
     for family in config.families:
         cover = settings.stock_cover.get(family.name, 0)
         if family.kind != "stock" or cover <= 0:
             continue
-        covered = cover * demand_per_tick(forecast, family.name)  # the family's target
+        demand = demand_per_tick(forecast, family.name)
         for sku in config.skus(family.name):
             have = snapshot.stock.get(sku, 0) + in_jobs.get(sku, 0)
-            qty = stock_job_size(covered * config.sku_share(sku), have)
+            share = config.sku_share(sku)
+            qty = stock_job_size(cover * demand * share, have)
             if qty:
-                jobs.append(NewJob(sku, family.name, qty, (), None))
+                due = run_out_tick(snapshot, sku, demand * share)
+                jobs.append(NewJob(sku, family.name, qty, (), due))
     return jobs
 
 
@@ -242,6 +358,11 @@ def units_in_jobs(snapshot: Snapshot) -> dict[str, int]:
     for job in snapshot.jobs:
         units[job.sku] = units.get(job.sku, 0) + job.qty
     return units
+
+
+def stock_demand(forecast: Forecast, config: PlantConfig) -> dict[str, float]:
+    """Each stock family's expected units ordered per tick (`demand_per_tick`)."""
+    return {f.name: demand_per_tick(forecast, f.name) for f in config.families if f.kind == "stock"}
 
 
 def demand_per_tick(forecast: Forecast, family: str) -> float:

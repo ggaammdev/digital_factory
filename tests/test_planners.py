@@ -1,11 +1,13 @@
 """Tests for the planners: `first_come` running the small plant, its stock jobs and repairs on
-hand-built states, and that planning is pure."""
+hand-built states, that planning is pure, and where `earliest_due` and `family_batch` put a new
+job on a tiny plant."""
 
 import os
 import sqlite3
 import tempfile
 import unittest
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 
 from digital_factory.decision_log import DecisionLog
@@ -14,8 +16,9 @@ from digital_factory.plant.config import load
 from digital_factory.plant.emulated import EmulatedPlant
 from digital_factory.plant.history import History
 from digital_factory.plant.interface import JobView, MachineView, OrderView, Snapshot
-from digital_factory.policies.base import PlannerSettings
-from digital_factory.policies.planners import PLANNERS
+from digital_factory.policies.base import PlannerSettings, planner_tick
+from digital_factory.policies.planners import BATCH_WINDOW, PLANNERS, jobs_for_stock
+from tests.test_plant import PlantTest, with_machine
 
 ROOT = Path(__file__).resolve().parents[1]
 SMALL = load(ROOT / "configs" / "small.toml")  # F001, F002 in G1 (M01, M02); F003, F004 in G2
@@ -115,6 +118,9 @@ class TestStockJobs(unittest.TestCase):
         self.assertEqual(jobs["F002-002"], ("M02", 3, [], False))  # M01 has a tick of work
         self.assertEqual(len(jobs), 9)  # every other stock SKU is short of its 3 units
         self.assertFalse({sku for sku in jobs if sku.startswith(("F001", "F003"))})
+        # Due when the stock runs out: F004-001's 30 units last 30 / 8 ticks; F002-002 has none.
+        due = {job.sku: job.due_at for job in jobs_for_stock(state, forecast, SETTINGS, SMALL)}
+        self.assertEqual((due["F004-001"], due["F002-002"]), (3, 0))
 
 
 class TestRepairs(unittest.TestCase):
@@ -172,6 +178,70 @@ class TestPurity(unittest.TestCase):
         self.assertGreater(len(first.actions), 0)
         self.assertEqual(plant.snapshot(), state)
         self.assertEqual(plant.forecast(), forecast)
+
+
+def one_machine_for_two_families(config):
+    """The tiny plant of `tests.test_plant` with group G1 down to M01, which takes a tick to
+    change over, and a second made-to-order family in G1, F003, like F001."""
+    config = with_machine(config, "M01", changeover_ticks=1)
+    return replace(
+        config,
+        machines=tuple(m for m in config.machines if m.name != "M02"),
+        families=(*config.families, replace(config.family("F001"), name="F003")),
+    )
+
+
+class QueuePositionTest(PlantTest):
+    def plan_on(self, planner, rows, jobs):
+        """Queue `jobs` ((sku, order) pairs, 5 units each) on M01 of a tiny plant whose orders
+        are `rows`, let the planner plan and apply its plan, and return the snapshot."""
+        plant = self.plant(rows, adapt=one_machine_for_two_families)
+        for sku, order in jobs:
+            self.queue(plant, "M01", sku, 5, [order])
+        planner_tick(plant, PLANNERS[planner], PlannerSettings.default(plant.config))
+        return plant.snapshot()
+
+
+class TestEarliestDue(QueuePositionTest):
+    def test_a_rush_orders_job_goes_ahead_of_a_queued_job_due_later_and_not_with_first_come(self):
+        # O0-1 is due at 20 and queued as J1. O0-2 is a rush order (above the $30 list
+        # price), due at 3; the planner queues J2 for it on M01, the only machine of G1.
+        rows = [(0, "F001-001", 5, 20, 30), (0, "F001-002", 5, 3, 45)]
+        jobs = [("F001-001", "O0-1")]
+
+        earliest = self.plan_on("earliest_due", rows, jobs)
+        first = self.plan_on("first_come", rows, jobs)
+
+        self.assertTrue(earliest.orders[1].rush)
+        self.assertEqual(earliest.machines[0].queue, ("J2", "J1"))
+        self.assertEqual([(j.id, j.expected_finish) for j in earliest.jobs], [("J2", 0), ("J1", 1)])
+        self.assertEqual(first.machines[0].queue, ("J1", "J2"))
+
+
+class TestFamilyBatch(QueuePositionTest):
+    # J1 (F001, due at 18) and J2 (F003, due at 19) wait on M01; an order of F001 due at
+    # `due` gets a new job, J3. Each job is 5 units, a tick of M01; a changeover is another.
+    rows = [(0, "F001-001", 5, 18, 30), (0, "F003-001", 5, 19, 30)]
+    jobs = [("F001-001", "O0-1"), ("F003-001", "O0-2")]
+
+    def finishes(self, planner, due):
+        snapshot = self.plan_on(planner, [*self.rows, (0, "F001-002", 5, due, 30)], self.jobs)
+        return snapshot.machines[0].queue, {j.id: j.expected_finish for j in snapshot.jobs}
+
+    def test_a_job_goes_after_a_queued_job_of_its_family_and_saves_a_changeover(self):
+        queue, finish = self.finishes("family_batch", due=20)
+        self.assertEqual(queue, ("J1", "J3", "J2"))
+        self.assertEqual(finish, {"J1": 0, "J3": 1, "J2": 3})  # one changeover, before J2
+
+        queue, finish = self.finishes("earliest_due", due=20)  # J1 and J2 are due sooner
+        self.assertEqual(queue, ("J1", "J2", "J3"))
+        self.assertEqual(finish, {"J1": 0, "J2": 2, "J3": 4})  # two changeovers
+
+    def test_it_does_not_once_the_window_is_passed(self):
+        self.assertEqual(BATCH_WINDOW, 6)
+        queue, finish = self.finishes("family_batch", due=18 + BATCH_WINDOW + 1)
+        self.assertEqual(queue, ("J1", "J2", "J3"))  # as earliest_due puts it
+        self.assertEqual(finish["J3"], 4)
 
 
 if __name__ == "__main__":
