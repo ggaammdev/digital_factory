@@ -19,26 +19,41 @@ message saying why.
 
 One tick, `tick()`, in this order:
 
-1. Each machine, in config order, works on one job. With no job running, it
-   starts the first job in its queue that isn't held and pays its materials
-   (`qty × unit_cost`); when cash is short, the job waits and the machine
-   idles. It makes `rate` units of its job a tick; a job finishing with fewer
-   units left leaves the rest of the tick idle.
-2. A finished job's units go to its orders, earliest due first, and each
-   order ships and pays `qty × price`; units its orders don't need go to stock.
-3. The running cost and the holding cost of every unit in stock are paid.
-4. The clock moves on, and the new tick's orders arrive.
+1. Each machine that isn't broken may break down, the likelier the lower its
+   health below its `below_health`. A broken machine makes nothing: its
+   running job keeps its progress and pauses, and it starts no job until a
+   repair.
+2. Each machine that works, in config order, has `rate` units of capacity,
+   spent in queue order on one job at a time: on its running job, and when
+   that finishes, on the next job that isn't held, whose materials
+   (`qty × unit_cost`) it pays as it starts it; when cash is short, the
+   machine idles for the rest of the tick. A job of another family than the
+   machine's last one first takes `changeover_ticks × rate` units of
+   capacity to change over, which may end mid-tick or span ticks. Each unit
+   made wears the machine by `wear_per_unit` health points.
+3. A finished job's units go to its orders, earliest due first; each order
+   ships and pays `qty × price`, less `late_penalty` of that for every tick it
+   is late (never below zero). Units its orders don't need go to stock.
+4. An open order `cancel_after` ticks past due is cancelled and pays nothing.
+   It leaves its job, whose units go to the job's other orders, then stock.
+5. The running cost and the holding cost of every unit in stock are paid.
+6. The clock moves on, and the new tick's orders arrive.
 
 The totals of the tick (`last_tick`) count what happened at its clock: the
 orders that arrived at it and what they shipped from stock, the repairs made
-in it, the tick's work, and its costs.
+in it, the tick's work, and its costs. `last_machines` holds what each
+machine did in it.
 
 Its seed fixes everything random about it: the same seed gives the same
-orders and forecasts. Given no seed, it takes one from `os.urandom` and keeps
-it in `seed`.
+orders, forecasts and breakdowns. Given no seed, it takes one from
+`os.urandom` and keeps it in `seed`.
 """
 
+import copy
+import logging
+import math
 import os
+import random
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
@@ -59,7 +74,10 @@ from digital_factory.plant.interface import (
     OrderView,
     Snapshot,
 )
-from digital_factory.plant.orders import Order, OrderSource, source
+from digital_factory.plant.orders import Order, OrderError, OrderSource, source
+from digital_factory.plant.rules_text import rules_text
+
+_logger = logging.getLogger(__name__)
 
 # Each action's arguments: those it needs, then those it may leave out.
 _ARGUMENTS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
@@ -71,7 +89,15 @@ _ARGUMENTS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "repair_machine": (("machine",), ()),
 }
 # The money in the tick totals, rounded to the cent.
-_MONEY = ("cash", "revenue", "materials_cost", "running_cost", "holding_cost", "repair_cost")
+_MONEY = (
+    "cash",
+    "revenue",
+    "penalties",
+    "materials_cost",
+    "running_cost",
+    "holding_cost",
+    "repair_cost",
+)
 
 
 class _Refused(Exception):
@@ -91,6 +117,7 @@ class _Job:
     held: bool = False
     running: bool = False
     made: int = 0  # units made so far
+    changeover_left: int = 0  # units of capacity its machine still spends changing over
 
     @property
     def state(self) -> str:
@@ -123,22 +150,37 @@ class _Machine:
         self.queue.insert(ahead + position, job)
         return position
 
+    def changeover(self, family: str, after: str | None) -> int:
+        """The units of capacity a job of `family` spends changing over after a job of `after`
+        (None: no job yet, so none)."""
+        if after is None or after == family:
+            return 0
+        return self.config.changeover_ticks * self.config.rate
+
 
 @dataclass
 class _Totals:
-    """What happened at one tick of the clock: its orders, repairs, work and costs."""
+    """What happened at one tick of the clock: its orders, repairs, work and costs.
+
+    `revenue` is the full price of what shipped; `penalties` is what late
+    shipping took off it, so the cash moves by `revenue − penalties` less the
+    costs.
+    """
 
     tick: int
     cash: float = 0.0  # at the end of the tick, after its costs
     revenue: float = 0.0
+    penalties: float = 0.0
     materials_cost: float = 0.0
     running_cost: float = 0.0
     holding_cost: float = 0.0
     repair_cost: float = 0.0
     repairs: int = 0
+    breakdowns: int = 0
     orders_placed: int = 0
     orders_shipped: int = 0  # in full, or a stock order in part
     orders_shipped_late: int = 0
+    orders_cancelled: int = 0
     units_made: int = 0
     units_shipped: int = 0
     units_lost: int = 0  # units of stock orders that stock couldn't fill
@@ -151,6 +193,26 @@ class _Totals:
         """The totals as `last_tick` holds them, money to the cent."""
         totals = asdict(self)
         return {key: round(value, 2) if key in _MONEY else value for key, value in totals.items()}
+
+
+@dataclass
+class _MachineTick:
+    """What one machine did at one tick of the clock: its repairs, breakdown and work."""
+
+    units_made: int = 0
+    changeover_units: int = 0  # capacity spent changing over, in units
+    broken: bool = False  # broken through the tick's work, so it made nothing
+    broke_down: bool = False  # it broke down at the start of the tick's work
+    repairs: int = 0
+    health: float = 100.0  # at the end of the tick
+
+    def report(self) -> dict[str, Any]:
+        """The figures as `last_machines` holds them: `busy` when it made units, and
+        `changing_over` when it spent capacity changing over."""
+        figures = asdict(self)
+        figures["busy"] = self.units_made > 0
+        figures["changing_over"] = self.changeover_units > 0
+        return figures
 
 
 class EmulatedPlant:
@@ -172,6 +234,8 @@ class EmulatedPlant:
         self.clock = 0
         self.cash = config.starting_cash
         self.last_tick: dict[str, Any] = {}  # the most recent tick's totals
+        # The most recent tick's figures for each machine (see `_MachineTick.report`).
+        self.last_machines: dict[str, dict[str, Any]] = {}
         self._machines = {machine.name: _Machine(machine) for machine in config.machines}
         self._jobs: dict[str, _Job] = {}  # queued, held and running, by id
         self._jobs_made = 0  # jobs queued so far, which numbers them
@@ -179,6 +243,7 @@ class EmulatedPlant:
         self._job_of: dict[str, str] = {}  # an assigned open order's id -> its job's id
         self._stock: dict[str, int] = {}  # sku -> units, only SKUs that have stock
         self._totals = _Totals(tick=0)
+        self._records = {name: _MachineTick() for name in self._machines}
         self._receive(self.order_source.arrivals(0))
 
     # --- The state feed ---
@@ -211,6 +276,79 @@ class EmulatedPlant:
         forecasts = {tick: self.order_source.expected(now, tick) for tick in ticks}
         return {tick: units for tick, units in forecasts.items() if units}
 
+    # --- What the control loop needs besides ---
+
+    def check_run(self, ticks: int) -> None:
+        """Raise OrderError (a ValueError) if the orders end before `ticks` more ticks.
+
+        A tick at clock `c` takes the orders of tick `c + 1`, so an order history
+        whose last tick is `last` allows `last − c` more ticks. Synthetic orders
+        never end.
+        """
+        last = self.order_source.last_tick
+        if last is not None and self.clock + ticks > last:
+            raise OrderError(
+                f"A run of {plural(ticks, 'tick')} from tick {self.clock} needs orders up to "
+                f"tick {self.clock + ticks}, and the order history ends at tick {last}: "
+                f"run at most {plural(max(0, last - self.clock), 'tick')}."
+            )
+
+    def stalled_reason(self) -> str | None:
+        """Why no money can come into the plant any more, in words, or None while it can.
+
+        That is when nothing is in stock to sell, no running job can go on (each
+        is on a broken machine whose repair the cash can't pay), and no job can be
+        paid for: the cash doesn't cover the materials of a single unit of any
+        family on a machine that works, or the repair and that unit on a broken
+        one. A queued job costs at least that unit, so none of them can start.
+        """
+        machines = self._machines.values()
+        if self._stock or any(self._can_work(m) for m in machines if m.running):
+            return None
+        cheapest: dict[str, float] = {}  # group -> the cheapest materials of a unit made in it
+        for family in self.config.families:
+            cheapest[family.group] = min(cheapest.get(family.group, math.inf), family.unit_cost)
+        for machine in machines:
+            repair = machine.config.repair_cost if machine.broken else 0.0
+            if self.cash >= cheapest.get(machine.config.group, math.inf) + repair:
+                return None
+        return (
+            f"nothing is in stock to sell, no job can go on, and the cash ({dollars(self.cash)}) "
+            "can't pay for the materials of a single unit on any machine, with the repair of "
+            "a broken one"
+        )
+
+    def _can_work(self, machine: _Machine) -> bool:
+        """Whether the machine isn't broken, or the cash can pay for its repair."""
+        cost = machine.config.repair_cost
+        return not machine.broken or cost <= 0 or self.cash >= cost
+
+    def clone(self) -> "EmulatedPlant":
+        """An independent copy of the plant as it is now, that writes no history.
+
+        It has the same seed, tick and state, so given the same actions its
+        future matches this plant's: orders and breakdowns come from the same
+        seeded generators. It shares the config and the order source, which
+        never change; everything else is copied.
+        """
+        # deepcopy uses what its memo already maps an object to: so the copy
+        # gets no history, and this plant's own config and order source.
+        shared = {
+            id(self.history): None,
+            id(self.config): self.config,
+            id(self.order_source): self.order_source,
+        }
+        return copy.deepcopy(self, shared)
+
+    def rules_text(self) -> str:
+        """How the plant works, in words, with plant-wide numbers (see `plant/rules_text.py`)."""
+        return rules_text(self.config, self.order_source)
+
+    def log_issue(self, category: str, description: str) -> str:
+        """Record a request the control logic can't carry out, in the log."""
+        _logger.warning("[%s] %s", category, description)
+        return "LOGGED"
+
     def _expected_finishes(self) -> dict[str, int | None]:
         """Each job's expected finish, by id: one walk through each machine's queue."""
         return {
@@ -220,24 +358,28 @@ class EmulatedPlant:
         }
 
     def _queue_finishes(self, machine: _Machine) -> dict[str, int | None]:
-        """The tick each job in a machine's queue would finish in, if nothing broke and cash
-        sufficed: the running job's units left, then each job that isn't held in turn.
+        """The tick each job in a machine's queue would finish in, if nothing broke (a broken
+        machine counts as repaired now) and cash sufficed.
 
-        A held job has none (None), and the jobs after it go ahead of it.
+        The capacity the jobs use from the start of the current tick adds up in
+        queue order: the running job's changeover and units left, then each job
+        that isn't held, with its changeover after the job before it. A job
+        finishes in the tick in which that sum reaches its last unit. A held job
+        has none (None), and the jobs after it go ahead of it.
         """
         finishes: dict[str, int | None] = {}
-        free_at = self.clock  # the first tick the machine can work on the next job
+        units, family = 0, machine.last_family  # capacity used so far, and its last family
         for job in machine.queue:
             if job.held:
                 finishes[job.id] = None
                 continue
-            free_at += self._ticks_to_make(machine, job)
-            finishes[job.id] = free_at - 1
+            if job.running:
+                units += job.changeover_left + job.qty - job.made
+            else:
+                units += machine.changeover(job.family, family) + job.qty
+            family = job.family
+            finishes[job.id] = self.clock + math.ceil(units / machine.config.rate) - 1
         return finishes
-
-    def _ticks_to_make(self, machine: _Machine, job: _Job) -> int:
-        """The ticks the machine takes to make the job's units left."""
-        return -(-(job.qty - job.made) // machine.config.rate)
 
     def _order_view(self, order: Order, finishes: dict[str, int | None]) -> OrderView:
         job = self._job_of.get(order.id)
@@ -370,6 +512,7 @@ class EmulatedPlant:
         fixed.health, fixed.broken = 100.0, False
         self._totals.repairs += 1
         self._totals.repair_cost += cost
+        self._records[fixed.name].repairs += 1
         return ActionResult(True, f"{fixed.name} repaired for {dollars(cost)}: health 100%.")
 
     def _job(self, job: Any) -> _Job:
@@ -430,35 +573,74 @@ class EmulatedPlant:
         ends raises OrderError (a ValueError) before anything changes.
         """
         arrivals = self.order_source.arrivals(self.clock + 1)
-        finished = [job for machine in self._machines.values() if (job := self._work(machine))]
+        finished: list[_Job] = []
+        for machine in self._machines.values():
+            self._break_down(machine)
+            finished += self._work(machine)
         for job in finished:
             self._deliver(job)
+        self._cancel_overdue()
         self._pay_running_and_holding()
         self.last_tick = self._close_tick()
         self.clock += 1
         self._totals = _Totals(tick=self.clock)
+        self._records = {name: _MachineTick() for name in self._machines}
         self._receive(arrivals)
 
-    def _work(self, machine: _Machine) -> _Job | None:
-        """A machine's work for the tick; returns its job if the job finished."""
+    def _break_down(self, machine: _Machine) -> None:
+        """A machine that isn't broken may break down, by its config's chance at its health.
+
+        The draw for a machine and tick comes from a generator of its own, so it
+        doesn't depend on anything else drawn.
+        """
+        chance = machine.config.breakdown.chance(machine.health)
+        if machine.broken or chance <= 0:
+            return
+        draw = random.Random(f"{self.seed}:breakdown:{machine.name}:{self.clock}").random()
+        if draw < chance:
+            machine.broken = True
+            self._records[machine.name].broke_down = True
+            self._totals.breakdowns += 1
+
+    def _work(self, machine: _Machine) -> list[_Job]:
+        """A machine's work for the tick: its capacity spent on one job at a time, in queue
+        order; returns the jobs it finished."""
+        record = self._records[machine.name]
         if machine.broken:
-            return None
-        job = machine.running or self._start(machine)
-        if job is None:
-            return None
-        made = min(machine.config.rate, job.qty - job.made)
+            record.broken = True
+            return []
+        finished = []
+        capacity = machine.config.rate
+        while capacity and (job := machine.running or self._start(machine)):
+            capacity = self._make(job, capacity, record)
+            if job.made == job.qty:
+                finished.append(self._finish(machine, job))
+        wear = record.units_made * machine.config.wear_per_unit
+        machine.health = max(0.0, round(machine.health - wear, 2))
+        return finished
+
+    def _make(self, job: _Job, capacity: int, record: _MachineTick) -> int:
+        """Spend capacity on a running job: its changeover, then its units; returns the
+        capacity left."""
+        changing = min(capacity, job.changeover_left)
+        made = min(capacity - changing, job.qty - job.made)
+        job.changeover_left -= changing
         job.made += made
+        record.changeover_units += changing
+        record.units_made += made
         self._totals.units_made += made
-        if job.made < job.qty:
-            return None
+        return capacity - changing - made
+
+    def _finish(self, machine: _Machine, job: _Job) -> _Job:
+        """Take a finished job off its machine's queue."""
         machine.queue.pop(0)
         del self._jobs[job.id]
         self._totals.jobs_finished += 1
         return job
 
     def _start(self, machine: _Machine) -> _Job | None:
-        """Start the first job in the queue that isn't held, paying its materials; None when
-        there is none, or cash is short and it waits."""
+        """Start the first job in the queue that isn't held, paying its materials and setting
+        its changeover; None when there is none, or cash is short and it waits."""
         job = next((job for job in machine.queue if not job.held), None)
         if job is None:
             return None
@@ -469,6 +651,7 @@ class EmulatedPlant:
         self._totals.materials_cost += cost
         self._totals.jobs_started += 1
         job.running = True
+        job.changeover_left = machine.changeover(job.family, machine.last_family)
         machine.queue.remove(job)
         machine.queue.insert(0, job)
         machine.last_family = job.family
@@ -485,6 +668,21 @@ class EmulatedPlant:
                 self._sell(order, order.qty)
         self._add_stock(job.sku, units)
 
+    def _cancel_overdue(self) -> None:
+        """Cancel each open order `cancel_after` ticks past due: it pays nothing, and leaves
+        its job, if any."""
+        overdue = [order for order in self._open.values() if self._overdue(order)]
+        for order in overdue:
+            del self._open[order.id]
+            job = self._job_of.pop(order.id, None)
+            if job is not None:
+                self._jobs[job].orders.remove(order.id)
+            self._totals.orders_cancelled += 1
+
+    def _overdue(self, order: Order) -> bool:
+        cancel_after = self.config.family(order.family).cancel_after
+        return cancel_after is not None and self.clock - order.due_at >= cancel_after
+
     def _pay_running_and_holding(self) -> None:
         """The tick's running cost, and the holding cost of every unit in stock."""
         holding = sum(
@@ -497,7 +695,11 @@ class EmulatedPlant:
         self._totals.holding_cost += holding
 
     def _close_tick(self) -> dict[str, Any]:
-        """The tick's totals, with the cash, stock and queues at its end."""
+        """The tick's totals, with the cash, stock and queues at its end; each machine's
+        figures go to `last_machines`."""
+        for machine in self._machines.values():
+            self._records[machine.name].health = machine.health
+        self.last_machines = {name: record.report() for name, record in self._records.items()}
         totals = self._totals
         totals.cash = self.cash
         totals.units_in_stock = sum(self._stock.values())
@@ -528,14 +730,19 @@ class EmulatedPlant:
             self._sell(order, filled)
 
     def _sell(self, order: Order, units: int) -> None:
-        """Ship units of an order and take their price."""
+        """Ship units of an order and take their price, less the late penalty: `late_penalty`
+        of it for every tick late, never below zero."""
         revenue = round(units * order.price, 2)
-        self._add_cash(revenue)
+        late = max(0, self.clock - order.due_at)
+        share = late * (self.config.family(order.family).late_penalty or 0.0)
+        penalty = round(revenue * min(1.0, share), 2)
+        self._add_cash(revenue - penalty)
         totals = self._totals
         totals.revenue += revenue
+        totals.penalties += penalty
         totals.orders_shipped += 1
         totals.units_shipped += units
-        if self.clock > order.due_at:
+        if late:
             totals.orders_shipped_late += 1
 
     def _add_stock(self, sku: str, units: int) -> None:

@@ -9,8 +9,9 @@ data feed.
 
 Ticks are about an hour. Each open order and each job carries the tick it is
 expected to finish in: the tick in whose work its last units are made, if
-nothing broke and cash sufficed. An order is at risk when that tick is after
-its due tick, and late when its due tick has passed.
+nothing broke and cash sufficed (a broken machine counts as repaired now).
+An order is at risk when that tick is after its due tick, and late when its
+due tick has passed.
 """
 
 from collections.abc import Mapping
