@@ -25,6 +25,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from digital_factory.agent.autopilot import FALLBACK_LIMIT, FALLBACK_STOP_REASON, turn_failure
 from digital_factory.agent.control import (
     AgentEvent,
     FactoryAgent,
@@ -129,26 +130,40 @@ def run_shadow(
     `agent` controls a ShadowPlant (`agent.tools.plant`). Each tick the agent
     takes its turn, started by the shadow standing message; then the driver
     decides on the real plant, its actions are applied and recorded in
-    `decisions`, and the real plant ticks. After each tick the agent stops
-    for good once `stop` gives a reason (by default its autopilot stop rule:
-    a failed or refused turn, or a plant that can do nothing more); a failed
-    turn's reads and actions are recorded then. The driver runs every tick
+    `decisions`, and the real plant ticks. A turn that fails or is refused is
+    recorded as it stands (its reads and actions, which reached only the
+    copy), and the agent takes the next tick's turn, as in closed-loop
+    control. The agent stops for good after FALLBACK_LIMIT such turns in a
+    row, or once `stop` gives a reason (by default the autopilot's stop rule
+    for a plant that can do nothing more; `stop` is given the tick's events
+    without the failure, which is handled here). The driver runs every tick
     whatever the agent does, so the real plant's history is the driver's
-    alone. Returns why the agent stopped, or None if it decided every tick.
+    alone. Returns why the agent stopped, or None if it took every tick's turn.
     """
     shadow = agent.tools.plant
     if not isinstance(shadow, ShadowPlant):
         raise TypeError("Shadow mode needs an agent whose plant is a ShadowPlant.")
     session_id = str(uuid.uuid4())
-    reason = None
+    reason, failed_in_a_row = None, 0
     for step in range(1, ticks + 1):
         events = [] if reason else _shadow_turn(agent, step, ticks, session_id)
         rule_tick(shadow.real, driver, decisions)
-        if reason is None and (reason := _stop_reason(agent, stop, step, events)):
-            # A failed turn's actions were recorded on the copy only: record them.
-            error = next((e.text for e in events if e.kind == "error"), reason)
-            agent.record_unfinished_turn(f"The turn failed: {error}", session_id=session_id)
+        if reason is not None:
+            continue
+        failure = turn_failure(events)
+        if failure is not None:
+            # The clock didn't move for the agent: record the failed turn at its tick.
+            agent.record_unfinished_turn(f"The turn failed: {failure}", session_id=session_id)
+        failed_in_a_row = failed_in_a_row + 1 if failure is not None else 0
+        reason = _stop_reason(agent, stop, step, _without_failure(events))
+        if reason is None and failed_in_a_row >= FALLBACK_LIMIT:
+            reason = FALLBACK_STOP_REASON
     return reason
+
+
+def _without_failure(events: list[AgentEvent]) -> list[AgentEvent]:
+    """A tick's events less its failure or refusal, which `run_shadow` handles itself."""
+    return [event for event in events if event.kind not in ("error", "refusal")]
 
 
 def _stop_reason(

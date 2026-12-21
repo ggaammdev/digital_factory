@@ -84,7 +84,8 @@ class TestShadowRun(unittest.TestCase):
     def test_the_real_plant_runs_as_the_driver_alone_would_run_it(self):
         spec = RunSpec(COMPLEX, 0, 4)
         alone = run_rule(spec, "match_forecast", runs_dir=self.runs).result
-        # Two turns, then the scripted model has no reply left: the third turn fails.
+        # Two turns, then the scripted model has no reply left: turns 3 and 4 fail,
+        # and the agent goes on after each (it stops only after three in a row).
         llm = ScriptedChatModel(
             replies=[tool_call("start_job", START_A), AIMessage("Started S1."), AIMessage("Wait.")]
         )
@@ -101,10 +102,8 @@ class TestShadowRun(unittest.TestCase):
         )
         self.assertEqual(result["metrics"], alone["metrics"])
         self.assertEqual((result["ticks_completed"], result["complete"]), (2, False))
-        self.assertEqual(
-            (result["stop_reason"], result["driver"]), ("the turn failed", "match_forecast")
-        )
-        self.assertEqual(result["comparison"]["ticks"], 3)
+        self.assertEqual((result["stop_reason"], result["driver"]), (None, "match_forecast"))
+        self.assertEqual(result["comparison"]["ticks"], 4)
         self.assertTrue(result["finished_at"] and "commit" in result)
         self.assertIn("[Shadow mode: recorded, not applied]", llm.calls[0][0].text)
         self.assertTrue(llm.calls[1][-1].content.startswith(SHADOW_PREFIX + "Job S1 started"))
@@ -113,14 +112,30 @@ class TestShadowRun(unittest.TestCase):
         rows = DecisionLog(db).read()
         agent = [row for row in rows if row["mode"] == "shadow"]
         driver = [row for row in rows if row["who"] == "rule:match_forecast"]
-        self.assertEqual([row["tick"] for row in agent], [0, 1, 2])
+        self.assertEqual([row["tick"] for row in agent], [0, 1, 2, 3])
         self.assertEqual([row["tick"] for row in driver], [0, 1, 2, 3])
         self.assertEqual(
             agent[0]["prompt"], "Autopilot, shadow mode (1 of 4): decide for this tick."
         )
         self.assertEqual([(a["ok"], a["applied"]) for a in agent[0]["actions"]], [(True, False)])
         self.assertTrue(agent[2]["note"].startswith("The turn failed"))
+        self.assertTrue(agent[3]["note"].startswith("The turn failed"))
         self.assertTrue(all(row["mode"] == "closed-loop" for row in driver))
+
+    def test_the_agent_stops_after_three_failed_turns_in_a_row(self):
+        spec = RunSpec(COMPLEX, 0, 6)
+        llm = ScriptedChatModel(replies=[AIMessage("Wait.")])  # turn 1 replies; turns 2 on fail
+
+        result = run_agent_in_shadow(
+            spec, "claude-haiku-5-5", "match_forecast", runs_dir=self.runs, llm=llm
+        ).result
+
+        self.assertEqual(result["stop_reason"], "the agent failed 3 ticks in a row")
+        self.assertEqual((result["ticks_completed"], result["complete"]), (1, False))
+        self.assertEqual(result["comparison"]["ticks"], 4)  # turns 1 to 4; none after
+        db = self.runs / "complex__shadow-claude-haiku-5-5-vs-match_forecast__seed0" / "plant.db"
+        rows = DecisionLog(str(db)).read()
+        self.assertEqual(len([row for row in rows if row["who"] == "rule:match_forecast"]), 6)
 
 
 class TestCompare(unittest.TestCase):

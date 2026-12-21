@@ -26,8 +26,10 @@ as they do for a rule.
 
 In shadow mode (`shadow.py`) a rule, the driver, runs the plant every tick
 while the agent decides on a copy of it, each turn started by the shadow
-standing message. If the agent stops early, the driver carries on to the last
-tick. The plant's metrics are then the driver's.
+standing message. A turn that fails or is refused is recorded and the agent
+goes on; it stops after three such turns in a row, as closed-loop control
+does. If the agent stops early, the driver carries on to the last tick. The
+plant's metrics are the driver's.
 
 A run on Claude is billed. It needs `paid`, the budget guard must allow it,
 and its cost goes to the ledger however the run ends.
@@ -253,8 +255,9 @@ class TurnWatch:
 
         The stop rule of closed-loop control (the fallback rule ran three ticks
         in a row, or the plant can do nothing more) or, in shadow mode, the
-        autopilot's (a failed or refused turn, or a plant that can do nothing
-        more); then the budget guard.
+        autopilot's for a plant that can do nothing more (`run_shadow` itself
+        stops the agent after three failed turns in a row); then the budget
+        guard.
         """
         progress, loop = self.progress, self.loop
         progress.compaction = progress.compaction or any(e.kind == "compaction" for e in events)
@@ -320,7 +323,8 @@ def _drive(watch: TurnWatch, driver: str | None, decisions: DecisionLog) -> None
     if watch.loop is not None:
         _closed_loop(watch, watch.loop)
     else:
-        run_shadow(watch.agent, POLICIES[driver], watch.ticks, decisions, stop=watch)
+        reason = run_shadow(watch.agent, POLICIES[driver], watch.ticks, decisions, stop=watch)
+        watch.progress.stop_reason = reason  # it may be shadow mode's own: failed turns
     watch.progress.ended = True
 
 

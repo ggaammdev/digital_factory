@@ -91,7 +91,7 @@ def closed_loop_tick(
     ):
         events.append(event)
         yield event
-    failure = _failure(events)
+    failure = turn_failure(events)
     if failure is None:
         loop.agent_ticks += 1
         loop.in_a_row = 0
@@ -99,7 +99,7 @@ def closed_loop_tick(
         yield _fall_back(agent, fallback, loop, failure)
 
 
-def _failure(events: list[AgentEvent]) -> str | None:
+def turn_failure(events: list[AgentEvent]) -> str | None:
     """Why the turn failed (its error, or Claude's refusal), or None if it was completed."""
     return next((e.text for e in events if e.kind in ("error", "refusal")), None)
 
