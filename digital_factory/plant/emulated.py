@@ -42,7 +42,12 @@ One tick, `tick()`, in this order:
 The totals of the tick (`last_tick`) count what happened at its clock: the
 orders that arrived at it and what they shipped from stock, the repairs made
 in it, the tick's work, and its costs. `last_machines` holds what each
-machine did in it.
+machine did in it, and `last_families` each product family's figures.
+
+Given a `History` (`plant/history.py`), the plant writes it at the end of
+each tick: the tick's totals, a row per family and machine, and the orders
+and jobs new or changed since the tick before. A plant without one writes
+nothing.
 
 Its seed fixes everything random about it: the same seed gives the same
 orders, forecasts and breakdowns. Given no seed, it takes one from
@@ -55,6 +60,7 @@ import math
 import os
 import random
 from dataclasses import asdict, dataclass, field
+from datetime import datetime
 from typing import Any
 
 from digital_factory.plant.config import (
@@ -66,6 +72,7 @@ from digital_factory.plant.config import (
     names,
     plural,
 )
+from digital_factory.plant.history import History, TickLog
 from digital_factory.plant.interface import (
     Action,
     ActionResult,
@@ -98,6 +105,16 @@ _MONEY = (
     "holding_cost",
     "repair_cost",
 )
+# An order's figures in the history until it ships, is lost or is cancelled.
+_NOT_SHIPPED = {
+    "job": None,
+    "shipped_at": None,
+    "cancelled_at": None,
+    "units_filled": 0,
+    "units_lost": 0,
+    "revenue": 0.0,
+    "penalty": 0.0,
+}
 
 
 class _Refused(Exception):
@@ -114,10 +131,13 @@ class _Job:
     family: str
     qty: int
     orders: list[str]  # ids of the open orders it is made for; empty for a job for stock
+    queued_at: int  # the tick it was queued at
     held: bool = False
     running: bool = False
     made: int = 0  # units made so far
     changeover_left: int = 0  # units of capacity its machine still spends changing over
+    started_at: int | None = None
+    materials_cost: float = 0.0  # paid when it starts
 
     @property
     def state(self) -> str:
@@ -204,28 +224,47 @@ class _MachineTick:
     broken: bool = False  # broken through the tick's work, so it made nothing
     broke_down: bool = False  # it broke down at the start of the tick's work
     repairs: int = 0
+    repair_cost: float = 0.0
     health: float = 100.0  # at the end of the tick
 
     def report(self) -> dict[str, Any]:
         """The figures as `last_machines` holds them: `busy` when it made units, and
         `changing_over` when it spent capacity changing over."""
         figures = asdict(self)
+        figures["repair_cost"] = round(self.repair_cost, 2)
         figures["busy"] = self.units_made > 0
         figures["changing_over"] = self.changeover_units > 0
         return figures
 
 
+@dataclass
+class _FamilyTick:
+    """What one product family's orders and stock came to at one tick of the clock."""
+
+    units_ordered: int = 0  # of the orders that arrived at the tick
+    units_shipped: int = 0
+    units_lost: int = 0  # units of its stock orders that stock couldn't fill
+    stock: int = 0  # at the end of the tick
+    holding_cost: float = 0.0
+    open_orders: int = 0  # at the end of the tick
+    late_orders: int = 0  # open at the end of the tick and due at it or before
+
+    def report(self) -> dict[str, Any]:
+        """The figures as `last_families` holds them, money to the cent."""
+        return asdict(self) | {"holding_cost": round(self.holding_cost, 2)}
+
+
 class EmulatedPlant:
     """The emulated plant (see the module's docstring), behind the `Plant` interface.
 
-    `history`, where the plant's history would be recorded, is kept but not
-    written to: this plant writes no history.
+    `history`, if given, is where the plant records what happens; the plant
+    stores what defines its run in it at once.
     """
 
     applies_actions = True
 
     def __init__(
-        self, config: PlantConfig, seed: int | None = None, history: object | None = None
+        self, config: PlantConfig, seed: int | None = None, history: History | None = None
     ) -> None:
         self.config = config
         self.seed = seed if seed is not None else int.from_bytes(os.urandom(4), "big")
@@ -234,8 +273,10 @@ class EmulatedPlant:
         self.clock = 0
         self.cash = config.starting_cash
         self.last_tick: dict[str, Any] = {}  # the most recent tick's totals
-        # The most recent tick's figures for each machine (see `_MachineTick.report`).
+        # The most recent tick's figures for each machine (see `_MachineTick.report`) and
+        # each family (see `_FamilyTick`).
         self.last_machines: dict[str, dict[str, Any]] = {}
+        self.last_families: dict[str, dict[str, Any]] = {}
         self._machines = {machine.name: _Machine(machine) for machine in config.machines}
         self._jobs: dict[str, _Job] = {}  # queued, held and running, by id
         self._jobs_made = 0  # jobs queued so far, which numbers them
@@ -244,7 +285,27 @@ class EmulatedPlant:
         self._stock: dict[str, int] = {}  # sku -> units, only SKUs that have stock
         self._totals = _Totals(tick=0)
         self._records = {name: _MachineTick() for name in self._machines}
+        self._family_records = {family.name: _FamilyTick() for family in config.families}
+        # The history rows of the orders and jobs new or changed since the last tick written.
+        self._order_rows: dict[str, dict[str, Any]] = {}
+        self._job_rows: dict[str, dict[str, Any]] = {}
+        if history is not None:
+            history.log_run_info(self._run_info())
         self._receive(self.order_source.arrivals(0))
+
+    def _run_info(self) -> dict[str, Any]:
+        """What defines the run, for the history."""
+        config = self.config
+        return {
+            "seed": self.seed,
+            "config": config.name,
+            "started_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+            "starting_cash": config.starting_cash,
+            "skus": config.sku_count,
+            "families": len(config.families),
+            "groups": len(config.groups),
+            "machines": len(config.machines),
+        }
 
     # --- The state feed ---
 
@@ -439,13 +500,13 @@ class EmulatedPlant:
             )
         position = None if position is None else _whole(position, "position", least=0)
         self._jobs_made += 1
-        job = _Job(
-            f"J{self._jobs_made}", used.name, sku, family.name, qty, [o.id for o in assigned]
-        )
+        orders = [o.id for o in assigned]
+        job = _Job(f"J{self._jobs_made}", used.name, sku, family.name, qty, orders, self.clock)
         at = used.insert(job, position)
         self._jobs[job.id] = job
         for order in assigned:
             self._job_of[order.id] = job.id
+        self._log_job(job)
         return ActionResult(
             True,
             f"Job {job.id} queued on {used.name} at position {at}: "
@@ -463,6 +524,7 @@ class EmulatedPlant:
         del self._jobs[cancelled.id]
         for order in cancelled.orders:
             del self._job_of[order]
+        self._log_job(cancelled, status="cancelled", cancelled_at=self.clock)
         unassigned = f"; {names(cancelled.orders)} unassigned again" if cancelled.orders else ""
         return ActionResult(True, f"Job {cancelled.id} cancelled{unassigned}.")
 
@@ -478,6 +540,7 @@ class EmulatedPlant:
         self._machines[moved.machine].queue.remove(moved)
         at = target.insert(moved, position)
         moved.machine = target.name
+        self._log_job(moved)
         return ActionResult(True, f"Job {moved.id} moved to {target.name} at position {at}.")
 
     def _hold_job(self, job: Any) -> ActionResult:
@@ -489,6 +552,7 @@ class EmulatedPlant:
         if held.held:
             raise _Refused(f"Job {held.id} is already held.")
         held.held = True
+        self._log_job(held)
         return ActionResult(True, f"Job {held.id} held: {held.machine} skips it until released.")
 
     def _release_job(self, job: Any) -> ActionResult:
@@ -496,6 +560,7 @@ class EmulatedPlant:
         if not released.held:
             raise _Refused(f"Job {released.id} isn't held.")
         released.held = False
+        self._log_job(released)
         return ActionResult(
             True, f"Job {released.id} released: {released.machine} makes it in its turn."
         )
@@ -512,7 +577,9 @@ class EmulatedPlant:
         fixed.health, fixed.broken = 100.0, False
         self._totals.repairs += 1
         self._totals.repair_cost += cost
-        self._records[fixed.name].repairs += 1
+        record = self._records[fixed.name]
+        record.repairs += 1
+        record.repair_cost += cost
         return ActionResult(True, f"{fixed.name} repaired for {dollars(cost)}: health 100%.")
 
     def _job(self, job: Any) -> _Job:
@@ -585,7 +652,9 @@ class EmulatedPlant:
         self.clock += 1
         self._totals = _Totals(tick=self.clock)
         self._records = {name: _MachineTick() for name in self._machines}
+        self._family_records = {name: _FamilyTick() for name in self._family_records}
         self._receive(arrivals)
+        self._log_tick()
 
     def _break_down(self, machine: _Machine) -> None:
         """A machine that isn't broken may break down, by its config's chance at its health.
@@ -636,6 +705,7 @@ class EmulatedPlant:
         machine.queue.pop(0)
         del self._jobs[job.id]
         self._totals.jobs_finished += 1
+        self._log_job(job, status="finished", finished_at=self.clock)
         return job
 
     def _start(self, machine: _Machine) -> _Job | None:
@@ -650,11 +720,12 @@ class EmulatedPlant:
         self._add_cash(-cost)
         self._totals.materials_cost += cost
         self._totals.jobs_started += 1
-        job.running = True
+        job.running, job.started_at, job.materials_cost = True, self.clock, cost
         job.changeover_left = machine.changeover(job.family, machine.last_family)
         machine.queue.remove(job)
         machine.queue.insert(0, job)
         machine.last_family = job.family
+        self._log_job(job)
         return job
 
     def _deliver(self, job: _Job) -> None:
@@ -665,7 +736,7 @@ class EmulatedPlant:
             if order.qty <= units:
                 units -= order.qty
                 del self._open[order.id]
-                self._sell(order, order.qty)
+                self._sell(order, order.qty, job.id)
         self._add_stock(job.sku, units)
 
     def _cancel_overdue(self) -> None:
@@ -678,17 +749,23 @@ class EmulatedPlant:
             if job is not None:
                 self._jobs[job].orders.remove(order.id)
             self._totals.orders_cancelled += 1
+            self._log_order(order, "cancelled", job=job, cancelled_at=self.clock)
 
     def _overdue(self, order: Order) -> bool:
         cancel_after = self.config.family(order.family).cancel_after
         return cancel_after is not None and self.clock - order.due_at >= cancel_after
 
     def _pay_running_and_holding(self) -> None:
-        """The tick's running cost, and the holding cost of every unit in stock."""
-        holding = sum(
-            units * self.config.family_of(sku).holding_cost_per_tick
-            for sku, units in self._stock.items()
-        )
+        """The tick's running cost, and the holding cost of every unit in stock; each family's
+        record takes its stock and its holding cost."""
+        holding = 0.0
+        for sku, units in self._stock.items():
+            family = self.config.family_of(sku)
+            cost = units * family.holding_cost_per_tick
+            record = self._family_records[family.name]
+            record.stock += units
+            record.holding_cost += cost
+            holding += cost
         running = self.config.running_cost_per_tick
         self._add_cash(-(running + holding))
         self._totals.running_cost += running
@@ -696,10 +773,14 @@ class EmulatedPlant:
 
     def _close_tick(self) -> dict[str, Any]:
         """The tick's totals, with the cash, stock and queues at its end; each machine's
-        figures go to `last_machines`."""
+        figures go to `last_machines`, and each family's to `last_families`."""
         for machine in self._machines.values():
             self._records[machine.name].health = machine.health
         self.last_machines = {name: record.report() for name, record in self._records.items()}
+        self._count_open_orders()
+        self.last_families = {
+            name: record.report() for name, record in self._family_records.items()
+        }
         totals = self._totals
         totals.cash = self.cash
         totals.units_in_stock = sum(self._stock.values())
@@ -707,11 +788,20 @@ class EmulatedPlant:
         totals.jobs_queued = len(self._jobs) - running
         return totals.report()
 
+    def _count_open_orders(self) -> None:
+        """Each family's open orders at the end of the tick, and those that are late: due at
+        the tick or before, so they can no longer ship on time."""
+        for order in self._open.values():
+            record = self._family_records[order.family]
+            record.open_orders += 1
+            record.late_orders += order.due_at <= self.clock
+
     def _receive(self, arrivals: tuple[Order, ...]) -> None:
         """New orders: a stock order filled from stock as far as it goes, the rest lost; a
         made-to-order order shipped at once when stock covers all of it, else open."""
         for order in arrivals:
             self._totals.orders_placed += 1
+            self._family_records[order.family].units_ordered += order.qty
             in_stock = self._stock.get(order.sku, 0)
             if order.kind == "stock":
                 self._fill(order, in_stock)
@@ -720,18 +810,24 @@ class EmulatedPlant:
                 self._sell(order, order.qty)
             else:
                 self._open[order.id] = order
+                self._log_order(order, "open")
 
     def _fill(self, order: Order, in_stock: int) -> None:
         """A stock order, filled from stock as far as it goes; the rest of its units are lost."""
         filled = min(in_stock, order.qty)
-        self._totals.units_lost += order.qty - filled
+        lost = order.qty - filled
+        self._totals.units_lost += lost
+        self._family_records[order.family].units_lost += lost
         if filled:
             self._add_stock(order.sku, -filled)
             self._sell(order, filled)
+        else:
+            self._log_order(order, "lost", units_lost=lost)
 
-    def _sell(self, order: Order, units: int) -> None:
-        """Ship units of an order and take their price, less the late penalty: `late_penalty`
-        of it for every tick late, never below zero."""
+    def _sell(self, order: Order, units: int, job: str | None = None) -> None:
+        """Ship units of an order (from `job`, or else from stock) and take their price, less
+        the late penalty: `late_penalty` of it for every tick late, never below zero. The
+        units of a stock order that stock couldn't fill are lost."""
         revenue = round(units * order.price, 2)
         late = max(0, self.clock - order.due_at)
         share = late * (self.config.family(order.family).late_penalty or 0.0)
@@ -744,6 +840,11 @@ class EmulatedPlant:
         totals.units_shipped += units
         if late:
             totals.orders_shipped_late += 1
+        self._family_records[order.family].units_shipped += units
+        figures = {"units_filled": units, "units_lost": order.qty - units, "penalty": penalty}
+        self._log_order(
+            order, "shipped", job=job, shipped_at=self.clock, revenue=revenue, **figures
+        )
 
     def _add_stock(self, sku: str, units: int) -> None:
         left = self._stock.get(sku, 0) + units
@@ -754,6 +855,59 @@ class EmulatedPlant:
 
     def _add_cash(self, amount: float) -> None:
         self.cash = round(self.cash + amount, 2)
+
+    # --- The history ---
+
+    def _log_order(self, order: Order, status: str, **figures: Any) -> None:
+        """Keep the order's history row, with its status and the figures given (the others
+        as for an order not shipped); the row kept last is the one written."""
+        if self.history is None:
+            return
+        group = self.config.family(order.family).group
+        row = asdict(order) | {"machine_group": group, "status": status}
+        self._order_rows[order.id] = row | _NOT_SHIPPED | figures
+
+    def _log_job(self, job: _Job, **ending: Any) -> None:
+        """Keep the job's history row as the job is now, or with how it ended: `status` and
+        `finished_at` or `cancelled_at`."""
+        if self.history is None:
+            return
+        self._job_rows[job.id] = {
+            "id": job.id,
+            "machine": job.machine,
+            "machine_group": self._machines[job.machine].config.group,
+            "family": job.family,
+            "sku": job.sku,
+            "qty": job.qty,
+            "orders": len(job.orders),
+            "status": job.state,
+            "queued_at": job.queued_at,
+            "started_at": job.started_at,
+            "finished_at": None,
+            "cancelled_at": None,
+            "materials_cost": job.materials_cost,
+            **ending,
+        }
+
+    def _log_tick(self) -> None:
+        """Write the tick just closed to the history, with the orders and jobs new or changed
+        since the tick before; a plant without a history writes nothing."""
+        if self.history is None:
+            return
+        tick = self.last_tick["tick"]
+        families = [
+            {"tick": tick, "family": f.name, "kind": f.kind, "machine_group": f.group}
+            | self.last_families[f.name]
+            for f in self.config.families
+        ]
+        machines = [
+            {"tick": tick, "machine": m.name, "machine_group": m.group, "rate": m.rate}
+            | self.last_machines[m.name]
+            for m in self.config.machines
+        ]
+        orders, jobs = list(self._order_rows.values()), list(self._job_rows.values())
+        self._order_rows, self._job_rows = {}, {}
+        self.history.log_tick(TickLog((self.last_tick,), families, machines, orders, jobs))
 
 
 def _machine_view(machine: _Machine) -> MachineView:

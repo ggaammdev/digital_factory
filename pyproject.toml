@@ -47,7 +47,7 @@ layers = [
 name = "The agent and planners see only the plant interface"
 type = "forbidden"
 source_modules = ["digital_factory.agent", "digital_factory.policies"]
-forbidden_modules = ["digital_factory.plant.emulated"]
+forbidden_modules = ["digital_factory.plant.emulated", "digital_factory.plant.history"]
 allow_indirect_imports = true
 
 [[tool.importlinter.contracts]]
