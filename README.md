@@ -74,6 +74,25 @@ python -m digital_factory --config configs/complex.toml
 
 For the chat UI, set `DIGITAL_FACTORY_CONFIG=configs/complex.toml`.
 
+### Write-back limits
+
+A config's optional `[limits]` table caps the agent's write-back path, as a first step towards limited write-back. Each limit is optional:
+
+```toml
+[limits]
+max_units_started_per_tick = 8  # units started per tick, across all jobs
+max_spend_per_tick = 1000.0  # $ per tick for job materials and repairs
+allowed_actions = ["start_job", "repair_machine"]  # the kinds of action the agent may send
+```
+
+The agent's tools check each action against the limits before it reaches the plant. Only actions the plant accepted count toward a tick's limits, and an action that would pass one is refused whole: the plant is unchanged, and the agent reads a message that starts with "Refused by the write-back limits" and names the limit. The decision log records it as refused. The system instruction tells the agent the limits. They bind only the agent: the benchmark rules, the driver in shadow mode and the fallback stand for the plant's existing control logic and are not limited.
+
+`configs/limited.toml` is the complex plant with the limits above. A config can start with `extends = "<file>"`, a path relative to it: it then takes every top-level key of that file, and each key it sets itself (a whole table, or all of a list of tables) replaces that file's. Only one level is allowed. Give it its own `name`, since the evaluation harness names a run's folder after it.
+
+```bash
+python -m digital_factory --config configs/limited.toml
+```
+
 ## Replaying demand from a file
 
 Instead of the synthetic daily cycle, a plant can replay demand and prices from a CSV file. This is where a plant's own demand data would connect. Set the config's `[demand]` table to:
@@ -199,6 +218,7 @@ The code is in the `digital_factory` package:
 - `app.py`: A small launcher for the chat UI, for `streamlit run app.py`.
 - `configs/simple.toml`: The simple plant's config.
 - `configs/complex.toml`: The complex plant's config: three machines, two products and random breakdowns.
+- `configs/limited.toml`: The complex plant with write-back limits on the agent's actions.
 - `configs/demand/sample_week.csv`: A synthetic week of demand to replay, written by `scripts/make_sample_demand.py`.
 
 The tests are in `tests/`:

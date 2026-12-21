@@ -1,10 +1,18 @@
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Dict
 
 from digital_factory.decision_log import action_entry
-from digital_factory.plant.config import PlantConfig, dollars, names, plain_number, plural
-from digital_factory.plant.interface import Action, MarketPoint, Plant, Snapshot
+from digital_factory.plant.config import (
+    MachineConfig,
+    PlantConfig,
+    ProductConfig,
+    dollars,
+    names,
+    plain_number,
+    plural,
+)
+from digital_factory.plant.interface import Action, ActionResult, MarketPoint, Plant, Snapshot
 
 
 @dataclass
@@ -21,6 +29,81 @@ class TurnActivity:
     reads: list[str] = field(default_factory=list)
     forecast: dict[str, Any] | None = None
     actions: list[dict[str, Any]] = field(default_factory=list)
+
+
+# How the message of an action the write-back limits refuse starts.
+REFUSED_BY_LIMITS = "Refused by the write-back limits: "
+
+
+class WriteBackLimits:
+    """A plant config's write-back limits, and what the agent's actions used of them in a tick.
+
+    Only actions the plant accepted count, and they count in the tick the
+    plant was at: a turn that fails leaves the clock where it was, so the
+    next turn's actions count in the same tick. An action that would pass a
+    limit is refused whole. The spend of an action is what the plant charges
+    for it: a job's materials (its product's unit cost times its units) or a
+    repair's cost; cancelling a job and changing shift cost nothing.
+    """
+
+    def __init__(self, config: PlantConfig) -> None:
+        self.config = config
+        self.tick: int | None = None  # the tick counted
+        self.units = 0  # units the agent started in it
+        self.spend = 0.0  # $ its actions cost in it
+
+    def refusal(self, action: Action, tick: int) -> str | None:
+        """Why the limits refuse `action` at `tick`, or None if they allow it."""
+        if tick != self.tick:
+            self.tick, self.units, self.spend = tick, 0, 0.0
+        limits = self.config.limits
+        allowed, units, spend = (
+            limits.allowed_actions,
+            limits.max_units_started_per_tick,
+            limits.max_spend_per_tick,
+        )
+        if allowed is not None and action.kind not in allowed:
+            return f"{REFUSED_BY_LIMITS}the allowed actions are {names(allowed)}."
+        if units is not None and self.units + _units(action) > units:
+            return (
+                f"{REFUSED_BY_LIMITS}at most {plural(units, 'unit')} started per tick, "
+                f"and {self.units} already started this tick."
+            )
+        cost = self._cost(action)
+        if spend is not None and self.spend + cost > spend:
+            return (
+                f"{REFUSED_BY_LIMITS}at most {dollars(spend)} spent per tick, and "
+                f"{dollars(self.spend)} already spent this tick; this would cost {dollars(cost)}."
+            )
+        return None
+
+    def count(self, action: Action) -> None:
+        """Count an action the plant accepted, in the tick of the last `refusal` check."""
+        self.units += _units(action)
+        self.spend += self._cost(action)
+
+    def _cost(self, action: Action) -> float:
+        """What the plant charges for `action`. Nothing when its product or machine can't be told
+        from it: the plant refuses such an action."""
+        if action.kind == "start_job":
+            product = _named(self.config.products, action.args.get("product"))
+            return product.unit_cost * action.args.get("qty", 0) if product else 0.0
+        if action.kind == "repair_machine":
+            machine = _named(self.config.machines, action.args.get("machine"))
+            return machine.repair_cost if machine else 0.0
+        return 0.0
+
+
+def _units(action: Action) -> int:
+    """The units an action starts: a job's quantity, none for other kinds."""
+    return action.args.get("qty", 0) if action.kind == "start_job" else 0
+
+
+def _named(items: Sequence[ProductConfig | MachineConfig], name: str | None) -> Any:
+    """The product or machine called `name`, or with none given, the only one; else None."""
+    if name is None:
+        return items[0] if len(items) == 1 else None
+    return next((item for item in items if item.name == name), None)
 
 
 class PlantTools:
@@ -46,11 +129,15 @@ class PlantTools:
 
     `turn` collects what the current turn read and did, for the decision log;
     `begin_turn` starts a new one.
+
+    A plant whose config has write-back limits gets `limits`, which the write
+    tools check before an action reaches the plant (None for a plant without).
     """
 
     def __init__(self, plant: Plant) -> None:
         self.plant = plant
         self.descriptions = tool_descriptions(plant.config)
+        self.limits = WriteBackLimits(plant.config) if plant.config.limited else None
         self.begin_turn()
 
     def begin_turn(self) -> None:
@@ -72,9 +159,17 @@ class PlantTools:
         }
 
     def _act(self, kind: str, **args: Any) -> str:
-        """Send the plant an action, with the arguments given (None means left out)."""
+        """Send the plant an action, with the arguments given (None means left out).
+
+        On a plant with write-back limits, an action that would pass one is
+        refused here and never reaches the plant.
+        """
         action = Action(kind, {name: value for name, value in args.items() if value is not None})
-        result = self.plant.apply(action)
+        limits = self.limits
+        refusal = limits.refusal(action, self.plant.snapshot().tick) if limits is not None else None
+        result = ActionResult(False, refusal) if refusal else self.plant.apply(action)
+        if limits is not None and result.ok:
+            limits.count(action)
         self.turn.actions.append(action_entry(action, result, self.plant.applies_actions))
         return result.message
 

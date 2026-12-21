@@ -43,14 +43,14 @@ digital_factory/
   decision_log.py           DecisionLog: one row per decision, in the plant's SQLite file
   plant/
     interface.py            the plant as the control logic sees it: Plant, Action, ActionResult, Snapshot
-    config.py               PlantConfig: the plant's products, machines and costs, and load() from TOML
+    config.py               PlantConfig: the plant's products, machines, costs and write-back limits, and load() from TOML (with extends)
     demand.py               DemandSource: SyntheticDemand (the daily cycle) or CsvDemand (a file replayed)
     rules_text.py           the plant's rules in words, written from its config, for the system instruction
     emulated.py             EmulatedPlant: the emulated plant, a time-stepped simulation fixed by a seed
     history.py              History: the plant's state, sales and jobs per tick, and what defines the run, in SQLite
   agent/
     control.py              FactoryAgent: the control logic, a LangGraph loop around Claude
-    tools.py                PlantTools: the state feed and write-back path
+    tools.py                PlantTools: the state feed and write-back path, which enforces the write-back limits
     autopilot.py            closed_loop_tick: one tick of closed-loop control, with the fallback to a benchmark rule
     usage.py                RequestUsage: the tokens of each request to Claude, as the API reports them
     system_instruction.txt  the agent's system prompt; the plant's rules go where it says {rules}
@@ -68,7 +68,7 @@ digital_factory/
     chat.py                 the Streamlit chat page: supervised mode and closed-loop control
     cli.py                  the command line: supervised mode and closed-loop control
 app.py                      launcher for the chat page: streamlit run app.py
-configs/                    plant configs in TOML: simple.toml is the default plant, complex.toml the complex one
+configs/                    plant configs in TOML: simple.toml is the default plant, complex.toml the complex one, limited.toml the complex one with write-back limits
   demand/sample_week.csv    a synthetic week of demand to replay
 scripts/
   make_sample_demand.py     writes configs/demand/sample_week.csv, the same bytes every time

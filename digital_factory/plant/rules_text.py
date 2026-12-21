@@ -8,6 +8,7 @@ each machine with its own numbers.
 """
 
 from digital_factory.plant.config import (
+    ACTION_KINDS,
     BreakdownConfig,
     MachineConfig,
     PlantConfig,
@@ -30,27 +31,27 @@ def rules_text(config: PlantConfig, demand: DemandSource) -> str:
 
     The market paragraph describes each product's cycle, or for demand
     replayed from a file, the file's span and ranges.
+
+    A plant with write-back limits has a last paragraph, on its limits.
     """
     if not config.one_of_each:
-        return "\n\n".join(
-            (
-                _plant_production(config),
-                _plant_sales(config),
-                _running_costs(config, "the machines are"),
-                _plant_market(config, demand),
-                _plant_wear(config),
-            )
+        paragraphs = (
+            _plant_production(config),
+            _plant_sales(config),
+            _running_costs(config, "the machines are"),
+            _plant_market(config, demand),
+            _plant_wear(config),
         )
-    product, machine = config.products[0], config.machines[0]
-    return "\n\n".join(
-        (
+    else:
+        product, machine = config.products[0], config.machines[0]
+        paragraphs = (
             _production(product, machine),
             _sales(product),
             _running_costs(config, "the line is"),
             _market(config, product, demand),
             _wear(machine),
         )
-    )
+    return "\n\n".join(paragraphs + ((_limits(config),) if config.limited else ()))
 
 
 def _production(product: ProductConfig, machine: MachineConfig) -> str:
@@ -270,3 +271,34 @@ def _plant_breakdowns(config: PlantConfig) -> str:
         f"{chances}.{never} A broken-down machine's jobs are paused and it can't start a job "
         "until it is repaired; a repair ends the breakdown."
     )
+
+
+# --- Write-back limits ---
+
+
+def _limits(config: PlantConfig) -> str:
+    """The paragraph on the write-back limits: each limit the config sets."""
+    limits = config.limits
+    caps = []
+    if limits.max_units_started_per_tick is not None:
+        caps.append(
+            f"at most {plural(limits.max_units_started_per_tick, 'unit')} started, across all jobs"
+        )
+    if limits.max_spend_per_tick is not None:
+        caps.append(
+            f"at most {dollars(limits.max_spend_per_tick)} spent on job materials and repairs"
+        )
+    if limits.allowed_actions is not None:
+        caps.append(_allowed(limits.allowed_actions))
+    return (
+        f"Write-back limits cap your actions in each tick: {'; '.join(caps)}. Only actions the "
+        "plant accepted count toward a tick's limits. An action that would pass a limit is "
+        'refused whole and changes nothing; its message starts with "Refused by the write-back '
+        'limits".'
+    )
+
+
+def _allowed(allowed: tuple[str, ...]) -> str:
+    others = [kind for kind in ACTION_KINDS if kind not in allowed]
+    refused = f" ({names(others)} {'is' if len(others) == 1 else 'are'} refused)" if others else ""
+    return f"only {names(allowed)} may be used{refused}"

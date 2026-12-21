@@ -10,13 +10,19 @@ machine, `line`.
 Its `[demand]` table says where demand comes from: "synthetic", each
 product's own cycle and noise, or "csv", a file replayed tick by tick (see
 `plant/demand.py`), whose path is relative to the config file.
+
+An optional `[limits]` table caps the agent's write-back path (see
+`LimitsConfig`). A config file may start with `extends = "<file>"`, a path
+relative to it: it then takes every top-level key of that file, a table or
+list of tables as a whole, except those it sets itself, which replace them.
+Only one level: the file it extends can't extend another.
 """
 
 import math
 import os
 import tomllib
 from collections.abc import Iterable
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +31,9 @@ DEFAULT_CONFIG_PATH = Path(__file__).resolve().parents[2] / "configs" / "simple.
 
 SHIFTS = ("DAY", "NIGHT")
 DEMAND_SOURCES = ("synthetic", "csv")
+
+# The kinds of action a plant accepts (their arguments are in `plant/interface.py`).
+ACTION_KINDS = ("start_job", "cancel_job", "repair_machine", "change_shift")
 
 
 class ConfigError(ValueError):
@@ -119,6 +128,23 @@ class DemandSourceConfig:
 
 
 @dataclass(frozen=True)
+class LimitsConfig:
+    """Write-back limits: caps on the actions the agent sends the plant, each optional.
+
+    In each tick the agent may start at most `max_units_started_per_tick`
+    units, across its jobs, and spend at most `max_spend_per_tick` dollars on
+    what the plant charges for its actions (a job's materials, a repair), and
+    it may send only the kinds of action in `allowed_actions`. None means no
+    limit. Only the agent is limited: the benchmark rules, in every role,
+    stand for the plant's existing control logic.
+    """
+
+    max_units_started_per_tick: int | None = None
+    max_spend_per_tick: float | None = None
+    allowed_actions: tuple[str, ...] | None = None
+
+
+@dataclass(frozen=True)
 class PlantConfig:
     name: str
     starting_cash: float
@@ -127,6 +153,7 @@ class PlantConfig:
     products: tuple[ProductConfig, ...]
     machines: tuple[MachineConfig, ...]
     demand: DemandSourceConfig
+    limits: LimitsConfig = field(default_factory=LimitsConfig)  # none by default
 
     @property
     def one_of_each(self) -> bool:
@@ -142,6 +169,11 @@ class PlantConfig:
     def breakdowns(self) -> bool:
         """Whether any of the plant's machines can break down."""
         return any(machine.breakdown.possible for machine in self.machines)
+
+    @property
+    def limited(self) -> bool:
+        """Whether the agent's write-back path has any limit."""
+        return self.limits != LimitsConfig()
 
 
 def plain_number(value: float) -> int | float:
@@ -177,14 +209,51 @@ def load(path: str | os.PathLike[str]) -> PlantConfig:
     must be positive, except those for which zero means none (noise, swings,
     phase, changeover and breakdowns); a breakdown's health threshold is at
     most 100 and its chance at most 1. Every product must be made on some
-    machine.
+    machine, and the limits may allow only known kinds of action.
+
+    A config that `extends` another is merged with it (see the module's
+    docstring); the one it extends must be a complete config of its own.
     """
     try:
-        with open(path, "rb") as f:
-            return _plant(tomllib.load(f), Path(path).parent)
+        data = _toml(Path(path))
+        folder = Path(path).parent
+        if "extends" in data:
+            data, folder = _extended(data, folder)
+        return _plant(data, folder)
     except (OSError, tomllib.TOMLDecodeError, ConfigError) as error:
-        reason = error.strerror if isinstance(error, OSError) and error.strerror else error
-        raise ConfigError(f"{path}: {reason}") from error
+        raise ConfigError(f"{path}: {_reason(error)}") from error
+
+
+def _toml(path: Path) -> dict[str, Any]:
+    with open(path, "rb") as f:
+        return tomllib.load(f)
+
+
+def _reason(error: Exception) -> str:
+    """What went wrong, in words: an OSError's own words, or the error's message."""
+    return error.strerror if isinstance(error, OSError) and error.strerror else str(error)
+
+
+def _extended(data: dict[str, Any], folder: Path) -> tuple[dict[str, Any], Path]:
+    """A config that extends another, merged with it, and the folder its [demand] path is
+    relative to: the folder of the file that sets the [demand] table.
+
+    The merged config has every top-level key of the config extended, except
+    those the extending one sets: its own replace them whole.
+    """
+    extends = data["extends"]
+    if not _is_name(extends):
+        raise ConfigError(f"'extends' must be a config file's path in quotes, not {extends!r}.")
+    path = folder / extends
+    try:
+        parent = _toml(path)
+        if "extends" in parent:
+            raise ConfigError("It extends another config, and only one level is allowed.")
+        _plant(parent, path.parent)  # a complete config of its own
+    except (OSError, tomllib.TOMLDecodeError, ConfigError) as error:
+        raise ConfigError(f"'extends' = {extends!r}: {_reason(error)}") from error
+    own = {key: value for key, value in data.items() if key != "extends"}
+    return {**parent, **own}, folder if "demand" in own else path.parent
 
 
 def _keys(shape: type) -> tuple[str, ...]:
@@ -202,18 +271,23 @@ def _is_number(value: Any) -> bool:
 
 
 class _Table:
-    """A TOML table being read: it has exactly the expected keys, and hands out checked values."""
+    """A TOML table being read: it has exactly the expected keys, and hands out checked values.
 
-    def __init__(self, data: Any, where: str, keys: Iterable[str]) -> None:
+    Each of `keys` must be there, except those in `optional`, and no other key may be.
+    """
+
+    def __init__(
+        self, data: Any, where: str, keys: Iterable[str], optional: Iterable[str] = ()
+    ) -> None:
         self.where = where
         if not isinstance(data, dict):
             raise ConfigError(f"{where!r} must be a table.")
-        keys = tuple(keys)
+        keys, optional = tuple(keys), tuple(optional)
         for key in data:
             if key not in keys:
                 raise ConfigError(f"Unknown key {self.name(key)!r}.")
         for key in keys:
-            if key not in data:
+            if key not in data and key not in optional:
                 raise ConfigError(f"Missing key {self.name(key)!r}.")
         self.data = data
 
@@ -267,7 +341,7 @@ class _Table:
 
 
 def _plant(data: dict[str, Any], folder: Path) -> PlantConfig:
-    table = _Table(data, "", _keys(PlantConfig))
+    table = _Table(data, "", _keys(PlantConfig), optional=("limits",))
     products = tuple(_product(t) for t in table.tables("products", _keys(ProductConfig)))
     names = _unique_names(products, "products")
     machines = tuple(_machine(t, names) for t in table.tables("machines", _keys(MachineConfig)))
@@ -281,6 +355,7 @@ def _plant(data: dict[str, Any], folder: Path) -> PlantConfig:
         products=products,
         machines=machines,
         demand=_demand_source(table.data["demand"], table.name("demand"), folder),
+        limits=_limits(table) if "limits" in table.data else LimitsConfig(),
     )
 
 
@@ -342,6 +417,26 @@ def _machine(table: _Table, products: list[str]) -> MachineConfig:
             below_health=breakdown.number("below_health", zero=True, most=100),
             max_probability=breakdown.number("max_probability", zero=True, most=1),
         ),
+    )
+
+
+def _limits(plant: _Table) -> LimitsConfig:
+    """The [limits] table: each limit optional and positive, its actions known kinds."""
+    keys = _keys(LimitsConfig)
+    table = _Table(plant.data["limits"], plant.name("limits"), keys, optional=keys)
+    given = table.data
+    allowed = table.texts("allowed_actions") if "allowed_actions" in given else None
+    for kind in allowed or ():
+        if kind not in ACTION_KINDS:
+            raise ConfigError(
+                f"{table.name('allowed_actions')!r} names an unknown action {kind!r}: "
+                f"the actions are {names(ACTION_KINDS)}."
+            )
+    units, spend = "max_units_started_per_tick", "max_spend_per_tick"
+    return LimitsConfig(
+        max_units_started_per_tick=table.whole(units) if units in given else None,
+        max_spend_per_tick=table.number(spend) if spend in given else None,
+        allowed_actions=allowed,
     )
 
 

@@ -14,16 +14,16 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-from digital_factory.plant.config import PlantConfig
-
-# The kinds of action a plant accepts, and their arguments:
+# ACTION_KINDS: the kinds of action a plant accepts (defined with the config,
+# whose write-back limits name them), and their arguments:
 #   start_job       order_id: str, qty: int, product: str, machine: str
 #   cancel_job      order_id: str
 #   repair_machine  machine: str
 #   change_shift    shift: "DAY" or "NIGHT"
 # A plant with one product may be sent no product, and one with one machine
 # no machine; with several, an action that leaves one out is refused.
-ACTION_KINDS = ("start_job", "cancel_job", "repair_machine", "change_shift")
+from digital_factory.plant.config import ACTION_KINDS as ACTION_KINDS
+from digital_factory.plant.config import PlantConfig
 
 # What the most recent tick sold of each product, and what each machine did.
 PRODUCT_SALES = ("demand", "price", "units_sold", "revenue", "holding_cost", "units_finished")
