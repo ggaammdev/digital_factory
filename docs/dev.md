@@ -24,7 +24,7 @@ CI runs these on every push and pull request to `main` (`.github/workflows/ci.ym
 venv/bin/ruff check .
 venv/bin/ruff format --check .
 PYTHONPATH=. venv/bin/lint-imports
-grep -rnE '^\s*(import random|from random)' digital_factory | grep -v '^digital_factory/plant/'
+grep -rnE '^\s*(import random|from random)' digital_factory | grep -vE '^digital_factory/(v1/)?plant/'
 venv/bin/python -m unittest discover -s tests -t .
 ```
 
@@ -59,7 +59,7 @@ digital_factory/
     base.py                 Policy and Decision: a benchmark rule decides from a snapshot, the forecast and the config; rule_tick: one tick of a rule running a plant
     rules.py                the benchmark rules idle, max_production and match_forecast, in POLICIES by name
   evaluation/
-    __main__.py             python -m digital_factory.evaluation run|shadow|report|budget
+    __main__.py             python -m digital_factory.v1.evaluation run|shadow|report|budget
     harness.py              run_rule, run_agent and run_agent_in_shadow: one run into runs/<config>__<who>__seed<k>/, skipped once done
     budget.py               the budget guard: prices, the spend ledger and the $50.00 ceiling for paid runs
     runner.py               run_policy: a benchmark rule runs a plant, its decisions in the decision log
@@ -94,7 +94,7 @@ Data the app and the harness write is git-ignored: `factory.db` and its `factory
 ```bash
 venv/bin/streamlit run app.py                     # the chat UI; DIGITAL_FACTORY_CONFIG picks the plant config
 venv/bin/python -m digital_factory --help         # the command line: --autopilot, --seed, --config, --fallback
-venv/bin/python -m digital_factory.evaluation --help   # run, shadow, report and budget
+venv/bin/python -m digital_factory.v1.evaluation --help   # run, shadow, report and budget
 ```
 
 The chat UI and the command line call Claude on every turn, and write the plant's history and the decision log to `factory.db` in the working directory. Every session starts at tick 0 in that file and replaces rows only as it reaches them. A `factory.db` of an older schema version is renamed to `factory.db.bak-<version>` and a new one started; nothing deletes it. `DIGITAL_FACTORY_MODEL` picks the interactive model (default `claude-opus-5-5`).

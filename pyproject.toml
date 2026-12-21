@@ -44,13 +44,6 @@ layers = [
 ]
 
 [[tool.importlinter.contracts]]
-name = "The agent and the rules see only the plant interface"
-type = "forbidden"
-source_modules = ["digital_factory.agent", "digital_factory.policies"]
-forbidden_modules = ["digital_factory.plant.emulated", "digital_factory.plant.history"]
-allow_indirect_imports = true
-
-[[tool.importlinter.contracts]]
 name = "Claude and LangChain only in agent"
 type = "forbidden"
 source_modules = [
@@ -59,6 +52,53 @@ source_modules = [
   "digital_factory.decision_log",
   "digital_factory.evaluation",
   "digital_factory.ui",
+]
+forbidden_modules = ["anthropic", "langchain_core", "langchain_anthropic", "langgraph"]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "The new layers never import stage 1"
+type = "forbidden"
+source_modules = [
+  "digital_factory.plant",
+  "digital_factory.policies",
+  "digital_factory.decision_log",
+  "digital_factory.agent",
+  "digital_factory.evaluation",
+  "digital_factory.ui",
+]
+forbidden_modules = ["digital_factory.v1"]
+
+# Stage 1, frozen in digital_factory/v1/ until it is removed.
+
+[[tool.importlinter.contracts]]
+name = "Stage 1: layers"
+type = "layers"
+layers = [
+  "digital_factory.v1.ui",
+  "digital_factory.v1.evaluation",
+  "digital_factory.v1.agent",
+  "digital_factory.v1.policies",
+  "digital_factory.v1.decision_log",
+  "digital_factory.v1.plant",
+]
+
+[[tool.importlinter.contracts]]
+name = "Stage 1: the agent and the rules see only the plant interface"
+type = "forbidden"
+source_modules = ["digital_factory.v1.agent", "digital_factory.v1.policies"]
+forbidden_modules = ["digital_factory.v1.plant.emulated", "digital_factory.v1.plant.history"]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "Stage 1: Claude and LangChain only in agent"
+type = "forbidden"
+source_modules = [
+  "digital_factory.v1.plant",
+  "digital_factory.v1.policies",
+  "digital_factory.v1.decision_log",
+  "digital_factory.v1.evaluation",
+  "digital_factory.v1.ui",
 ]
 forbidden_modules = ["anthropic", "langchain_core", "langchain_anthropic", "langgraph"]
 allow_indirect_imports = true

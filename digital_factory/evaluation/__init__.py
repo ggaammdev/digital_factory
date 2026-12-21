@@ -1,1 +1,1 @@
-"""The evaluation harness: the agent and the benchmark policies, run on the same demand."""
+"""Evaluation: runs of the planners and of Claude's review, metrics, shadow mode and the report."""

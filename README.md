@@ -57,7 +57,7 @@ A plant is defined by a TOML file. `configs/simple.toml` is the plant below, the
 These numbers make the sensible strategy a modest one. In runs of the fixed-rule benchmark policies on seeds 0 to 19 (72 ticks, or three days, each), producing to match the forecast demand earned $946 on average (from $189 to $1,792, every run in profit), under 3% of its sales. Producing as much as possible lost $5,751 on average to unsold stock, and an idle factory loses $7,200 a day. The [evaluation report](docs/evaluation.md) lists these figures, and the evaluation harness reproduces them:
 
 ```bash
-python -m digital_factory.evaluation run --config configs/simple.toml --who rules --seeds 0-19 --ticks 72
+python -m digital_factory.v1.evaluation run --config configs/simple.toml --who rules --seeds 0-19 --ticks 72
 ```
 
 ### The complex plant
@@ -77,7 +77,7 @@ python -m digital_factory.evaluation run --config configs/simple.toml --who rule
 The benchmark policies send each product's units to the machines that make it, first those that need no changeover, so M1 changes over only when a product doesn't fit elsewhere, and they repair a broken-down machine at once. On seeds 0 to 19 (72 ticks each), producing to match the forecast demand earned $4,251 on average (from $1,331 to $5,598, every run in profit), 6.4% of its sales, and met 76% of the demand. It loses sales to breakdowns, to the delay of M1's changeovers, and to forecast errors, since it keeps no stock in reserve. Producing as much as possible lost $7,189 on average to unsold stock of A, and an idle factory loses $12,000 a day. To reproduce the figures, and to run the agent on this plant:
 
 ```bash
-python -m digital_factory.evaluation run --config configs/complex.toml --who rules --seeds 0-19 --ticks 72
+python -m digital_factory.v1.evaluation run --config configs/complex.toml --who rules --seeds 0-19 --ticks 72
 python -m digital_factory --config configs/complex.toml
 ```
 
@@ -131,7 +131,7 @@ The [evaluation report](docs/evaluation.md) measures the agent against the bench
 - The 9 runs on Claude Opus 5.5 cost $23.66, about $0.02 to $0.06 a decision.
 - Three seeds give a rough comparison, not a statistically strong one, and every run was on the emulated plant, whose rules are invented.
 
-`python -m digital_factory.evaluation report` writes the report from the stored runs alone; [Evaluation harness](#evaluation-harness) has the commands that make them.
+`python -m digital_factory.v1.evaluation report` writes the report from the stored runs alone; [Evaluation harness](#evaluation-harness) has the commands that make them.
 
 ## From emulated plant to digital twin
 
@@ -232,7 +232,7 @@ At the prompt, `autopilot N` runs N ticks of closed-loop control, `status` print
 ### Evaluation harness
 
 ```bash
-python -m digital_factory.evaluation run|shadow|report|budget [options]
+python -m digital_factory.v1.evaluation run|shadow|report|budget [options]
 ```
 
 Each command lists its options with `--help`. `run` and `shadow` share `--config PATH` (default `configs/simple.toml`), `--seeds` (ranges and lists such as `0-19` or `0-2,7`; default `0`), `--ticks` (default 72), `--model` (default `claude-opus-5-5`) and `--paid`. Each run is stored in its own folder, `runs/<config>__<who>__seed<k>/`, with the plant's history and decision log (`plant.db`) and its result and metrics (`result.json`), and a run whose `result.json` exists is skipped. The commands print a row per run.
@@ -240,23 +240,23 @@ Each command lists its options with `--help`. `run` and `shadow` share `--config
 Free, the benchmark policies: `--who rules` runs all three, or name one rule.
 
 ```bash
-python -m digital_factory.evaluation run --config configs/simple.toml --who rules --seeds 0-19 --ticks 72
+python -m digital_factory.v1.evaluation run --config configs/simple.toml --who rules --seeds 0-19 --ticks 72
 ```
 
 **Paid**: these call Claude and are billed. They refuse to start without `--paid`. The budget guard checks each run against its $50.00 ceiling before the run starts, from the spend ledger `runs/ledger.jsonl` and an estimate of the run, and stops a run after a tick once another tick could take the spend past it.
 
 ```bash
 # The agent in closed-loop control, with match_forecast as the fallback
-python -m digital_factory.evaluation run --config configs/complex.toml --who agent --seeds 0-2 --ticks 72 --model claude-opus-5-5 --paid
+python -m digital_factory.v1.evaluation run --config configs/complex.toml --who agent --seeds 0-2 --ticks 72 --model claude-opus-5-5 --paid
 # The agent in shadow mode while the --driver rule (default match_forecast) runs the plant
-python -m digital_factory.evaluation shadow --config configs/complex.toml --driver match_forecast --seeds 0-2 --ticks 72 --model claude-opus-5-5 --paid
+python -m digital_factory.v1.evaluation shadow --config configs/complex.toml --driver match_forecast --seeds 0-2 --ticks 72 --model claude-opus-5-5 --paid
 ```
 
 Free, the report and the budget:
 
 ```bash
-python -m digital_factory.evaluation report   # writes docs/evaluation.md from the runs in runs/
-python -m digital_factory.evaluation budget   # what paid runs have spent, what remains, and each model's estimate
+python -m digital_factory.v1.evaluation report   # writes docs/evaluation.md from the runs in runs/
+python -m digital_factory.v1.evaluation budget   # what paid runs have spent, what remains, and each model's estimate
 ```
 
 `report` reads only the runs' `result.json` files (`--runs FOLDER` and `--out PATH` choose others), so the same runs give the same report.
@@ -280,7 +280,7 @@ The code is in the `digital_factory` package, in layers. Each imports only from 
 - `digital_factory/agent/autopilot.py`: Closed-loop control, one tick at a time, with the fallback to a benchmark rule.
 - `digital_factory/agent/usage.py`: The tokens of each request to Claude, as the API reports them, for the budget guard.
 - `digital_factory/agent/system_instruction.txt`: The agent's system prompt: its role, with the plant's rules filled in where it says `{rules}`.
-- `digital_factory/evaluation/__main__.py`: The commands of `python -m digital_factory.evaluation`: `run`, `shadow`, `report` and `budget`.
+- `digital_factory/evaluation/__main__.py`: The commands of `python -m digital_factory.v1.evaluation`: `run`, `shadow`, `report` and `budget`.
 - `digital_factory/evaluation/harness.py`: The evaluation harness: one stored run of a rule or of the agent, in closed-loop control or shadow mode.
 - `digital_factory/evaluation/runner.py`: A benchmark rule running a plant for a number of ticks.
 - `digital_factory/evaluation/shadow.py`: Shadow mode: the agent decides on a copy of the plant while a rule runs it, and the comparison of their decisions.
@@ -297,7 +297,7 @@ Around it:
 - `configs/complex.toml`: The complex plant's config: three machines, two products and random breakdowns.
 - `configs/limited.toml`: The complex plant with write-back limits on the agent's actions.
 - `configs/demand/sample_week.csv`: A synthetic week of demand to replay, written by `scripts/make_sample_demand.py`.
-- `docs/evaluation.md`: The evaluation report, written by `python -m digital_factory.evaluation report`.
+- `docs/evaluation.md`: The evaluation report, written by `python -m digital_factory.v1.evaluation report`.
 - `docs/dev.md`: Developer notes: setup, the checks CI runs, the layout and the architecture rules.
 - `tests/`: The tests, listed under [Tests](#tests).
 

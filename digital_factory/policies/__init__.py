@@ -1,1 +1,1 @@
-"""Benchmark policies: rules that decide from a plant snapshot, the same way every time."""
+"""Planners: the Planner interface and the dispatch planners that schedule every order."""

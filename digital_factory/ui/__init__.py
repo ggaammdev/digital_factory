@@ -1,1 +1,1 @@
-"""The user interfaces: the Streamlit chat page and the command line."""
+"""The user interfaces: the command line and the chat UI."""

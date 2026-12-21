@@ -18,8 +18,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))  # run as a file, the script still finds the package
 
-from digital_factory.plant.config import DemandConfig  # noqa: E402
-from digital_factory.plant.demand import COLUMNS, SyntheticDemand  # noqa: E402
+from digital_factory.v1.plant.config import DemandConfig  # noqa: E402
+from digital_factory.v1.plant.demand import COLUMNS, SyntheticDemand  # noqa: E402
 
 OUTPUT = ROOT / "configs" / "demand" / "sample_week.csv"
 SEED = 2026
