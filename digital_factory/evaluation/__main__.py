@@ -1,9 +1,11 @@
-"""python -m digital_factory.evaluation: runs of the agent and the benchmark rules, and the budget.
+"""python -m digital_factory.evaluation: runs of the agent and the benchmark rules, the report
+on them, and the budget.
 
 run --config configs/simple.toml --who rules|agent|<rule> --seeds 0-19 --ticks 72
     [--model M] [--paid]
 shadow --config configs/complex.toml --driver match_forecast --seeds 0-2 --ticks 72
     [--model M] --paid
+report [--runs runs] [--out docs/evaluation.md]
 budget
 """
 
@@ -11,6 +13,7 @@ import argparse
 import logging
 import sys
 from collections.abc import Sequence
+from pathlib import Path
 from statistics import mean
 from typing import Any
 
@@ -18,12 +21,14 @@ from digital_factory.agent.control import DEFAULT_MODEL
 from digital_factory.evaluation import budget
 from digital_factory.evaluation.harness import (
     PAID_REFUSAL,
+    RUNS_DIR,
     Outcome,
     RunSpec,
     run_agent,
     run_agent_in_shadow,
     run_rule,
 )
+from digital_factory.evaluation.report import REPORT_PATH, NoRuns, write_report
 from digital_factory.plant.config import (
     DEFAULT_CONFIG_PATH,
     ConfigError,
@@ -83,6 +88,23 @@ def _parser() -> argparse.ArgumentParser:
         help="the benchmark rule that runs the plant (default: match_forecast)",
     )
     _add_run_arguments(shadow)
+    report = commands.add_parser(
+        "report", help="write the evaluation report from the stored runs alone"
+    )
+    report.add_argument(
+        "--runs",
+        type=Path,
+        default=RUNS_DIR,
+        metavar="FOLDER",
+        help=f"the folder of runs to report (default: {RUNS_DIR})",
+    )
+    report.add_argument(
+        "--out",
+        type=Path,
+        default=REPORT_PATH,
+        metavar="PATH",
+        help=f"the report file to write (default: {REPORT_PATH})",
+    )
     commands.add_parser("budget", help="print what paid runs have spent and what remains")
     return parser
 
@@ -234,6 +256,17 @@ def shadow(args: argparse.Namespace) -> int:
     return 0
 
 
+def report(args: argparse.Namespace) -> int:
+    """The `report` command: the evaluation report, written from the runs' results alone."""
+    try:
+        found = write_report(args.runs, args.out)
+    except NoRuns as error:
+        print(error, file=sys.stderr)
+        return 1
+    print(f"Wrote {args.out} from {len(found.runs)} runs in {args.runs}.")
+    return 0
+
+
 def show_budget() -> int:
     """The `budget` command: what paid runs have spent, what remains, and the estimates."""
     entries = budget.read_ledger()
@@ -263,7 +296,12 @@ def main(argv: Sequence[str] | None = None) -> None:
         _check_run_args(args)
     # The plant's and the agent's progress messages would bury the table.
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s: %(message)s")
-    commands = {"run": run, "shadow": shadow, "budget": lambda _: show_budget()}
+    commands = {
+        "run": run,
+        "shadow": shadow,
+        "report": report,
+        "budget": lambda _: show_budget(),
+    }
     sys.exit(commands[args.command](args))
 
 

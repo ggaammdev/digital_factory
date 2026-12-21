@@ -58,12 +58,13 @@ digital_factory/
     base.py                 Policy and Decision: a benchmark rule decides from a snapshot, the forecast and the config; rule_tick: one tick of a rule running a plant
     rules.py                the benchmark rules idle, max_production and match_forecast, in POLICIES by name
   evaluation/
-    __main__.py             python -m digital_factory.evaluation run|shadow|budget
+    __main__.py             python -m digital_factory.evaluation run|shadow|report|budget
     harness.py              run_rule, run_agent and run_agent_in_shadow: one run into runs/<config>__<who>__seed<k>/, skipped once done
     budget.py               the budget guard: prices, the spend ledger and the $50.00 ceiling for paid runs
     runner.py               run_policy: a benchmark rule runs a plant, its decisions in the decision log
     metrics.py              compute: a run's operational metrics, from its plant's SQLite file
     shadow.py               shadow mode: ShadowPlant, run_shadow (the agent decides on a copy while a rule runs the plant) and compare
+    report.py               write_report: docs/evaluation.md, written from the runs' result.json files alone
   ui/
     chat.py                 the Streamlit chat page: supervised mode and closed-loop control
     cli.py                  the command line: supervised mode and closed-loop control
@@ -80,7 +81,7 @@ requirements-dev.txt        checking tools, exact pins
 .github/workflows/ci.yml    CI
 ```
 
-Running the app writes the plant's history to `factory.db` in the repository root. It is git-ignored, and so is `runs/`, the folder for evaluation run data: one folder per run (`plant.db` and `result.json`), and `runs/ledger.jsonl`, the cost of every paid run. Agent runs of the evaluation harness are billed: they need `--paid`, and the budget guard refuses one that could take the ledger's total past $50.00. `python -m digital_factory.evaluation budget` prints what is spent and what remains. Tests run the harness on the scripted model, in temporary folders, so they never add to the ledger.
+Running the app writes the plant's history to `factory.db` in the repository root. It is git-ignored, and so is `runs/`, the folder for evaluation run data: one folder per run (`plant.db` and `result.json`), and `runs/ledger.jsonl`, the cost of every paid run. Agent runs of the evaluation harness are billed: they need `--paid`, and the budget guard refuses one that could take the ledger's total past $50.00. `python -m digital_factory.evaluation budget` prints what is spent and what remains. `python -m digital_factory.evaluation report` writes the evaluation report, `docs/evaluation.md`, from the `result.json` files in `runs/` alone (`--runs` and `--out` choose other paths); it reads no ledger and no clock, so the same runs give the same file, and every number in it comes from the runs. Tests run the harness on the scripted model, in temporary folders, so they never add to the ledger.
 
 ## Architecture rules
 
