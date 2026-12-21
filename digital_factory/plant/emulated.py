@@ -1,0 +1,591 @@
+"""The emulated plant: customer orders made on machines, shipped or stocked, and the cash.
+
+It stands in for a factory so that the control logic has a plant to observe
+and act on; no real plant feeds it data or receives its decisions. Time moves
+in ticks of about an hour, and work follows the orders.
+
+Orders come from the source the config's `[orders]` table names
+(`plant/orders.py`). The plant starts at tick 0 with tick 0's orders. An order
+of a `stock` family is filled from its SKU's stock as far as the stock goes,
+and the rest of its units are lost. An order of an `order` family ships at
+once when its SKU's stock covers all of it; otherwise it stays open until a
+job makes it.
+
+A job makes one SKU on one machine, for some open orders of that SKU or for
+stock. Each machine has a queue of jobs. The planner queues and cancels jobs;
+Claude's review moves, holds and releases them; both may repair a machine.
+Each is an `Action` (`plant/interface.py`), performed or refused with a
+message saying why.
+
+One tick, `tick()`, in this order:
+
+1. Each machine, in config order, works on one job. With no job running, it
+   starts the first job in its queue that isn't held and pays its materials
+   (`qty × unit_cost`); when cash is short, the job waits and the machine
+   idles. It makes `rate` units of its job a tick; a job finishing with fewer
+   units left leaves the rest of the tick idle.
+2. A finished job's units go to its orders, earliest due first, and each
+   order ships and pays `qty × price`; units its orders don't need go to stock.
+3. The running cost and the holding cost of every unit in stock are paid.
+4. The clock moves on, and the new tick's orders arrive.
+
+The totals of the tick (`last_tick`) count what happened at its clock: the
+orders that arrived at it and what they shipped from stock, the repairs made
+in it, the tick's work, and its costs.
+
+Its seed fixes everything random about it: the same seed gives the same
+orders and forecasts. Given no seed, it takes one from `os.urandom` and keeps
+it in `seed`.
+"""
+
+import os
+from dataclasses import asdict, dataclass, field
+from typing import Any
+
+from digital_factory.plant.config import (
+    ACTION_KINDS,
+    FamilyConfig,
+    MachineConfig,
+    PlantConfig,
+    dollars,
+    names,
+    plural,
+)
+from digital_factory.plant.interface import (
+    Action,
+    ActionResult,
+    JobView,
+    MachineView,
+    OrderView,
+    Snapshot,
+)
+from digital_factory.plant.orders import Order, OrderSource, source
+
+# Each action's arguments: those it needs, then those it may leave out.
+_ARGUMENTS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "queue_job": (("machine", "sku", "qty", "orders"), ("position",)),
+    "cancel_job": (("job",), ()),
+    "move_job": (("job", "machine", "position"), ()),
+    "hold_job": (("job",), ()),
+    "release_job": (("job",), ()),
+    "repair_machine": (("machine",), ()),
+}
+# The money in the tick totals, rounded to the cent.
+_MONEY = ("cash", "revenue", "materials_cost", "running_cost", "holding_cost", "repair_cost")
+
+
+class _Refused(Exception):
+    """An action the plant refuses: the message says why."""
+
+
+@dataclass
+class _Job:
+    """A job in a machine's queue. Its orders are open and assigned to it."""
+
+    id: str
+    machine: str
+    sku: str
+    family: str
+    qty: int
+    orders: list[str]  # ids of the open orders it is made for; empty for a job for stock
+    held: bool = False
+    running: bool = False
+    made: int = 0  # units made so far
+
+    @property
+    def state(self) -> str:
+        return "running" if self.running else "held" if self.held else "queued"
+
+
+@dataclass
+class _Machine:
+    config: MachineConfig
+    queue: list[_Job] = field(default_factory=list)  # the running job first
+    health: float = 100.0
+    broken: bool = False
+    last_family: str | None = None  # the family of the last job it started
+
+    @property
+    def name(self) -> str:
+        return self.config.name
+
+    @property
+    def running(self) -> _Job | None:
+        """Its running job, if any: always the first of its queue."""
+        return self.queue[0] if self.queue and self.queue[0].running else None
+
+    def insert(self, job: _Job, position: int | None) -> int:
+        """Put a job in the queue at a position among the jobs waiting (0 is next to start,
+        None or past the end is the end); returns the position it took."""
+        ahead = 1 if self.running else 0
+        waiting = len(self.queue) - ahead
+        position = waiting if position is None else min(position, waiting)
+        self.queue.insert(ahead + position, job)
+        return position
+
+
+@dataclass
+class _Totals:
+    """What happened at one tick of the clock: its orders, repairs, work and costs."""
+
+    tick: int
+    cash: float = 0.0  # at the end of the tick, after its costs
+    revenue: float = 0.0
+    materials_cost: float = 0.0
+    running_cost: float = 0.0
+    holding_cost: float = 0.0
+    repair_cost: float = 0.0
+    repairs: int = 0
+    orders_placed: int = 0
+    orders_shipped: int = 0  # in full, or a stock order in part
+    orders_shipped_late: int = 0
+    units_made: int = 0
+    units_shipped: int = 0
+    units_lost: int = 0  # units of stock orders that stock couldn't fill
+    units_in_stock: int = 0  # at the end of the tick
+    jobs_started: int = 0
+    jobs_finished: int = 0
+    jobs_queued: int = 0  # queued and held, at the end of the tick
+
+    def report(self) -> dict[str, Any]:
+        """The totals as `last_tick` holds them, money to the cent."""
+        totals = asdict(self)
+        return {key: round(value, 2) if key in _MONEY else value for key, value in totals.items()}
+
+
+class EmulatedPlant:
+    """The emulated plant (see the module's docstring), behind the `Plant` interface.
+
+    `history`, where the plant's history would be recorded, is kept but not
+    written to: this plant writes no history.
+    """
+
+    applies_actions = True
+
+    def __init__(
+        self, config: PlantConfig, seed: int | None = None, history: object | None = None
+    ) -> None:
+        self.config = config
+        self.seed = seed if seed is not None else int.from_bytes(os.urandom(4), "big")
+        self.history = history
+        self.order_source: OrderSource = source(config, self.seed)
+        self.clock = 0
+        self.cash = config.starting_cash
+        self.last_tick: dict[str, Any] = {}  # the most recent tick's totals
+        self._machines = {machine.name: _Machine(machine) for machine in config.machines}
+        self._jobs: dict[str, _Job] = {}  # queued, held and running, by id
+        self._jobs_made = 0  # jobs queued so far, which numbers them
+        self._open: dict[str, Order] = {}  # open orders by id, in the order they arrived
+        self._job_of: dict[str, str] = {}  # an assigned open order's id -> its job's id
+        self._stock: dict[str, int] = {}  # sku -> units, only SKUs that have stock
+        self._totals = _Totals(tick=0)
+        self._receive(self.order_source.arrivals(0))
+
+    # --- The state feed ---
+
+    def snapshot(self) -> Snapshot:
+        """The plant's current state."""
+        finishes = self._expected_finishes()
+        return Snapshot(
+            tick=self.clock,
+            cash=self.cash,
+            stock=dict(self._stock),
+            orders=tuple(self._order_view(order, finishes) for order in self._open.values()),
+            jobs=tuple(
+                self._job_view(job, finishes)
+                for machine in self._machines.values()
+                for job in machine.queue
+            ),
+            machines=tuple(_machine_view(machine) for machine in self._machines.values()),
+            last_tick=dict(self.last_tick),
+        )
+
+    def forecast(self) -> dict[int, dict[str, float]]:
+        """The forecast for the coming ticks: tick -> family -> expected units ordered.
+
+        It covers `forecast_horizon` ticks, and asking twice in a tick gives the
+        same numbers. Orders replayed from a file have no forecast past its end.
+        """
+        now = self.clock
+        ticks = range(now + 1, now + self.config.forecast_horizon + 1)
+        forecasts = {tick: self.order_source.expected(now, tick) for tick in ticks}
+        return {tick: units for tick, units in forecasts.items() if units}
+
+    def _expected_finishes(self) -> dict[str, int | None]:
+        """Each job's expected finish, by id: one walk through each machine's queue."""
+        return {
+            job: finish
+            for machine in self._machines.values()
+            for job, finish in self._queue_finishes(machine).items()
+        }
+
+    def _queue_finishes(self, machine: _Machine) -> dict[str, int | None]:
+        """The tick each job in a machine's queue would finish in, if nothing broke and cash
+        sufficed: the running job's units left, then each job that isn't held in turn.
+
+        A held job has none (None), and the jobs after it go ahead of it.
+        """
+        finishes: dict[str, int | None] = {}
+        free_at = self.clock  # the first tick the machine can work on the next job
+        for job in machine.queue:
+            if job.held:
+                finishes[job.id] = None
+                continue
+            free_at += self._ticks_to_make(machine, job)
+            finishes[job.id] = free_at - 1
+        return finishes
+
+    def _ticks_to_make(self, machine: _Machine, job: _Job) -> int:
+        """The ticks the machine takes to make the job's units left."""
+        return -(-(job.qty - job.made) // machine.config.rate)
+
+    def _order_view(self, order: Order, finishes: dict[str, int | None]) -> OrderView:
+        job = self._job_of.get(order.id)
+        return OrderView(
+            id=order.id,
+            sku=order.sku,
+            family=order.family,
+            kind=order.kind,
+            qty=order.qty,
+            placed_at=order.placed_at,
+            due_at=order.due_at,
+            price=order.price,
+            rush=order.rush,
+            job=job,
+            expected_finish=None if job is None else finishes[job],
+        )
+
+    def _job_view(self, job: _Job, finishes: dict[str, int | None]) -> JobView:
+        return JobView(
+            id=job.id,
+            machine=job.machine,
+            sku=job.sku,
+            family=job.family,
+            qty=job.qty,
+            orders=tuple(job.orders),
+            state=job.state,
+            due_at=min((self._open[order].due_at for order in job.orders), default=None),
+            expected_finish=finishes[job.id],
+        )
+
+    # --- Actions: the write-back path ---
+
+    def apply(self, action: Action) -> ActionResult:
+        """Perform an action, or refuse it with a message saying why.
+
+        Each kind of action is handled by the method of the same name with a
+        leading underscore, called with the action's arguments.
+        """
+        try:
+            _check_arguments(action)
+            return getattr(self, f"_{action.kind}")(**action.args)
+        except _Refused as refusal:
+            return ActionResult(False, str(refusal))
+
+    def _queue_job(
+        self, machine: Any, sku: Any, qty: Any, orders: Any, position: Any = None
+    ) -> ActionResult:
+        used = self._machine(machine)
+        family = self._family_on(_text(sku, "sku"), used)
+        qty = _whole(qty, "qty", least=1)
+        assigned = self._assignable(orders, sku)
+        needed = sum(order.qty for order in assigned)
+        if qty < needed:
+            raise _Refused(
+                f"{plural(qty, 'unit')} don't cover the {plural(needed, 'unit')} its orders "
+                "need: a job makes at least its orders' units."
+            )
+        position = None if position is None else _whole(position, "position", least=0)
+        self._jobs_made += 1
+        job = _Job(
+            f"J{self._jobs_made}", used.name, sku, family.name, qty, [o.id for o in assigned]
+        )
+        at = used.insert(job, position)
+        self._jobs[job.id] = job
+        for order in assigned:
+            self._job_of[order.id] = job.id
+        return ActionResult(
+            True,
+            f"Job {job.id} queued on {used.name} at position {at}: "
+            f"{plural(qty, 'unit')} of {sku} {_made_for(job.orders)}.",
+        )
+
+    def _cancel_job(self, job: Any) -> ActionResult:
+        cancelled = self._job(job)
+        if cancelled.running:
+            raise _Refused(
+                f"Job {cancelled.id} is running on {cancelled.machine}: "
+                "a running job can't be cancelled."
+            )
+        self._machines[cancelled.machine].queue.remove(cancelled)
+        del self._jobs[cancelled.id]
+        for order in cancelled.orders:
+            del self._job_of[order]
+        unassigned = f"; {names(cancelled.orders)} unassigned again" if cancelled.orders else ""
+        return ActionResult(True, f"Job {cancelled.id} cancelled{unassigned}.")
+
+    def _move_job(self, job: Any, machine: Any, position: Any) -> ActionResult:
+        moved = self._job(job)
+        if moved.running:
+            raise _Refused(
+                f"Job {moved.id} is running on {moved.machine}: a running job can't be moved."
+            )
+        target = self._machine(machine)
+        self._check_group(target, self.config.family(moved.family), f"job {moved.id}")
+        position = _whole(position, "position", least=0)
+        self._machines[moved.machine].queue.remove(moved)
+        at = target.insert(moved, position)
+        moved.machine = target.name
+        return ActionResult(True, f"Job {moved.id} moved to {target.name} at position {at}.")
+
+    def _hold_job(self, job: Any) -> ActionResult:
+        held = self._job(job)
+        if held.running:
+            raise _Refused(
+                f"Job {held.id} is running on {held.machine}: only a queued job can be held."
+            )
+        if held.held:
+            raise _Refused(f"Job {held.id} is already held.")
+        held.held = True
+        return ActionResult(True, f"Job {held.id} held: {held.machine} skips it until released.")
+
+    def _release_job(self, job: Any) -> ActionResult:
+        released = self._job(job)
+        if not released.held:
+            raise _Refused(f"Job {released.id} isn't held.")
+        released.held = False
+        return ActionResult(
+            True, f"Job {released.id} released: {released.machine} makes it in its turn."
+        )
+
+    def _repair_machine(self, machine: Any) -> ActionResult:
+        fixed = self._machine(machine)
+        cost = fixed.config.repair_cost
+        if cost > 0 and self.cash < cost:
+            raise _Refused(
+                f"Not enough cash to repair {fixed.name}: the repair costs {dollars(cost)} "
+                f"and the cash is {dollars(self.cash)}."
+            )
+        self._add_cash(-cost)
+        fixed.health, fixed.broken = 100.0, False
+        self._totals.repairs += 1
+        self._totals.repair_cost += cost
+        return ActionResult(True, f"{fixed.name} repaired for {dollars(cost)}: health 100%.")
+
+    def _job(self, job: Any) -> _Job:
+        found = self._jobs.get(_text(job, "job"))
+        if found is None:
+            raise _Refused(f"No job {job!r} is queued, held or running.")
+        return found
+
+    def _machine(self, machine: Any) -> _Machine:
+        found = self._machines.get(_text(machine, "machine"))
+        if found is None:
+            raise _Refused(f"No machine is named {machine!r}.")
+        return found
+
+    def _family_on(self, sku: str, machine: _Machine) -> FamilyConfig:
+        """The SKU's family, which the machine must be able to make."""
+        if not self.config.has_sku(sku):
+            raise _Refused(f"No SKU is named {sku!r}.")
+        family = self.config.family_of(sku)
+        self._check_group(machine, family, sku)
+        return family
+
+    def _check_group(self, machine: _Machine, family: FamilyConfig, what: str) -> None:
+        """Refuse a machine outside the group that makes the family; `what` names the work."""
+        group = family.group
+        if machine.config.group != group:
+            makers = names([m.name for m in self.config.machines_of(group)])
+            raise _Refused(
+                f"{machine.name} is in group {machine.config.group}, and {what} of family "
+                f"{family.name} is made in group {group}, on {makers}."
+            )
+
+    def _assignable(self, orders: Any, sku: str) -> list[Order]:
+        """The open orders a new job of the SKU can be made for: each named once, of the SKU,
+        and not assigned to another job."""
+        if not isinstance(orders, list | tuple) or not all(isinstance(o, str) for o in orders):
+            raise _Refused(f"orders must be a list of order ids, not {orders!r}.")
+        if len(set(orders)) < len(orders):
+            raise _Refused("orders names an order more than once.")
+        return [self._assignable_order(order, sku) for order in orders]
+
+    def _assignable_order(self, order_id: str, sku: str) -> Order:
+        order = self._open.get(order_id)
+        if order is None:
+            raise _Refused(f"No open order is named {order_id!r}.")
+        if order.sku != sku:
+            raise _Refused(f"Order {order_id} is for {order.sku}, not {sku}: a job makes one SKU.")
+        if order_id in self._job_of:
+            raise _Refused(f"Order {order_id} is already assigned to job {self._job_of[order_id]}.")
+        return order
+
+    # --- The tick ---
+
+    def tick(self) -> None:
+        """Move the plant on by one tick (see the module's docstring for what happens).
+
+        The next tick's orders are asked for first, so an order history that
+        ends raises OrderError (a ValueError) before anything changes.
+        """
+        arrivals = self.order_source.arrivals(self.clock + 1)
+        finished = [job for machine in self._machines.values() if (job := self._work(machine))]
+        for job in finished:
+            self._deliver(job)
+        self._pay_running_and_holding()
+        self.last_tick = self._close_tick()
+        self.clock += 1
+        self._totals = _Totals(tick=self.clock)
+        self._receive(arrivals)
+
+    def _work(self, machine: _Machine) -> _Job | None:
+        """A machine's work for the tick; returns its job if the job finished."""
+        if machine.broken:
+            return None
+        job = machine.running or self._start(machine)
+        if job is None:
+            return None
+        made = min(machine.config.rate, job.qty - job.made)
+        job.made += made
+        self._totals.units_made += made
+        if job.made < job.qty:
+            return None
+        machine.queue.pop(0)
+        del self._jobs[job.id]
+        self._totals.jobs_finished += 1
+        return job
+
+    def _start(self, machine: _Machine) -> _Job | None:
+        """Start the first job in the queue that isn't held, paying its materials; None when
+        there is none, or cash is short and it waits."""
+        job = next((job for job in machine.queue if not job.held), None)
+        if job is None:
+            return None
+        cost = round(job.qty * self.config.family(job.family).unit_cost, 2)
+        if self.cash < cost:
+            return None
+        self._add_cash(-cost)
+        self._totals.materials_cost += cost
+        self._totals.jobs_started += 1
+        job.running = True
+        machine.queue.remove(job)
+        machine.queue.insert(0, job)
+        machine.last_family = job.family
+        return job
+
+    def _deliver(self, job: _Job) -> None:
+        """A finished job's units: to its orders, earliest due first, then to stock."""
+        units = job.qty
+        for order in sorted((self._open[o] for o in job.orders), key=lambda o: o.due_at):
+            del self._job_of[order.id]
+            if order.qty <= units:
+                units -= order.qty
+                del self._open[order.id]
+                self._sell(order, order.qty)
+        self._add_stock(job.sku, units)
+
+    def _pay_running_and_holding(self) -> None:
+        """The tick's running cost, and the holding cost of every unit in stock."""
+        holding = sum(
+            units * self.config.family_of(sku).holding_cost_per_tick
+            for sku, units in self._stock.items()
+        )
+        running = self.config.running_cost_per_tick
+        self._add_cash(-(running + holding))
+        self._totals.running_cost += running
+        self._totals.holding_cost += holding
+
+    def _close_tick(self) -> dict[str, Any]:
+        """The tick's totals, with the cash, stock and queues at its end."""
+        totals = self._totals
+        totals.cash = self.cash
+        totals.units_in_stock = sum(self._stock.values())
+        running = sum(machine.running is not None for machine in self._machines.values())
+        totals.jobs_queued = len(self._jobs) - running
+        return totals.report()
+
+    def _receive(self, arrivals: tuple[Order, ...]) -> None:
+        """New orders: a stock order filled from stock as far as it goes, the rest lost; a
+        made-to-order order shipped at once when stock covers all of it, else open."""
+        for order in arrivals:
+            self._totals.orders_placed += 1
+            in_stock = self._stock.get(order.sku, 0)
+            if order.kind == "stock":
+                self._fill(order, in_stock)
+            elif in_stock >= order.qty:
+                self._add_stock(order.sku, -order.qty)
+                self._sell(order, order.qty)
+            else:
+                self._open[order.id] = order
+
+    def _fill(self, order: Order, in_stock: int) -> None:
+        """A stock order, filled from stock as far as it goes; the rest of its units are lost."""
+        filled = min(in_stock, order.qty)
+        self._totals.units_lost += order.qty - filled
+        if filled:
+            self._add_stock(order.sku, -filled)
+            self._sell(order, filled)
+
+    def _sell(self, order: Order, units: int) -> None:
+        """Ship units of an order and take their price."""
+        revenue = round(units * order.price, 2)
+        self._add_cash(revenue)
+        totals = self._totals
+        totals.revenue += revenue
+        totals.orders_shipped += 1
+        totals.units_shipped += units
+        if self.clock > order.due_at:
+            totals.orders_shipped_late += 1
+
+    def _add_stock(self, sku: str, units: int) -> None:
+        left = self._stock.get(sku, 0) + units
+        if left:
+            self._stock[sku] = left
+        else:
+            self._stock.pop(sku, None)
+
+    def _add_cash(self, amount: float) -> None:
+        self.cash = round(self.cash + amount, 2)
+
+
+def _machine_view(machine: _Machine) -> MachineView:
+    return MachineView(
+        name=machine.name,
+        group=machine.config.group,
+        rate=machine.config.rate,
+        health=machine.health,
+        broken=machine.broken,
+        last_family=machine.last_family,
+        queue=tuple(job.id for job in machine.queue),
+    )
+
+
+def _check_arguments(action: Action) -> None:
+    """Refuse an unknown kind of action, or one without the arguments it needs or with others."""
+    if action.kind not in ACTION_KINDS:
+        raise _Refused(f"Unknown action {action.kind!r}: the actions are {names(ACTION_KINDS)}.")
+    needed, optional = _ARGUMENTS[action.kind]
+    given = list(action.args)
+    if all(name in given for name in needed) and all(n in needed + optional for n in given):
+        return
+    may = f", and may take {names(optional)}" if optional else ""
+    got = names([str(name) for name in given]) if given else "none"
+    raise _Refused(f"{action.kind} needs {names(needed)}{may}; it got {got}.")
+
+
+def _text(value: Any, what: str) -> str:
+    if not isinstance(value, str) or not value:
+        raise _Refused(f"{what} must be a name, not {value!r}.")
+    return value
+
+
+def _whole(value: Any, what: str, least: int) -> int:
+    if not isinstance(value, int) or isinstance(value, bool) or value < least:
+        raise _Refused(f"{what} must be a whole number, {least} or more, not {value!r}.")
+    return value
+
+
+def _made_for(orders: list[str]) -> str:
+    """Who a job is for, in words: 'for O3-1 and O4-2', or 'for stock'."""
+    return f"for {names(orders)}" if orders else "for stock"
