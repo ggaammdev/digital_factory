@@ -25,7 +25,12 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from digital_factory.agent.autopilot import FALLBACK_LIMIT, FALLBACK_STOP_REASON, turn_failure
+from digital_factory.agent.autopilot import (
+    FAILED_TURN_NOTE,
+    FALLBACK_LIMIT,
+    FALLBACK_STOP_REASON,
+    turn_failure,
+)
 from digital_factory.agent.control import (
     AgentEvent,
     FactoryAgent,
@@ -153,7 +158,7 @@ def run_shadow(
         failure = turn_failure(events)
         if failure is not None:
             # The clock didn't move for the agent: record the failed turn at its tick.
-            agent.record_unfinished_turn(f"The turn failed: {failure}", session_id=session_id)
+            agent.record_unfinished_turn(FAILED_TURN_NOTE + failure, session_id=session_id)
         failed_in_a_row = failed_in_a_row + 1 if failure is not None else 0
         reason = _stop_reason(agent, stop, step, _without_failure(events))
         if reason is None and failed_in_a_row >= FALLBACK_LIMIT:
@@ -206,7 +211,7 @@ class Comparison:
 
     agent: str | None  # agent:<model>
     driver: str | None  # rule:<name>
-    ticks: int  # the ticks both decided
+    ticks: int  # the ticks both decided (a failed turn of the agent's is no decision)
     same_pct: float | None  # % of those ticks where both started the same units of each product
     mean_abs_difference: float | None  # units, over ticks and products
     agent_actions: int  # the agent's actions, accepted or not
@@ -219,15 +224,18 @@ def compare(db_path: str) -> Comparison:
     """Compare the agent's shadow decisions with the driver's, from a run's plant file.
 
     The agent's rows are those in mode `shadow`, the driver's those of a rule
-    (`rule:<name>`). The file is only read.
+    (`rule:<name>`). A failed turn's row (its note starts with FAILED_TURN_NOTE)
+    is no decision, so its tick isn't compared; its actions still count in
+    `agent_actions` and `refused`. The file is only read.
     """
     with read_only(db_path) as conn:
         rows = [_decoded(row) for row in conn.execute(DECISIONS_QUERY)]
     agent_rows = {row["tick"]: row for row in rows if row["mode"] == "shadow"}
     driver_rows = {row["tick"]: row for row in rows if row["who"].startswith("rule:")}
+    decided = {tick for tick, row in agent_rows.items() if not _failed(row)}
     by_tick = tuple(
         _tick_comparison(agent_rows[tick], driver_rows[tick])
-        for tick in sorted(agent_rows.keys() & driver_rows.keys())
+        for tick in sorted(decided & driver_rows.keys())
     )
     agent_actions = [action for row in agent_rows.values() for action in row["actions"]]
     pairs = sum(len(tick.agent) for tick in by_tick)
@@ -242,6 +250,11 @@ def compare(db_path: str) -> Comparison:
         largest=_largest(by_tick),
         by_tick=by_tick,
     )
+
+
+def _failed(row: Mapping[str, Any]) -> bool:
+    """Whether a decision row records a failed turn rather than a decision."""
+    return (row["note"] or "").startswith(FAILED_TURN_NOTE)
 
 
 def _decoded(row: Sequence[Any]) -> dict[str, Any]:

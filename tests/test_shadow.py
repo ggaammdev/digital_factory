@@ -103,7 +103,7 @@ class TestShadowRun(unittest.TestCase):
         self.assertEqual(result["metrics"], alone["metrics"])
         self.assertEqual((result["ticks_completed"], result["complete"]), (2, False))
         self.assertEqual((result["stop_reason"], result["driver"]), (None, "match_forecast"))
-        self.assertEqual(result["comparison"]["ticks"], 4)
+        self.assertEqual(result["comparison"]["ticks"], 2)  # failed turns aren't compared
         self.assertTrue(result["finished_at"] and "commit" in result)
         self.assertIn("[Shadow mode: recorded, not applied]", llm.calls[0][0].text)
         self.assertTrue(llm.calls[1][-1].content.startswith(SHADOW_PREFIX + "Job S1 started"))
@@ -132,7 +132,7 @@ class TestShadowRun(unittest.TestCase):
 
         self.assertEqual(result["stop_reason"], "the agent failed 3 ticks in a row")
         self.assertEqual((result["ticks_completed"], result["complete"]), (1, False))
-        self.assertEqual(result["comparison"]["ticks"], 4)  # turns 1 to 4; none after
+        self.assertEqual(result["comparison"]["ticks"], 1)  # turn 1; turns 2 to 4 failed
         db = self.runs / "complex__shadow-claude-haiku-5-5-vs-match_forecast__seed0" / "plant.db"
         rows = DecisionLog(str(db)).read()
         self.assertEqual(len([row for row in rows if row["who"] == "rule:match_forecast"]), 6)

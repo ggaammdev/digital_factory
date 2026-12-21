@@ -444,7 +444,10 @@ def provenance(runs: Sequence[Run]) -> str:
     if len(commits) == 1 and None not in commits:
         text = f"Every run records the commit it measured, {code(next(iter(commits)))}"
     else:
-        listed = [f"{code(c)} ({plural(n, 'run')})" for c, n in sorted(commits.items()) if c]
+        listed = [
+            f"{code(c)} ({plural(n, 'run')})"
+            for c, n in sorted((c, n) for c, n in commits.items() if c)
+        ]
         text = f"The runs record different commits: {names(listed) if listed else 'none'}"
         if None in commits:
             text += f", and {plural(commits[None], 'run')} record none"

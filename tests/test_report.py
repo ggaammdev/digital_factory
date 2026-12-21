@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 
 from digital_factory.evaluation.__main__ import main
-from digital_factory.evaluation.report import write_report
+from digital_factory.evaluation.report import Run, provenance, write_report
 
 MODEL = "claude-test"
 HEADINGS = (
@@ -197,6 +197,14 @@ class ReportTest(unittest.TestCase):
             with self.assertRaises(SystemExit) as done:
                 main(["report", "--runs", str(self.folder / "none"), "--out", str(out)])
         self.assertEqual(done.exception.code, 1)
+
+    def test_runs_that_record_no_commit_are_named(self):
+        runs = [
+            Run("a", {"commit": "abc1234", "uncommitted_changes": False}),
+            Run("b", {}),  # stored before runs recorded their commit
+        ]
+        text = provenance(runs)
+        self.assertIn("`abc1234` (1 run), and 1 run record none", text)
 
 
 if __name__ == "__main__":

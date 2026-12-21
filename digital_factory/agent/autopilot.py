@@ -34,6 +34,7 @@ DEFAULT_FALLBACK = "match_forecast"
 FALLBACK_CHOICES = (*POLICIES, "none")
 FALLBACK_LIMIT = 3  # fallback ticks in a row that stop the run
 FALLBACK_STOP_REASON = f"the agent failed {FALLBACK_LIMIT} ticks in a row"
+FAILED_TURN_NOTE = "The turn failed: "  # starts the note of a failed turn's decision row
 
 
 def fallback_rule(name: str) -> Policy | None:
@@ -107,7 +108,7 @@ def turn_failure(events: list[AgentEvent]) -> str | None:
 def _fall_back(agent: FactoryAgent, fallback: Policy, loop: ClosedLoop, failure: str) -> AgentEvent:
     """The fallback rule runs the tick of the turn that failed; returns the event that says so."""
     agent.record_unfinished_turn(
-        f"The turn failed: {failure}", user_id=loop.user_id, session_id=loop.session_id
+        FAILED_TURN_NOTE + failure, user_id=loop.user_id, session_id=loop.session_id
     )
     decision = rule_tick(agent.tools.plant, fallback, agent.decisions, mode="fallback")
     loop.fallback_ticks += 1
