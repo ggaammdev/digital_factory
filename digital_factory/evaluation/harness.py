@@ -3,11 +3,14 @@
 A run is one decider (the agent on a Claude model, or a benchmark rule) on
 one plant config and seed, for a set number of ticks. It is stored in its own
 folder, `runs/<config>__<who>__seed<k>/`, where `<config>` is the config's
-name (not its file) and `<who>` is `agent-<model>` or `rule-<name>`:
+name (not its file) and `<who>` is `agent-<model>`, `rule-<name>`, or
+`shadow-<model>-vs-<rule>` for the agent in shadow mode beside a rule:
 
 - `plant.db`: the plant's history and the decision log, started fresh,
-- `result.json`: what was run, how far it got, its operational metrics, and
-  for the agent its tokens, cost, and whether compaction happened.
+- `result.json`: what was run, how far it got, its operational metrics, for
+  the agent its tokens, cost, and whether compaction happened, in shadow mode
+  the comparison of the agent's decisions with the rule's, and for every run
+  the commit measured and when the run finished.
 
 A run whose `result.json` exists is done: it is skipped, never repeated,
 even if the config file has changed since.
@@ -18,6 +21,11 @@ autopilot stops early (a failed or refused turn, a factory that can do
 nothing more, or the budget guard), the plant goes on ticking with no actions
 to the last tick, so its costs accrue as they do for a rule.
 
+In shadow mode (`shadow.py`) a rule, the driver, runs the plant every tick
+while the agent decides on a copy of it, each turn started by the shadow
+standing message. If the agent stops early, the driver carries on to the last
+tick. The plant's metrics are then the driver's.
+
 A run on Claude is billed. It needs `paid`, the budget guard must allow it,
 and its cost goes to the ledger however the run ends.
 
@@ -27,12 +35,15 @@ fails at start, before anything is written or billed.
 
 import json
 import os
+import subprocess
 import uuid
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from digital_factory.agent.control import (
+    AgentEvent,
     FactoryAgent,
     autopilot_message_id,
     autopilot_prompt,
@@ -45,15 +56,19 @@ from digital_factory.decision_log import DecisionLog
 from digital_factory.evaluation import budget
 from digital_factory.evaluation.metrics import compute
 from digital_factory.evaluation.runner import run_policy
+from digital_factory.evaluation.shadow import ShadowPlant, compare, run_shadow
 from digital_factory.plant.config import PlantConfig
 from digital_factory.plant.demand import demand_source
 from digital_factory.plant.emulated import EmulatedPlant
 from digital_factory.plant.history import History
+from digital_factory.plant.interface import Plant
 from digital_factory.policies.rules import POLICIES
 
 RUNS_DIR = Path("runs")
 RESULT_FILE = "result.json"
 DB_FILE = "plant.db"
+# Where git is asked which commit is measured: the repository of this package.
+PACKAGE_DIR = Path(__file__).resolve().parent
 
 PAID_REFUSAL = (
     "An agent run calls the Claude API, which is billed. Add --paid to allow it: "
@@ -95,6 +110,29 @@ class Result:
     tokens: dict[str, int]
     cost: float
     compaction: bool  # the conversation was summarized: the token count may be low
+    driver: str | None = None  # in shadow mode, the rule that ran the plant
+    comparison: dict[str, Any] | None = None  # in shadow mode, `shadow.compare` of the run
+
+
+@dataclass(frozen=True)
+class AgentSpec:
+    """Who decides in an agent run: Claude `model`, in closed-loop control, or in shadow mode
+    while the rule `driver` (a name in POLICIES) runs the plant.
+
+    `llm` is a stand-in for Claude, such as the tests' scripted model, and makes
+    the run free. Without it the run calls Claude, which needs `paid`.
+    """
+
+    model: str
+    driver: str | None = None
+    paid: bool = False
+    llm: Any = None
+
+    @property
+    def who(self) -> str:
+        if self.driver is None:
+            return f"agent-{self.model}"
+        return f"shadow-{self.model}-vs-{self.driver}"
 
 
 @dataclass(frozen=True)
@@ -160,50 +198,109 @@ def run_agent(
     budget guard allows it, and its cost goes to the ledger in `runs_dir`
     whatever happens.
     """
+    return _run_agent(spec, AgentSpec(model, paid=paid, llm=llm), runs_dir)
+
+
+def run_agent_in_shadow(
+    spec: RunSpec,
+    model: str,
+    driver: str,
+    runs_dir: Path = RUNS_DIR,
+    paid: bool = False,
+    llm: Any = None,
+) -> Outcome:
+    """Run the agent on Claude `model` in shadow mode beside the rule `driver`, unless done.
+
+    The rule (a name in POLICIES) runs the plant; the agent decides every tick
+    on a copy of it (`shadow.run_shadow`). `result.json` also holds the driver
+    and the comparison of their decisions (`shadow.compare`). `llm` and `paid`
+    work as for `run_agent`, under the same budget guard.
+    """
+    return _run_agent(spec, AgentSpec(model, driver, paid, llm), runs_dir)
+
+
+@dataclass
+class TurnWatch:
+    """Watches an agent run after each tick: notes how far it got and says when it must stop."""
+
+    agent: FactoryAgent
+    ticks: int
+    guard: budget.RunGuard | None  # None for a free run
+    progress: Progress = field(default_factory=Progress)
+
+    def __call__(self, step: int, events: list[AgentEvent]) -> str | None:
+        """Why the run must stop after tick `step`, given the agent's events in it, or None.
+
+        The autopilot's stop rule (a failed or refused turn, or a plant that can
+        do nothing more), or the budget guard.
+        """
+        progress = self.progress
+        progress.ticks_completed = _turns_completed(self.agent.tools.plant)
+        progress.compaction = progress.compaction or any(e.kind == "compaction" for e in events)
+        reason = self.agent.autopilot_stop_reason(events)
+        if reason is None and self.guard is not None and step < self.ticks:
+            reason = self.guard.stop_reason(self.agent.usage)
+        progress.stop_reason = reason
+        return reason
+
+
+def _turns_completed(plant: Plant) -> int:
+    """The agent's completed turns: each moved the plant on a tick, or in shadow mode marked its
+    turn as over."""
+    if isinstance(plant, ShadowPlant):
+        return plant.turns_over
+    return plant.snapshot().tick
+
+
+def _run_agent(spec: RunSpec, agent_spec: AgentSpec, runs_dir: Path) -> Outcome:
+    """An agent run, in closed-loop control or in shadow mode, unless it is done."""
     spec.check()
-    who = f"agent-{model}"
-    folder = spec.folder(runs_dir, who)
+    folder = spec.folder(runs_dir, agent_spec.who)
     if (done := _finished(folder)) is not None:
         return Outcome(done, skipped=True)
-    ledger, guard = runs_dir / budget.LEDGER_PATH.name, None
-    if llm is None:
-        if not paid:
-            raise budget.Refused(PAID_REFUSAL)
-        guard = budget.check(model, spec.ticks, ledger)
-        llm = make_claude(model)
+    ledger = runs_dir / budget.LEDGER_PATH.name
+    llm, guard = _chat_model(agent_spec, spec.ticks, ledger)
     plant, db = _new_plant(spec, folder)
-    instruction = load_system_instruction(plant)
-    agent = FactoryAgent(PlantTools(plant), instruction, llm=llm, decisions=DecisionLog(db))
-    progress = Progress()
+    decisions = DecisionLog(db)
+    controlled = plant if agent_spec.driver is None else ShadowPlant(plant)
+    instruction = load_system_instruction(controlled)
+    agent = FactoryAgent(PlantTools(controlled), instruction, llm=llm, decisions=decisions)
+    watch = TurnWatch(agent, spec.ticks, guard)
     try:
-        _closed_loop(agent, spec.ticks, guard, progress)
+        _drive(watch, agent_spec.driver, decisions)
     finally:
         if guard is not None:  # what a paid run spent is never missing from the ledger
-            budget.record(ledger, _ledger_entry(folder, guard, agent, progress))
+            budget.record(ledger, _ledger_entry(folder, guard, watch))
     while plant.snapshot().tick < spec.ticks:
-        plant.tick()  # the rest of the run, with no actions
-    result = Result(
-        config=spec.config.name,
-        seed=spec.seed,
-        who=who,
-        model=model,
-        paid=guard is not None,
-        ticks=spec.ticks,
-        ticks_completed=progress.ticks_completed,
-        complete=progress.complete(spec.ticks),
-        stop_reason=progress.stop_reason,
-        metrics=asdict(compute(db)),
-        tokens=totals(agent.usage),
-        cost=budget.cost(model, agent.usage) if guard is not None else 0.0,
-        compaction=_compacted(agent, progress),
-    )
-    return Outcome(_save(folder, result), skipped=False)
+        plant.tick()  # the rest of a closed-loop run, with no actions
+    return Outcome(_save(folder, _agent_result(spec, agent_spec, watch, db)), skipped=False)
 
 
-def _closed_loop(
-    agent: FactoryAgent, ticks: int, guard: budget.RunGuard | None, progress: Progress
-) -> None:
-    """Closed-loop control for up to `ticks` ticks, one autopilot turn per tick."""
+def _chat_model(
+    agent_spec: AgentSpec, ticks: int, ledger: Path
+) -> tuple[Any, budget.RunGuard | None]:
+    """The run's chat model and budget guard: a stand-in runs free, with no guard; Claude
+    needs `paid` and the guard's leave (`budget.check` raises `budget.Refused`)."""
+    if agent_spec.llm is not None:
+        return agent_spec.llm, None
+    if not agent_spec.paid:
+        raise budget.Refused(PAID_REFUSAL)
+    guard = budget.check(agent_spec.model, ticks, ledger)
+    return make_claude(agent_spec.model), guard
+
+
+def _drive(watch: TurnWatch, driver: str | None, decisions: DecisionLog) -> None:
+    """The run's ticks: closed-loop control, or shadow mode beside the rule `driver`."""
+    if driver is None:
+        _closed_loop(watch)
+    else:
+        run_shadow(watch.agent, POLICIES[driver], watch.ticks, decisions, stop=watch)
+    watch.progress.ended = True
+
+
+def _closed_loop(watch: TurnWatch) -> None:
+    """Closed-loop control for up to the run's ticks, one autopilot turn per tick."""
+    agent, ticks = watch.agent, watch.ticks
     session_id = str(uuid.uuid4())
     for step in range(1, ticks + 1):
         events = list(
@@ -213,27 +310,40 @@ def _closed_loop(
                 message_id=autopilot_message_id(),
             )
         )
-        progress.ticks_completed = agent.tools.plant.snapshot().tick
-        progress.compaction = progress.compaction or any(e.kind == "compaction" for e in events)
-        reason = agent.autopilot_stop_reason(events)
-        if reason is None and guard is not None and step < ticks:
-            reason = guard.stop_reason(agent.usage)
-        if reason:
-            progress.stop_reason = reason
+        if reason := watch(step, events):
             # A failed turn's actions may have been applied: record them.
             error = next((e.text for e in events if e.kind == "error"), reason)
             agent.record_unfinished_turn(f"The turn failed: {error}", session_id=session_id)
             break
-    progress.ended = True
+
+
+def _agent_result(spec: RunSpec, agent_spec: AgentSpec, watch: TurnWatch, db: str) -> Result:
+    agent, guard, progress = watch.agent, watch.guard, watch.progress
+    return Result(
+        config=spec.config.name,
+        seed=spec.seed,
+        who=agent_spec.who,
+        model=agent_spec.model,
+        paid=guard is not None,
+        ticks=spec.ticks,
+        ticks_completed=progress.ticks_completed,
+        complete=progress.complete(spec.ticks),
+        stop_reason=progress.stop_reason,
+        metrics=asdict(compute(db)),
+        tokens=totals(agent.usage),
+        cost=budget.cost(agent_spec.model, agent.usage) if guard is not None else 0.0,
+        compaction=_compacted(agent, progress),
+        driver=agent_spec.driver,
+        comparison=None if agent_spec.driver is None else asdict(compare(db)),
+    )
 
 
 def _compacted(agent: FactoryAgent, progress: Progress) -> bool:
     return progress.compaction or any(step.compaction for step in agent.usage)
 
 
-def _ledger_entry(
-    folder: Path, guard: budget.RunGuard, agent: FactoryAgent, progress: Progress
-) -> budget.LedgerEntry:
+def _ledger_entry(folder: Path, guard: budget.RunGuard, watch: TurnWatch) -> budget.LedgerEntry:
+    agent, progress = watch.agent, watch.progress
     return budget.LedgerEntry(
         run=folder.name,
         model=guard.model,
@@ -277,9 +387,35 @@ def _new_plant(spec: RunSpec, folder: Path) -> tuple[EmulatedPlant, str]:
 
 
 def _save(folder: Path, result: Result) -> dict[str, Any]:
-    """Write `result.json` whole, or not at all, and return what it holds."""
-    data = asdict(result)
+    """Write `result.json` whole, or not at all, and return what it holds.
+
+    Besides the result it holds what was measured, and when: the commit
+    checked out (None if git can't tell), whether tracked files had changes
+    not committed, and the time (UTC) the run finished.
+    """
+    data = {**asdict(result), **_provenance()}
     partial = folder / f"{RESULT_FILE}.partial"
     partial.write_text(json.dumps(data, indent=2) + "\n")
     os.replace(partial, folder / RESULT_FILE)
     return data
+
+
+def _provenance() -> dict[str, Any]:
+    commit = _git("rev-parse", "HEAD")
+    changes = _git("status", "--porcelain", "--untracked-files=no") if commit else None
+    return {
+        "commit": commit,
+        "uncommitted_changes": None if changes is None else changes != "",
+        "finished_at": datetime.now(UTC).isoformat(timespec="seconds"),
+    }
+
+
+def _git(*args: str) -> str | None:
+    """What a git command prints in this package's repository, stripped; None if it fails."""
+    try:
+        done = subprocess.run(
+            ["git", *args], cwd=PACKAGE_DIR, capture_output=True, text=True, timeout=30
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout.strip() if done.returncode == 0 else None

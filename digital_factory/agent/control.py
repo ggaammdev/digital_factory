@@ -16,7 +16,10 @@ the graph state only carries the conversation, checkpointed per session.
 
 The loop runs in two modes. In supervised mode a person's message starts each
 turn. In closed-loop control (the autopilot, below) a standing message does,
-and Claude runs the factory on its own.
+and Claude runs the factory on its own. In shadow mode, which the evaluation
+harness runs, a standing message of its own (`shadow_prompt`) starts each
+turn, and the plant Claude is given applies no action: another controller
+runs the real plant, and the decisions are recorded in mode `shadow`.
 
 Every request resends the whole session, so two API features keep long
 sessions affordable and working:
@@ -329,6 +332,16 @@ AUTOPILOT_ID_PREFIX = "autopilot-"
 def autopilot_prompt(step: int, total: int) -> str:
     """The message that starts tick `step` of an autopilot run of `total` ticks."""
     return f"Autopilot ({step} of {total}): manage the factory for this tick."
+
+
+def shadow_prompt(step: int, total: int) -> str:
+    """The message that starts tick `step` of a run of `total` ticks in shadow mode.
+
+    Another controller runs the plant; the agent's actions are recorded, not
+    applied. Like the autopilot's, the message is sent with an id from
+    `autopilot_message_id`.
+    """
+    return f"Autopilot, shadow mode ({step} of {total}): decide for this tick."
 
 
 def autopilot_message_id() -> str:

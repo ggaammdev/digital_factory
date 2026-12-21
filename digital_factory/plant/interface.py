@@ -157,6 +157,14 @@ class Plant(Protocol):
         """
         ...
 
+    def clone(self) -> "Plant":
+        """An independent copy of the plant as it is now, that writes no history.
+
+        Actions on the copy and its ticks leave this plant as it was. Shadow
+        mode lets the agent act on such a copy.
+        """
+        ...
+
     def status_text(self) -> str:
         """The one-line status Claude and the command line read."""
         ...

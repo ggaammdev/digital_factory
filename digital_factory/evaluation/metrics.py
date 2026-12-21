@@ -165,7 +165,7 @@ def compute(db_path: str, until_tick: int | None = None) -> Metrics:
     earlier session.
     """
     ticks = (until_tick, until_tick)
-    with _read_only(db_path) as conn:
+    with read_only(db_path) as conn:
         info = dict(conn.execute("SELECT key, value FROM run_info"))
         rows = [TickRow(*row) for row in conn.execute(TICKS_QUERY, ticks)]
         products = _by_name(conn.execute(PRODUCTS_QUERY, ticks), ProductRow)
@@ -276,8 +276,11 @@ def _ratio(part: float, whole: float, scale: float = 1) -> float | None:
 
 
 @contextmanager
-def _read_only(db_path: str) -> Iterator[sqlite3.Connection]:
-    """A read-only connection to an existing file of this schema version, closed after use."""
+def read_only(db_path: str) -> Iterator[sqlite3.Connection]:
+    """A read-only connection to an existing plant file of this schema version, closed after use.
+
+    A file of another version is refused, never backed up or changed.
+    """
     if not os.path.exists(db_path):
         raise FileNotFoundError(f"No plant history at {db_path}.")
     uri = Path(db_path).resolve().as_uri() + "?mode=ro"
@@ -285,8 +288,8 @@ def _read_only(db_path: str) -> Iterator[sqlite3.Connection]:
         version = conn.execute("PRAGMA user_version").fetchone()[0]
         if version != SCHEMA_VERSION:
             raise ValueError(
-                f"{db_path} has schema version {version}; the metrics need version "
-                f"{SCHEMA_VERSION}."
+                f"{db_path} has schema version {version}; only version {SCHEMA_VERSION} "
+                "can be read."
             )
         yield conn
 
@@ -300,13 +303,18 @@ def _run_value(info: dict[str, str], key: str, db_path: str) -> str:
 
 
 def _refused_actions(conn: sqlite3.Connection, until_tick: int | None) -> int:
-    """The actions in the decision log that the plant refused (none if there is no log)."""
+    """The actions in the decision log that the plant refused (none if there is no log).
+
+    Decisions in shadow mode don't count: their actions went to a copy of the
+    plant, not to the plant (see `evaluation/shadow.py`'s `compare`).
+    """
     has_log = conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'decisions'"
     ).fetchone()
     if not has_log:
         return 0
     rows = conn.execute(
-        "SELECT actions FROM decisions WHERE ? IS NULL OR tick < ?", (until_tick, until_tick)
+        "SELECT actions FROM decisions WHERE (? IS NULL OR tick < ?) AND mode != 'shadow'",
+        (until_tick, until_tick),
     )
     return sum(not action["ok"] for (actions,) in rows for action in json.loads(actions))

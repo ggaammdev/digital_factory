@@ -2,6 +2,8 @@
 
 run --config configs/simple.toml --who rules|agent|<rule> --seeds 0-19 --ticks 72
     [--model M] [--paid]
+shadow --config configs/complex.toml --driver match_forecast --seeds 0-2 --ticks 72
+    [--model M] --paid
 budget
 """
 
@@ -19,6 +21,7 @@ from digital_factory.evaluation.harness import (
     Outcome,
     RunSpec,
     run_agent,
+    run_agent_in_shadow,
     run_rule,
 )
 from digital_factory.plant.config import DEFAULT_CONFIG_PATH, ConfigError, PlantConfig, load
@@ -27,6 +30,7 @@ from digital_factory.policies.rules import POLICIES
 
 ROW = "{:<28} {:>4} {:>7} {:>11} {:>7} {:>7} {:>6} {:>8}  {}"
 SUMMARY = "{:<28} {:>4} {:>12} {:>11} {:>11} {:>7} {:>7} {:>8}"
+SHADOW_ROW = "{:<48} {:>4} {:>7} {:>11} {:>7} {:>7} {:>7} {:>8}  {}"
 
 
 def parse_seeds(text: str) -> list[int]:
@@ -56,28 +60,44 @@ def _parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("run", help="run deciders over seeds and print a table")
     run.add_argument(
+        "--who",
+        required=True,
+        choices=["rules", "agent", *POLICIES],
+        help="'rules' for every benchmark rule, 'agent' for Claude, or one rule's name",
+    )
+    _add_run_arguments(run)
+    shadow = commands.add_parser(
+        "shadow",
+        help="run the agent in shadow mode while a rule runs the plant; compare their decisions",
+    )
+    shadow.add_argument(
+        "--driver",
+        choices=list(POLICIES),
+        default="match_forecast",
+        help="the benchmark rule that runs the plant (default: match_forecast)",
+    )
+    _add_run_arguments(shadow)
+    commands.add_parser("budget", help="print what paid runs have spent and what remains")
+    return parser
+
+
+def _add_run_arguments(command: argparse.ArgumentParser) -> None:
+    """The arguments `run` and `shadow` share: the plant, seeds, ticks, model and --paid."""
+    command.add_argument(
         "--config",
         type=plant_config,
         default=str(DEFAULT_CONFIG_PATH),
         metavar="PATH",
         help="the plant's config file (default: configs/simple.toml)",
     )
-    run.add_argument(
-        "--who",
-        required=True,
-        choices=["rules", "agent", *POLICIES],
-        help="'rules' for every benchmark rule, 'agent' for Claude, or one rule's name",
-    )
-    run.add_argument("--seeds", type=parse_seeds, default=[0], help="for example 0-19 or 0,1,2")
-    run.add_argument("--ticks", type=int, default=72, help="ticks per run")
-    run.add_argument("--model", default=DEFAULT_MODEL, help="the Claude model of an agent run")
-    run.add_argument(
+    command.add_argument("--seeds", type=parse_seeds, default=[0], help="for example 0-19 or 0,1,2")
+    command.add_argument("--ticks", type=int, default=72, help="ticks per run")
+    command.add_argument("--model", default=DEFAULT_MODEL, help="the Claude model of an agent run")
+    command.add_argument(
         "--paid",
         action="store_true",
         help=f"allow agent runs, which are billed, under the ${budget.CEILING:.2f} budget guard",
     )
-    commands.add_parser("budget", help="print what paid runs have spent and what remains")
-    return parser
 
 
 def _run_one(args: argparse.Namespace, decider: str, seed: int) -> Outcome:
@@ -159,6 +179,53 @@ def run(args: argparse.Namespace) -> int:
     return status
 
 
+def _shadow_row(outcome: Outcome) -> str:
+    result = outcome.result
+    comparison = result["comparison"]
+    note = "done before: skipped" if outcome.skipped else ""
+    if result["stop_reason"]:
+        note = f"{note} stopped: {result['stop_reason']}".strip()
+    row = SHADOW_ROW.format(
+        result["who"],
+        result["seed"],
+        f"{result['ticks_completed']}/{result['ticks']}",
+        _value(result["metrics"]["profit"], ",.2f"),
+        _value(comparison["same_pct"], ".1f"),
+        _value(comparison["mean_abs_difference"], ".2f"),
+        comparison["refused"],
+        f"${result['cost']:.2f}",
+        note,
+    )
+    return row.rstrip()
+
+
+def shadow(args: argparse.Namespace) -> int:
+    """The `shadow` command: the agent in shadow mode beside the driver rule, a row per seed.
+
+    The profit is the plant's, run by the driver; the other columns compare
+    the agent's decisions with the driver's.
+    """
+    if not args.paid:
+        print(f"Refused: {PAID_REFUSAL}", file=sys.stderr)
+        return 2
+    header = ("who", "seed", "ticks", "profit", "same %", "|diff|", "refused", "cost", "")
+    print(SHADOW_ROW.format(*header).rstrip())
+    try:
+        for seed in args.seeds:
+            spec = RunSpec(args.config, seed, args.ticks)
+            print(
+                f"Running the agent on {args.model} in shadow mode beside {args.driver}, "
+                f"seed {seed}, {args.ticks} ticks...",
+                file=sys.stderr,
+            )
+            outcome = run_agent_in_shadow(spec, args.model, args.driver, paid=True)
+            print(_shadow_row(outcome), flush=True)
+    except budget.Refused as refusal:
+        print(f"Refused: {refusal}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def show_budget() -> int:
     """The `budget` command: what paid runs have spent, what remains, and the estimates."""
     entries = budget.read_ledger()
@@ -184,11 +251,12 @@ def _check_run_args(args: argparse.Namespace) -> None:
 
 def main(argv: Sequence[str] | None = None) -> None:
     args = _parser().parse_args(argv)
-    if args.command == "run":
+    if args.command in ("run", "shadow"):
         _check_run_args(args)
     # The plant's and the agent's progress messages would bury the table.
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s: %(message)s")
-    sys.exit(run(args) if args.command == "run" else show_budget())
+    commands = {"run": run, "shadow": shadow, "budget": lambda _: show_budget()}
+    sys.exit(commands[args.command](args))
 
 
 if __name__ == "__main__":

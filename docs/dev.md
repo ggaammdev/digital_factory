@@ -57,11 +57,12 @@ digital_factory/
     base.py                 Policy and Decision: a benchmark rule decides from a snapshot, the forecast and the config
     rules.py                the benchmark rules idle, max_production and match_forecast, in POLICIES by name
   evaluation/
-    __main__.py             python -m digital_factory.evaluation run|budget
-    harness.py              run_rule and run_agent: one run into runs/<config>__<who>__seed<k>/, skipped once done
+    __main__.py             python -m digital_factory.evaluation run|shadow|budget
+    harness.py              run_rule, run_agent and run_agent_in_shadow: one run into runs/<config>__<who>__seed<k>/, skipped once done
     budget.py               the budget guard: prices, the spend ledger and the $50.00 ceiling for paid runs
     runner.py               run_policy: a benchmark rule runs a plant, its decisions in the decision log
     metrics.py              compute: a run's operational metrics, from its plant's SQLite file
+    shadow.py               shadow mode: ShadowPlant, run_shadow (the agent decides on a copy while a rule runs the plant) and compare
   ui/
     chat.py                 the Streamlit chat page: supervised mode and closed-loop control
     cli.py                  the command line: supervised mode and closed-loop control

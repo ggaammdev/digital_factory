@@ -1,3 +1,4 @@
+import copy
 import logging
 import os
 import random
@@ -416,6 +417,23 @@ class EmulatedPlant:
     def check_run(self, ticks: int) -> None:
         """Raise DemandError (a ValueError) if the demand ends before `ticks` more ticks."""
         self.demand.check_run(self.factory_clock, ticks)
+
+    def clone(self) -> "EmulatedPlant":
+        """An independent copy of the plant as it is now, that writes no history.
+
+        It has the same seed, tick and state, so given the same actions its
+        future matches this plant's: the market and breakdowns come from the
+        same seeded generators. It shares the config and the demand source,
+        which never change; everything else is copied.
+        """
+        # deepcopy uses what its memo already maps an object to: so the copy
+        # gets no history, and this plant's own config and demand source.
+        shared = {
+            id(self.history): None,
+            id(self.config): self.config,
+            id(self.demand): self.demand,
+        }
+        return copy.deepcopy(self, shared)
 
     # --- Core Simulation Loop ---
     def tick(self) -> None:
