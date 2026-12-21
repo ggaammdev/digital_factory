@@ -358,6 +358,7 @@ class TestStreamMessage(unittest.TestCase):
 
         self.assertEqual([e.kind for e in events], ["refusal"])
         self.assertEqual(events[0].text, REFUSAL_TEXT)
+        self.assertEqual(self.state.factory_clock, 0)  # a refused turn ends like a failed one
 
     def test_history_holds_the_whole_turn_under_the_given_message_id(self):
         agent = self.make_agent([tool_call("get_status", {}), AIMessage(content="All good.")])

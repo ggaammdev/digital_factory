@@ -4,19 +4,23 @@ import signal
 import uuid
 from types import FrameType
 
-from digital_factory.agent.control import (
-    AgentEvent,
-    FactoryAgent,
-    autopilot_message_id,
-    autopilot_prompt,
-    load_system_instruction,
+from digital_factory.agent.autopilot import (
+    DEFAULT_FALLBACK,
+    FALLBACK_CHOICES,
+    ClosedLoop,
+    closed_loop_stop_reason,
+    closed_loop_tick,
+    fallback_rule,
 )
+from digital_factory.agent.control import AgentEvent, FactoryAgent, load_system_instruction
 from digital_factory.agent.tools import PlantTools
 from digital_factory.decision_log import DecisionLog
 from digital_factory.plant.config import DEFAULT_CONFIG_PATH, ConfigError, load
 from digital_factory.plant.demand import DemandError, demand_source
 from digital_factory.plant.emulated import EmulatedPlant
 from digital_factory.plant.history import History
+from digital_factory.policies.base import Policy
+from digital_factory.policies.rules import POLICIES
 
 # The plant's history and the decision log, in the working directory.
 DB_PATH = "factory.db"
@@ -34,11 +38,26 @@ def print_event(event: AgentEvent) -> None:
         print(f"  <- {event.text}", flush=True)
     elif event.kind in ("refusal", "error"):
         print(f"\n{event.text}", flush=True)
+    elif event.kind == "fallback":
+        print(
+            f"[Fallback] The turn failed, so the fallback rule ran this tick: {event.text}",
+            flush=True,
+        )
 
 
-def run_autopilot(agent: FactoryAgent, ticks: int, user_id: str, session_id: str) -> None:
+def run_autopilot(
+    agent: FactoryAgent,
+    ticks: int,
+    user_id: str,
+    session_id: str,
+    fallback: Policy | None = POLICIES[DEFAULT_FALLBACK],
+) -> None:
     """Closed-loop control: let Claude run the factory for up to `ticks` ticks,
     one turn per tick.
+
+    When a turn fails or is refused, the benchmark rule `fallback` runs that
+    tick (`agent/autopilot.py`), and the run stops after three such ticks in
+    a row. With no fallback rule a failed turn stops the run.
 
     Ctrl+C stops the autopilot once the current tick is over: stopping in the
     middle of a turn could leave a tool call without its result in the
@@ -63,23 +82,20 @@ def run_autopilot(agent: FactoryAgent, ticks: int, user_id: str, session_id: str
         print("\n[Autopilot] Stopping after this tick. Press Ctrl+C again to stop now.", flush=True)
 
     previous_handler = signal.signal(signal.SIGINT, request_stop)
-    print(f"[Autopilot] Running for {ticks} ticks. Press Ctrl+C to stop after the current tick.")
+    loop = ClosedLoop(session_id=session_id, user_id=user_id)
+    print(f"[Autopilot] Running for {ticks} ticks, {_fallback_words(fallback)}.")
+    print("[Autopilot] Press Ctrl+C to stop after the current tick.")
     try:
         for step in range(1, ticks + 1):
             print(f"\n[Autopilot {step}/{ticks}] {agent.tools.plant.status_text()}")
             events = []
             print("Manager: ", end="", flush=True)
-            for event in agent.stream_message(
-                autopilot_prompt(step, ticks),
-                user_id=user_id,
-                session_id=session_id,
-                message_id=autopilot_message_id(),
-            ):
+            for event in closed_loop_tick(agent, step, ticks, fallback, loop):
                 events.append(event)
                 print_event(event)
             print()
 
-            reason = agent.autopilot_stop_reason(events)
+            reason = closed_loop_stop_reason(agent, loop, events)
             if reason:
                 print(f"[Autopilot] Stopped after {step} of {ticks} ticks: {reason}.")
                 break
@@ -91,6 +107,12 @@ def run_autopilot(agent: FactoryAgent, ticks: int, user_id: str, session_id: str
     finally:
         signal.signal(signal.SIGINT, previous_handler)
     print(f"[Autopilot] {agent.tools.plant.status_text()}")
+
+
+def _fallback_words(fallback: Policy | None) -> str:
+    if fallback is None:
+        return "with no fallback rule: a failed turn stops it"
+    return f"with {fallback.name} as the fallback rule for a failed turn"
 
 
 def parse_autopilot_command(text: str) -> int | None:
@@ -129,6 +151,13 @@ def main() -> None:
         default=DEFAULT_CONFIG_PATH,
         help="the plant's config file (default: configs/simple.toml)",
     )
+    parser.add_argument(
+        "--fallback",
+        choices=FALLBACK_CHOICES,
+        default=DEFAULT_FALLBACK,
+        help="the benchmark rule that runs a tick of the autopilot whose turn failed, or none "
+        f"to stop the autopilot then (default: {DEFAULT_FALLBACK})",
+    )
     args = parser.parse_args()
     if args.autopilot is not None and args.autopilot < 1:
         parser.error("--autopilot needs at least 1 tick")
@@ -155,6 +184,7 @@ def main() -> None:
     # Generate Session ID
     session_id = str(uuid.uuid4())
     user_id = "user_default"
+    fallback = fallback_rule(args.fallback)
 
     print("\n--- Digital Factory Ready ---")
     print(f"Session ID: {session_id}")
@@ -165,7 +195,7 @@ def main() -> None:
 
     try:
         if args.autopilot:
-            run_autopilot(agent, args.autopilot, user_id, session_id)
+            run_autopilot(agent, args.autopilot, user_id, session_id, fallback)
     except KeyboardInterrupt:
         return
 
@@ -182,7 +212,7 @@ def main() -> None:
 
             ticks = parse_autopilot_command(user_input)
             if ticks:
-                run_autopilot(agent, ticks, user_id, session_id)
+                run_autopilot(agent, ticks, user_id, session_id, fallback)
                 continue
 
             # Delegate to Agent

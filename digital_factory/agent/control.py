@@ -10,16 +10,19 @@ Claude what to do next; if it answered with tool calls, the `tools` node runs
 them against the factory and loops back. Once Claude answers in plain text
 its turn is over: `advance_clock` records the decision in the decision log, if
 the agent has one, and moves the factory on by one tick. A turn that fails
-before then records nothing and leaves the clock where it was. The plant,
-reached through its interface (`Plant`), stays the single source of truth:
-the graph state only carries the conversation, checkpointed per session.
+before then, or that Claude refuses, ends there: nothing is recorded yet and
+the clock stays where it was. The plant, reached through its interface
+(`Plant`), stays the single source of truth: the graph state only carries the
+conversation, checkpointed per session.
 
 The loop runs in two modes. In supervised mode a person's message starts each
 turn. In closed-loop control (the autopilot, below) a standing message does,
-and Claude runs the factory on its own. In shadow mode, which the evaluation
-harness runs, a standing message of its own (`shadow_prompt`) starts each
-turn, and the plant Claude is given applies no action: another controller
-runs the real plant, and the decisions are recorded in mode `shadow`.
+and Claude runs the factory on its own; when a turn fails, a benchmark rule
+runs that tick instead (the fallback, `agent/autopilot.py`). In shadow mode,
+which the evaluation harness runs, a standing message of its own
+(`shadow_prompt`) starts each turn, and the plant Claude is given applies no
+action: another controller runs the real plant, and the decisions are
+recorded in mode `shadow`.
 
 Every request resends the whole session, so two API features keep long
 sessions affordable and working:
@@ -213,9 +216,12 @@ class AgentEvent:
       "text"        a piece of Claude's reply (`text`)
       "tool_call"   Claude called a tool (`tool_call_id`, `tool_name`, `tool_args`)
       "tool_result" that tool's result (`tool_call_id`, `tool_name`, `text`, `is_error`)
-      "refusal"     Claude declined the request (`text`)
+      "refusal"     Claude declined the request (`text`); the clock did not advance
       "compaction"  the earlier conversation was summarized to make room
       "error"       the turn failed (`text`); the clock did not advance
+      "fallback"    after a failed or refused turn, the fallback rule ran the
+                    tick (`text`: its note); only closed-loop control
+                    (`agent/autopilot.py`) reports it
     """
 
     kind: str
@@ -323,8 +329,9 @@ def _stored_events(message: BaseMessage) -> List[AgentEvent]:
 # message instead of a person's; the system instruction says what such a turn
 # asks for, and Claude's one-sentence reply to each is that tick's note in the
 # decision log.
-# The callers (the chat UI and the CLI) loop over the ticks and decide when to
-# stop with `autopilot_stop_reason`.
+# One tick of it, with the fallback rule for a failed turn, is
+# `agent/autopilot.py`'s `closed_loop_tick`; its callers (the chat UI, the CLI
+# and the evaluation harness) loop over the ticks and decide when to stop.
 
 AUTOPILOT_ID_PREFIX = "autopilot-"
 
@@ -364,6 +371,14 @@ def _report_tool_error(e: Exception) -> str:
     # names: `Exception` turns any failure of a tool into a result.
     logger.error("Factory tool failed: %r", e)
     return f"Tool failed: {e!r}"
+
+
+def _after_reply(state: MessagesState) -> str:
+    """Where a turn goes after Claude's reply: to the tools it called; to `advance_clock` once
+    it answered in plain text; or, for a refused reply, to the end, with the clock unmoved."""
+    if is_refusal(state["messages"][-1]):
+        return END
+    return "tools" if tools_condition(state) == "tools" else "advance_clock"
 
 
 def _stalled_reason(plant: Plant) -> Optional[str]:
@@ -472,9 +487,12 @@ class FactoryAgent:
         builder.add_edge(START, "begin_turn")
         builder.add_edge("begin_turn", "agent")
         # Claude asked for tool calls -> run them; otherwise its turn is over
-        # and the factory moves on by one tick.
+        # and the factory moves on by one tick, unless Claude refused: a
+        # refused turn ends like a failed one, with the clock where it was.
         builder.add_conditional_edges(
-            "agent", tools_condition, {"tools": "tools", END: "advance_clock"}
+            "agent",
+            _after_reply,
+            {"tools": "tools", "advance_clock": "advance_clock", END: END},
         )
         builder.add_edge("tools", "agent")
         builder.add_edge("advance_clock", END)
@@ -511,9 +529,10 @@ class FactoryAgent:
 
     def _begin_turn(self, state: MessagesState) -> dict:
         # The decision records the state the turn started from, and what the
-        # turn read and did from here on. After a failed turn the clock hasn't
-        # moved, and what that turn did (its actions may have been applied)
-        # stays in the record of the turn that follows.
+        # turn read and did from here on. After a failed or refused turn the
+        # clock hasn't moved, and what that turn did (its actions may have been
+        # applied) stays in the record of the turn that follows, unless it was
+        # recorded on its own (`record_unfinished_turn`).
         if not self._turn_open:
             self.tools.begin_turn()
             self._turn_open = True
@@ -523,15 +542,15 @@ class FactoryAgent:
         # The turn is over: record the decision just before the clock moves.
         # One tick per completed turn: running jobs progress, finished jobs
         # pay out, and the plant logs its state to its history, if it keeps one.
-        reply = state["messages"][-1]
-        self._record_decision(state["messages"], REFUSAL_TEXT if is_refusal(reply) else reply.text)
+        self._record_decision(state["messages"], state["messages"][-1].text)
         self.tools.plant.tick()
         return {}
 
     def record_unfinished_turn(
         self, note: str, user_id: str = "user_default", session_id: str = "session_default"
     ) -> None:
-        """Record a turn that failed and won't be followed by another, such as the last of a run.
+        """Record a turn that failed and won't be followed by another at its tick: the last of a
+        run, or one whose tick the fallback rule runs.
 
         Its actions may have changed the plant, so they belong in the decision
         log even though the clock didn't move. Does nothing if no turn is open.
@@ -627,19 +646,22 @@ class FactoryAgent:
     def autopilot_stop_reason(self, events: List[AgentEvent]) -> Optional[str]:
         """Why the autopilot should stop after a tick with these events, or None.
 
-        This is the closed loop's fallback: the run ends and control returns
-        to the person.
+        The run then ends and control returns to the person.
 
         A failed or refused turn would most likely go the same way on the next
-        tick, at the same cost. And once nothing is in stock, no job in
-        production can finish (a broken-down machine's jobs wait for a repair)
-        and no job can start, no money can come in: later ticks would only add
-        running costs, and spend tokens.
+        tick, at the same cost, so it ends the run, unless the fallback rule
+        ran the tick instead (a "fallback" event): closed-loop control then
+        goes on (`agent/autopilot.py` stops it once the agent keeps failing).
+        And once nothing is in stock, no job in production can finish (a
+        broken-down machine's jobs wait for a repair) and no job can start, no
+        money can come in: later ticks would only add running costs, and spend
+        tokens.
         """
-        if any(e.kind == "error" for e in events):
-            return "the turn failed"
-        if any(e.kind == "refusal" for e in events):
-            return "Claude declined the request"
+        if not any(e.kind == "fallback" for e in events):
+            if any(e.kind == "error" for e in events):
+                return "the turn failed"
+            if any(e.kind == "refusal" for e in events):
+                return "Claude declined the request"
         return _stalled_reason(self.tools.plant)
 
     def history(

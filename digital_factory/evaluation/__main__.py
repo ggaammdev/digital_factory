@@ -24,7 +24,13 @@ from digital_factory.evaluation.harness import (
     run_agent_in_shadow,
     run_rule,
 )
-from digital_factory.plant.config import DEFAULT_CONFIG_PATH, ConfigError, PlantConfig, load
+from digital_factory.plant.config import (
+    DEFAULT_CONFIG_PATH,
+    ConfigError,
+    PlantConfig,
+    load,
+    plural,
+)
 from digital_factory.plant.demand import DemandError
 from digital_factory.policies.rules import POLICIES
 
@@ -115,6 +121,8 @@ def _value(number: float | None, fmt: str) -> str:
 def _row(outcome: Outcome) -> str:
     result, metrics = outcome.result, outcome.result["metrics"]
     note = "done before: skipped" if outcome.skipped else ""
+    if result.get("fallback_ticks"):  # results stored before the fallback lack it
+        note = f"{note} fallback ran {plural(result['fallback_ticks'], 'tick')}".strip()
     if result["stop_reason"]:
         note = f"{note} stopped: {result['stop_reason']}".strip()
     row = ROW.format(

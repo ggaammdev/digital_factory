@@ -33,9 +33,8 @@ from digital_factory.agent.control import (
 )
 from digital_factory.decision_log import DecisionLog
 from digital_factory.evaluation.metrics import read_only
-from digital_factory.evaluation.runner import rule_tick
 from digital_factory.plant.interface import Action, ActionResult, MarketPoint, Plant, Snapshot
-from digital_factory.policies.base import Policy
+from digital_factory.policies.base import Policy, rule_tick
 
 SHADOW_PREFIX = "[Shadow mode: recorded, not applied] "
 LARGEST = 5  # how many of the largest differences `compare` lists

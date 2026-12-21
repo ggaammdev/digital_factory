@@ -10,7 +10,8 @@ Today the loop runs against an **emulated plant**: a simulated factory that stan
 - **Emulated plant**: A Python simulation of a factory (the state engine), with a production line of limited capacity, sales limited by each hour's demand, unsold stock, and running costs every tick. It enforces the plant's hard constraints (cash, line capacity, machine health): a decision the plant couldn't carry out is refused, not applied.
 - **Demand profile**: Market demand and prices follow a daily cycle, with noise, or are replayed from a CSV file; the agent sees an 8-tick forecast. A seed fixes the noise: the same seed gives the same demand and prices, however often anyone reads the forecast.
 - **State feed and write-back path**: The agent reaches the plant only through 8 tools. Three read its state (status, financials, forecast), four send control signals (start or cancel a job, repair the machine, change shift), and one records a request it can't carry out.
-- **Closed-loop control (autopilot)**: Claude runs the factory on its own, one decision cycle per tick, for a set number of ticks, and leaves a one-sentence note each tick as a decision log. As a fallback, the run ends early and control returns to you if you stop it, if a turn fails or is refused, or once the factory can do nothing more (nothing in stock, no job that can still finish, and too little cash to start a job or repair a machine; a broken-down machine's jobs can't finish until it is repaired).
+- **Closed-loop control (autopilot)**: Claude runs the factory on its own, one decision cycle per tick, for a set number of ticks, and leaves a one-sentence note each tick as a decision log. The run ends early and control returns to you if you stop it, or once the factory can do nothing more (nothing in stock, no job that can still finish, and too little cash to start a job or repair a machine; a broken-down machine's jobs can't finish until it is repaired).
+- **Fallback**: When a turn of the autopilot fails (the API is overloaded, say) or Claude refuses it, a benchmark rule stands in for the plant's existing control logic and runs that tick, so the plant keeps going: the rule decides on the plant as the failed turn left it, its actions are applied, and both the failed turn and the rule's decision go into the decision log. Claude's next message says how many ticks the rule ran. After three fallback ticks in a row the run stops. The rule is `match_forecast` unless the command line's `--fallback` names another, or `none` to stop the run at the first failed turn instead. The evaluation harness uses `match_forecast` and records each run's fallback ticks.
 - **Supervised mode (chat)**: A person directs the agent turn by turn: asks for specific actions, questions its decisions, or overrides them. This is the mode for demonstrations, testing and oversight.
 - **Persistent Memory**: Factory state and job history are logged to a local SQLite database (`factory.db`), with the run's seed, plant config and start time. Conversations are not stored there. A `factory.db` written by an older version is kept: it is renamed to `factory.db.bak-<version>` and a new file is started.
 - **Session Memory**: Each session's conversation is checkpointed by LangGraph, so the agent remembers earlier turns (in memory, for the life of the process).
@@ -24,7 +25,7 @@ START -> agent -> tools -> agent -> ... -> advance_clock -> END
 
 The `agent` node sends the conversation to Claude together with the 8 factory tools. If Claude answers with tool calls, the `tools` node runs them against the emulated plant and hands the results back; when Claude answers with plain text, the turn ends and that text is the reply.
 
-Before the turn ends, the `advance_clock` node moves the simulation on by one tick (about one hour). So every turn is one decision cycle, and every message you send is one tick of factory time: a job started now finishes five messages later, and its units then sell as demand allows.
+Before the turn ends, the `advance_clock` node moves the simulation on by one tick (about one hour). So every turn is one decision cycle, and every message you send is one tick of factory time: a job started now finishes five messages later, and its units then sell as demand allows. A turn that fails, or that Claude refuses, ends without moving the clock; on autopilot the fallback rule then runs that tick.
 
 In closed-loop control (the autopilot), each tick is a turn started by a standing message such as "Autopilot (3 of 10): manage the factory for this tick." The system instruction tells Claude what such a turn asks for: check the status and the forecast, act (or wait), and leave a one-sentence note of what it did and why. Those notes are the decision log. The autopilot's turns go into the same conversation as yours, so you can ask about them afterwards.
 
@@ -149,7 +150,7 @@ streamlit run app.py
 
 This opens a chat page in your browser, in supervised mode. Claude's replies stream in as they are written, and each tool call it makes (starting a job, checking the forecast, repairing the machine) appears as a step you can expand to see its input and result. The sidebar shows the factory after every turn: tick, shift, cash, unsold stock, what the last tick sold and cost, machine health, the jobs in production, the session's operational metrics so far (met demand, line utilization and throughput), and a chart of cash over time. Its small print shows the model and the plant's seed.
 
-To switch to closed-loop control, set **Ticks to run** under **Autopilot** in the sidebar (up to 50) and click **Start autopilot**. The ticks run one after another and show up in the chat as they happen; **Stop** ends the run once the current tick is over. Every tick is a billed Claude turn, much like a message you send.
+To switch to closed-loop control, set **Ticks to run** under **Autopilot** in the sidebar (up to 50) and click **Start autopilot**. The ticks run one after another and show up in the chat as they happen; **Stop** ends the run once the current tick is over. Every tick is a billed Claude turn, much like a message you send. A tick whose turn failed is run by the fallback rule `match_forecast`, shown in the chat as a step of its own.
 
 Each browser tab gets its own emulated plant and conversation; **New session** in the sidebar starts over, with a new seed. To run another plant config, name its file in `DIGITAL_FACTORY_CONFIG` (default `configs/simple.toml`).
 
@@ -171,7 +172,7 @@ The banner prints the plant's seed, a new random one each time. To face the same
 python -m digital_factory --seed 42
 ```
 
-`--config PATH` runs another plant config (default `configs/simple.toml`).
+`--config PATH` runs another plant config (default `configs/simple.toml`). `--fallback RULE` picks the benchmark rule that runs a tick of the autopilot whose turn failed: `match_forecast` (the default), `max_production`, `idle`, or `none` to stop the autopilot at the first failed turn.
 
 Ctrl+C stops the autopilot after the current tick (press it again to stop at once). In either interface you can also ask the agent to:
 - "Start a job for 10 units"
@@ -191,6 +192,7 @@ The code is in the `digital_factory` package:
 - `digital_factory/plant/history.py`: The plant's history: its state, sales and jobs per tick, and the run's seed, in a SQLite file.
 - `digital_factory/agent/control.py`: The control logic: a LangGraph graph that drives Claude and the factory tools.
 - `digital_factory/agent/tools.py`: The agent's state feed and write-back path: the interface between the agent and the plant.
+- `digital_factory/agent/autopilot.py`: Closed-loop control, one tick at a time, with the fallback to a benchmark rule.
 - `digital_factory/agent/system_instruction.txt`: The agent's system prompt: its role, with the plant's rules filled in where it says `{rules}`.
 - `digital_factory/ui/chat.py`: The chat UI (Streamlit), for supervised mode and the autopilot.
 - `digital_factory/ui/cli.py`: The command-line interface, run with `python -m digital_factory`.

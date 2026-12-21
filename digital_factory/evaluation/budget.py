@@ -108,7 +108,7 @@ class LedgerEntry:
     model: str
     ticks: int  # the ticks the run was set to last
     ticks_completed: int  # the ticks the agent ran
-    complete: bool  # the agent ran every tick, and nothing stopped it
+    complete: bool  # the agent, or for a failed turn the fallback rule, ran every tick
     stop_reason: str | None
     tokens: dict[str, int]
     cost: float

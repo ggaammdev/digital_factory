@@ -19,6 +19,7 @@ from digital_factory.evaluation.harness import RunSpec, run_agent
 from digital_factory.plant.config import DEFAULT_CONFIG_PATH, load
 from digital_factory.plant.emulated import EmulatedPlant
 from tests.test_agent import MockClaudeAPI, ScriptedChatModel
+from tests.test_autopilot import FlakyChatModel
 
 HAIKU, OPUS = "claude-haiku-5-5", "claude-opus-5-5"
 SIMPLE = load(DEFAULT_CONFIG_PATH)
@@ -129,6 +130,21 @@ class TestHarness(unittest.TestCase):
         self.assertEqual((result["cost"], result["paid"]), (0.0, False))
         self.assertTrue((folder / "plant.db").exists())
         self.assertFalse(self.ledger.exists())
+
+    def test_fallback_ticks_are_recorded_and_three_in_a_row_stop_the_agent(self):
+        llm = FlakyChatModel(replies=[AIMessage("Waiting.") for _ in range(2)], fail=[2])
+        result = run_agent(RunSpec(SIMPLE, 0, 3), HAIKU, runs_dir=self.runs, llm=llm).result
+        self.assertEqual((result["ticks_completed"], result["fallback_ticks"]), (2, 1))
+        self.assertEqual((result["complete"], result["fallback"]), (True, "match_forecast"))
+
+        llm = ScriptedChatModel(replies=[AIMessage("Waiting.")])  # ticks 2 on fail
+        result = run_agent(RunSpec(SIMPLE, 1, 6), HAIKU, runs_dir=self.runs, llm=llm).result
+        self.assertEqual((result["ticks_completed"], result["fallback_ticks"]), (1, 3))
+        self.assertEqual(
+            (result["complete"], result["stop_reason"]),
+            (False, "the agent failed 3 ticks in a row"),
+        )
+        self.assertEqual(result["metrics"]["ticks"], 6)  # the plant ticked on to the last tick
 
     def test_a_finished_run_is_skipped(self):
         spec = RunSpec(SIMPLE, 1, 2)

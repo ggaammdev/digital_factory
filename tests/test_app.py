@@ -15,6 +15,7 @@ from langchain_core.messages import AIMessage
 from streamlit.testing.v1 import AppTest
 
 from digital_factory.agent import control as agent
+from digital_factory.agent.autopilot import ClosedLoop
 from digital_factory.decision_log import DecisionLog
 from digital_factory.plant.config import DEFAULT_CONFIG_PATH
 from digital_factory.ui.chat import COMPACTION_NOTE
@@ -238,15 +239,35 @@ class TestChatApp(unittest.TestCase):
         self.assertFalse(self.button(app, "Start autopilot").disabled)
         self.assertFalse(self.button(app, "New session").disabled)
 
-    def test_autopilot_stops_when_a_turn_fails(self):
-        app = self.run_app([AIMessage(content="Nothing to do yet.")])  # tick 2 has no reply
+    def test_autopilot_falls_back_to_the_rule_and_stops_after_three_failures(self):
+        app = self.run_app([AIMessage(content="Nothing to do yet.")])  # ticks 2 on have no reply
 
         self.start_autopilot(app, 5)
 
-        self.assertEqual(len(self.llm.calls), 2)  # tick 2 failed, and no tick 3 was started
-        self.assertEqual(self.autopilot_note(app), "Stopped after 2 of 5 ticks: the turn failed.")
-        self.assertIn("The turn failed", app.error[0].value)
-        self.assertEqual(self.metric(app, "Tick"), "1")
+        self.assertEqual(len(self.llm.calls), 4)  # ticks 2 to 4 failed, and no tick 5 was started
+        self.assertEqual(
+            self.autopilot_note(app),
+            "Stopped after 4 of 5 ticks: the agent failed 3 ticks in a row.",
+        )
+        self.assertEqual(
+            [m.name for m in app.chat_message],
+            ["autopilot", "assistant"] + ["autopilot", "assistant", "fallback"] * 3,
+        )
+        self.assertEqual(len(app.error), 3)
+        captions = [c.value for c in app.main.caption]
+        fallback = [c for c in captions if c.startswith("The turn failed, so the fallback rule")]
+        self.assertEqual(len(fallback), 3)
+        self.assertIn("rule match_forecast ran this tick: Tick ", fallback[0])
+        # The autopilot's message after fallback ticks says so.
+        self.assertIn(
+            "The fallback rule ran the last 1 tick because your turn failed. "
+            + agent.autopilot_prompt(3, 5),
+            captions,
+        )
+        self.assertTrue(
+            self.llm.calls[3][-1].content.startswith("The fallback rule ran the last 2 ticks")
+        )
+        self.assertEqual(self.metric(app, "Tick"), "4")  # the rule ran ticks 2 to 4
 
     def test_autopilot_stops_when_the_factory_cannot_do_anything(self):
         app = self.run_app([AIMessage(content="Too little cash to start a job.")] * 3)
@@ -284,7 +305,8 @@ class TestChatApp(unittest.TestCase):
             events=events,
             done=done,
         )
-        app.session_state["autopilot"] = {"step": 1, "total": 5, "stop": True}
+        loop = ClosedLoop(session_id=app.session_state["session_id"])
+        app.session_state["autopilot"] = {"step": 1, "total": 5, "stop": True, "loop": loop}
 
         app.run()
 

@@ -51,10 +51,11 @@ digital_factory/
   agent/
     control.py              FactoryAgent: the control logic, a LangGraph loop around Claude
     tools.py                PlantTools: the state feed and write-back path
+    autopilot.py            closed_loop_tick: one tick of closed-loop control, with the fallback to a benchmark rule
     usage.py                RequestUsage: the tokens of each request to Claude, as the API reports them
     system_instruction.txt  the agent's system prompt; the plant's rules go where it says {rules}
   policies/
-    base.py                 Policy and Decision: a benchmark rule decides from a snapshot, the forecast and the config
+    base.py                 Policy and Decision: a benchmark rule decides from a snapshot, the forecast and the config; rule_tick: one tick of a rule running a plant
     rules.py                the benchmark rules idle, max_production and match_forecast, in POLICIES by name
   evaluation/
     __main__.py             python -m digital_factory.evaluation run|shadow|budget

@@ -37,12 +37,12 @@ class TestCliAutopilot(unittest.TestCase):
     def setUp(self):
         self.state = EmulatedPlant()
 
-    def run_autopilot(self, llm, ticks):
+    def run_autopilot(self, llm, ticks, **kwargs):
         self.llm = llm
         self.agent = FactoryAgent(PlantTools(self.state), SYSTEM, llm=llm)
         out = io.StringIO()
         with redirect_stdout(out):
-            run_autopilot(self.agent, ticks, "user", "session")
+            run_autopilot(self.agent, ticks, "user", "session", **kwargs)
         return out.getvalue()
 
     def test_runs_one_turn_per_tick(self):
@@ -73,8 +73,8 @@ class TestCliAutopilot(unittest.TestCase):
         )
         self.assertTrue(all(is_autopilot(m) for m in prompts))
 
-    def test_stops_after_a_failed_turn(self):
-        output = self.run_autopilot(ScriptedChatModel(replies=[]), 5)
+    def test_with_no_fallback_rule_stops_after_a_failed_turn(self):
+        output = self.run_autopilot(ScriptedChatModel(replies=[]), 5, fallback=None)
 
         self.assertEqual(len(self.llm.calls), 1)
         self.assertIn("[Autopilot] Stopped after 1 of 5 ticks: the turn failed.", output)
@@ -148,6 +148,22 @@ class TestCliMain(unittest.TestCase):
         output = self.run_main(["--config", "plant.toml"], ["status", "exit"])
 
         self.assertIn("Cash: $7000.00", output)
+
+    def test_the_fallback_rule_runs_the_ticks_of_failed_turns(self):
+        output = self.run_main(["--autopilot", "5", "--fallback", "idle"], ["exit"])
+
+        self.assertIn("with idle as the fallback rule", output)
+        self.assertEqual(output.count("[Fallback] The turn failed, so the fallback rule ran"), 3)
+        self.assertIn("Stopped after 3 of 5 ticks: the agent failed 3 ticks in a row.", output)
+        rows = DecisionLog("factory.db").read()
+        self.assertEqual(
+            [(r["tick"], r["who"], r["mode"]) for r in rows if r["mode"] == "fallback"],
+            [
+                (0, "rule:idle", "fallback"),
+                (1, "rule:idle", "fallback"),
+                (2, "rule:idle", "fallback"),
+            ],
+        )
 
     def test_turns_are_recorded_in_the_decision_log(self):
         self.run_main([], ["hello", "exit"], [AIMessage(content="Hello.")])

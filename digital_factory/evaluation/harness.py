@@ -8,18 +8,21 @@ name (not its file) and `<who>` is `agent-<model>`, `rule-<name>`, or
 
 - `plant.db`: the plant's history and the decision log, started fresh,
 - `result.json`: what was run, how far it got, its operational metrics, for
-  the agent its tokens, cost, and whether compaction happened, in shadow mode
-  the comparison of the agent's decisions with the rule's, and for every run
-  the commit measured and when the run finished.
+  the agent its tokens, cost, and whether compaction happened, in closed-loop
+  control the ticks the fallback rule ran, in shadow mode the comparison of
+  the agent's decisions with the rule's, and for every run the commit
+  measured and when the run finished.
 
 A run whose `result.json` exists is done: it is skipped, never repeated,
 even if the config file has changed since.
 
 The agent runs in closed-loop control, as the autopilot of the command line
-does: one turn per tick, each started by the standing message. If the
-autopilot stops early (a failed or refused turn, a factory that can do
-nothing more, or the budget guard), the plant goes on ticking with no actions
-to the last tick, so its costs accrue as they do for a rule.
+does (`agent/autopilot.py`): one turn per tick, each started by the standing
+message, with the default fallback rule running each tick whose turn failed
+or was refused. If the autopilot stops early (the fallback rule ran three
+ticks in a row, a factory that can do nothing more, or the budget guard), the
+plant goes on ticking with no actions to the last tick, so its costs accrue
+as they do for a rule.
 
 In shadow mode (`shadow.py`) a rule, the driver, runs the plant every tick
 while the agent decides on a copy of it, each turn started by the shadow
@@ -42,11 +45,16 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from digital_factory.agent.autopilot import (
+    DEFAULT_FALLBACK,
+    ClosedLoop,
+    closed_loop_stop_reason,
+    closed_loop_tick,
+    fallback_rule,
+)
 from digital_factory.agent.control import (
     AgentEvent,
     FactoryAgent,
-    autopilot_message_id,
-    autopilot_prompt,
     load_system_instruction,
     make_claude,
 )
@@ -61,7 +69,6 @@ from digital_factory.plant.config import PlantConfig
 from digital_factory.plant.demand import demand_source
 from digital_factory.plant.emulated import EmulatedPlant
 from digital_factory.plant.history import History
-from digital_factory.plant.interface import Plant
 from digital_factory.policies.rules import POLICIES
 
 RUNS_DIR = Path("runs")
@@ -103,8 +110,9 @@ class Result:
     model: str | None
     paid: bool
     ticks: int  # the ticks the plant ran
-    ticks_completed: int  # the ticks the decider ran
-    complete: bool  # the decider ran every tick, and nothing stopped it
+    ticks_completed: int  # the ticks the decider ran (for the agent, its completed turns)
+    fallback_ticks: int  # the ticks the fallback rule ran for the agent's failed turns
+    complete: bool  # the decider, or for a failed turn the fallback rule, ran every tick
     stop_reason: str | None
     metrics: dict[str, Any]
     tokens: dict[str, int]
@@ -112,6 +120,7 @@ class Result:
     compaction: bool  # the conversation was summarized: the token count may be low
     driver: str | None = None  # in shadow mode, the rule that ran the plant
     comparison: dict[str, Any] | None = None  # in shadow mode, `shadow.compare` of the run
+    fallback: str | None = None  # in closed-loop control, the agent's fallback rule
 
 
 @dataclass(frozen=True)
@@ -145,15 +154,21 @@ class Outcome:
 
 @dataclass
 class Progress:
-    """How far the agent got in a run."""
+    """How far the agent got in a run.
 
-    ticks_completed: int = 0
+    A run is complete once it ended with nothing stopping it, every tick run
+    by the agent or, for a turn that failed, by the fallback rule.
+    """
+
+    ticks_completed: int = 0  # the agent's completed turns
+    fallback_ticks: int = 0
     stop_reason: str | None = None
     compaction: bool = False
     ended: bool = False  # False while running, and after an exception or Ctrl+C
 
     def complete(self, ticks: int) -> bool:
-        return self.ended and self.stop_reason is None and self.ticks_completed == ticks
+        ran = self.ticks_completed + self.fallback_ticks
+        return self.ended and self.stop_reason is None and ran == ticks
 
 
 def run_rule(spec: RunSpec, rule: str, runs_dir: Path = RUNS_DIR) -> Outcome:
@@ -173,6 +188,7 @@ def run_rule(spec: RunSpec, rule: str, runs_dir: Path = RUNS_DIR) -> Outcome:
         paid=False,
         ticks=spec.ticks,
         ticks_completed=spec.ticks,
+        fallback_ticks=0,
         complete=True,
         stop_reason=None,
         metrics=asdict(compute(db)),
@@ -221,35 +237,44 @@ def run_agent_in_shadow(
 
 @dataclass
 class TurnWatch:
-    """Watches an agent run after each tick: notes how far it got and says when it must stop."""
+    """Watches an agent run after each tick: notes how far it got and says when it must stop.
+
+    `loop` is the run's closed-loop control, None in shadow mode.
+    """
 
     agent: FactoryAgent
     ticks: int
     guard: budget.RunGuard | None  # None for a free run
+    loop: ClosedLoop | None = None
     progress: Progress = field(default_factory=Progress)
 
     def __call__(self, step: int, events: list[AgentEvent]) -> str | None:
         """Why the run must stop after tick `step`, given the agent's events in it, or None.
 
-        The autopilot's stop rule (a failed or refused turn, or a plant that can
-        do nothing more), or the budget guard.
+        The stop rule of closed-loop control (the fallback rule ran three ticks
+        in a row, or the plant can do nothing more) or, in shadow mode, the
+        autopilot's (a failed or refused turn, or a plant that can do nothing
+        more); then the budget guard.
         """
-        progress = self.progress
-        progress.ticks_completed = _turns_completed(self.agent.tools.plant)
+        progress, loop = self.progress, self.loop
         progress.compaction = progress.compaction or any(e.kind == "compaction" for e in events)
-        reason = self.agent.autopilot_stop_reason(events)
+        if loop is None:
+            progress.ticks_completed = _shadow_turns(self.agent)
+            reason = self.agent.autopilot_stop_reason(events)
+        else:
+            progress.ticks_completed = loop.agent_ticks
+            progress.fallback_ticks = loop.fallback_ticks
+            reason = closed_loop_stop_reason(self.agent, loop, events)
         if reason is None and self.guard is not None and step < self.ticks:
             reason = self.guard.stop_reason(self.agent.usage)
         progress.stop_reason = reason
         return reason
 
 
-def _turns_completed(plant: Plant) -> int:
-    """The agent's completed turns: each moved the plant on a tick, or in shadow mode marked its
-    turn as over."""
-    if isinstance(plant, ShadowPlant):
-        return plant.turns_over
-    return plant.snapshot().tick
+def _shadow_turns(agent: FactoryAgent) -> int:
+    """The agent's completed turns in shadow mode: each marked its turn on its ShadowPlant over."""
+    plant = agent.tools.plant
+    return plant.turns_over if isinstance(plant, ShadowPlant) else 0
 
 
 def _run_agent(spec: RunSpec, agent_spec: AgentSpec, runs_dir: Path) -> Outcome:
@@ -265,7 +290,8 @@ def _run_agent(spec: RunSpec, agent_spec: AgentSpec, runs_dir: Path) -> Outcome:
     controlled = plant if agent_spec.driver is None else ShadowPlant(plant)
     instruction = load_system_instruction(controlled)
     agent = FactoryAgent(PlantTools(controlled), instruction, llm=llm, decisions=decisions)
-    watch = TurnWatch(agent, spec.ticks, guard)
+    loop = ClosedLoop(session_id=str(uuid.uuid4())) if agent_spec.driver is None else None
+    watch = TurnWatch(agent, spec.ticks, guard, loop)
     try:
         _drive(watch, agent_spec.driver, decisions)
     finally:
@@ -291,29 +317,20 @@ def _chat_model(
 
 def _drive(watch: TurnWatch, driver: str | None, decisions: DecisionLog) -> None:
     """The run's ticks: closed-loop control, or shadow mode beside the rule `driver`."""
-    if driver is None:
-        _closed_loop(watch)
+    if watch.loop is not None:
+        _closed_loop(watch, watch.loop)
     else:
         run_shadow(watch.agent, POLICIES[driver], watch.ticks, decisions, stop=watch)
     watch.progress.ended = True
 
 
-def _closed_loop(watch: TurnWatch) -> None:
-    """Closed-loop control for up to the run's ticks, one autopilot turn per tick."""
-    agent, ticks = watch.agent, watch.ticks
-    session_id = str(uuid.uuid4())
-    for step in range(1, ticks + 1):
-        events = list(
-            agent.stream_message(
-                autopilot_prompt(step, ticks),
-                session_id=session_id,
-                message_id=autopilot_message_id(),
-            )
-        )
-        if reason := watch(step, events):
-            # A failed turn's actions may have been applied: record them.
-            error = next((e.text for e in events if e.kind == "error"), reason)
-            agent.record_unfinished_turn(f"The turn failed: {error}", session_id=session_id)
+def _closed_loop(watch: TurnWatch, loop: ClosedLoop) -> None:
+    """Closed-loop control for up to the run's ticks, one autopilot turn per tick, with the
+    default fallback rule running the tick of a turn that failed."""
+    fallback = fallback_rule(DEFAULT_FALLBACK)
+    for step in range(1, watch.ticks + 1):
+        events = list(closed_loop_tick(watch.agent, step, watch.ticks, fallback, loop))
+        if watch(step, events):
             break
 
 
@@ -327,6 +344,7 @@ def _agent_result(spec: RunSpec, agent_spec: AgentSpec, watch: TurnWatch, db: st
         paid=guard is not None,
         ticks=spec.ticks,
         ticks_completed=progress.ticks_completed,
+        fallback_ticks=progress.fallback_ticks,
         complete=progress.complete(spec.ticks),
         stop_reason=progress.stop_reason,
         metrics=asdict(compute(db)),
@@ -335,6 +353,7 @@ def _agent_result(spec: RunSpec, agent_spec: AgentSpec, watch: TurnWatch, db: st
         compaction=_compacted(agent, progress),
         driver=agent_spec.driver,
         comparison=None if agent_spec.driver is None else asdict(compare(db)),
+        fallback=DEFAULT_FALLBACK if agent_spec.driver is None else None,
     )
 
 

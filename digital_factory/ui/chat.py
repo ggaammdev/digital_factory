@@ -9,7 +9,8 @@ supervised mode a person's messages drive the agent: the chat panel streams
 Claude's replies and shows every tool call it makes, and the sidebar shows the
 factory's current state after every turn. On autopilot the loop is closed:
 Claude runs the factory on its own, one turn per tick, until the ticks run out
-or it's stopped.
+or it's stopped. A tick whose turn fails is run by the fallback rule, shown in
+the chat as a step of its own.
 """
 
 import base64
@@ -19,19 +20,25 @@ import re
 import threading
 import time
 import uuid
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 import altair as alt
 import pandas as pd
 import streamlit as st
 
+from digital_factory.agent.autopilot import (
+    DEFAULT_FALLBACK,
+    ClosedLoop,
+    closed_loop_stop_reason,
+    closed_loop_tick,
+)
 from digital_factory.agent.control import (
     AUTOPILOT_ID_PREFIX,
     AgentEvent,
     FactoryAgent,
     Turn,
     autopilot_message_id,
-    autopilot_prompt,
     load_system_instruction,
 )
 from digital_factory.agent.tools import PlantTools
@@ -41,6 +48,7 @@ from digital_factory.plant.config import DEFAULT_CONFIG_PATH, PlantConfig, load,
 from digital_factory.plant.emulated import EmulatedPlant
 from digital_factory.plant.history import History
 from digital_factory.plant.interface import Snapshot, product_sales
+from digital_factory.policies.rules import POLICIES
 
 # The plant's history and the decision log, in the working directory.
 DB_PATH = "factory.db"
@@ -51,6 +59,9 @@ CONFIG_VARIABLE = "DIGITAL_FACTORY_CONFIG"
 # Each autopilot tick is a billed Claude turn, so a run is capped.
 DEFAULT_AUTOPILOT_TICKS = 10
 MAX_AUTOPILOT_TICKS = 50
+
+# The benchmark rule that runs an autopilot tick whose turn failed.
+FALLBACK_RULE = POLICIES[DEFAULT_FALLBACK]
 
 COMPACTION_NOTE = (
     "The conversation had grown long, so Claude summarized the earlier messages "
@@ -171,9 +182,10 @@ def start_new_session() -> None:
     st.session_state.cash_delta = None
     st.session_state.inventory_delta = None
     st.session_state.turn_errors = {}
+    st.session_state.fallback_steps = {}  # message id of a failed turn -> the fallback's note
     st.session_state.pending = None  # a person's message waiting to be sent
     st.session_state.turn = None  # the TurnRun in progress
-    st.session_state.autopilot = None  # {"step", "total", "stop"} while it runs
+    st.session_state.autopilot = None  # {"step", "total", "stop", "loop"} while it runs
     st.session_state.autopilot_result = None  # how the last autopilot run ended
 
 
@@ -199,7 +211,8 @@ def start_autopilot() -> None:
     except ValueError as error:
         st.session_state.autopilot_result = f"Not started: {error}"
         return
-    st.session_state.autopilot = {"step": 0, "total": total, "stop": False}
+    loop = ClosedLoop(session_id=st.session_state.session_id)
+    st.session_state.autopilot = {"step": 0, "total": total, "stop": False, "loop": loop}
     st.session_state.autopilot_result = None
 
 
@@ -251,14 +264,17 @@ def total_stock(snapshot: Snapshot) -> int:
     return sum(snapshot.stock.values())
 
 
-def start_turn(prompt: str, message_id: str) -> TurnRun:
+def start_turn(prompt: str, message_id: str, events: Iterator[AgentEvent]) -> TurnRun:
+    """Start the turn that `prompt` starts, its steps being `events`, in a worker thread.
+
+    `events` is a generator that only runs once the worker iterates it.
+    """
     ss = st.session_state
-    agent, session_id = ss.agent, ss.session_id
     snapshot = ss.plant.snapshot()
     run = TurnRun(
         prompt,
         message_id,
-        agent.turns(session_id=session_id),
+        ss.agent.turns(session_id=ss.session_id),
         snapshot.cash,
         total_stock(snapshot),
     )
@@ -266,7 +282,7 @@ def start_turn(prompt: str, message_id: str) -> TurnRun:
     def work() -> None:  # no Streamlit calls in here: it isn't the script's thread
         # stream_message reports any failure of the turn as an "error" event.
         try:
-            for event in agent.stream_message(prompt, session_id=session_id, message_id=message_id):
+            for event in events:
                 run.events.append(event)
         finally:
             run.done.set()
@@ -280,13 +296,16 @@ def start_next_turn() -> TurnRun | None:
     """Start the turn that is due, if any: a person's message, or the next autopilot tick."""
     ss = st.session_state
     if ss.pending:
-        prompt, ss.pending = ss.pending, None
-        return start_turn(prompt, str(uuid.uuid4()))
+        prompt, ss.pending, message_id = ss.pending, None, str(uuid.uuid4())
+        events = ss.agent.stream_message(prompt, session_id=ss.session_id, message_id=message_id)
+        return start_turn(prompt, message_id, events)
     autopilot = ss.autopilot
     if autopilot is not None and not autopilot["stop"] and autopilot["step"] < autopilot["total"]:
         autopilot["step"] += 1
-        prompt = autopilot_prompt(autopilot["step"], autopilot["total"])
-        return start_turn(prompt, autopilot_message_id())
+        step, total, loop = autopilot["step"], autopilot["total"], autopilot["loop"]
+        message_id = autopilot_message_id()
+        events = closed_loop_tick(ss.agent, step, total, FALLBACK_RULE, loop, message_id)
+        return start_turn(loop.prompt(step, total), message_id, events)
     if autopilot is not None:
         # No tick is due (finish_turn normally ends the run first): don't stay busy.
         end_autopilot(f"Stopped after {autopilot['step']} of {autopilot['total']} ticks.")
@@ -300,6 +319,9 @@ def finish_turn(run: TurnRun) -> None:
     errors = [event.text for event in run.events if event.kind == "error"]
     if errors:
         ss.turn_errors[run.message_id] = errors[-1]
+    fallbacks = [event.text for event in run.events if event.kind == "fallback"]
+    if fallbacks:
+        ss.fallback_steps[run.message_id] = fallbacks[-1]
     if snapshot.tick > ss.cash_history[-1][0]:
         ss.cash_history.append((snapshot.tick, snapshot.cash))
     ss.cash_delta = snapshot.cash - run.cash_before
@@ -310,7 +332,7 @@ def finish_turn(run: TurnRun) -> None:
     if autopilot is None or not run.autopilot:
         return
     step, total = autopilot["step"], autopilot["total"]
-    reason = ss.agent.autopilot_stop_reason(run.events)
+    reason = closed_loop_stop_reason(ss.agent, autopilot["loop"], run.events)
     if reason:
         end_autopilot(f"Stopped after {step} of {total} ticks: {reason}.")
     elif autopilot["stop"]:
@@ -360,6 +382,14 @@ def render_prompt(text: str, autopilot: bool) -> None:
             st.markdown(md(text))
 
 
+def render_fallback(note: str) -> None:
+    """A tick the fallback rule ran because the agent's turn failed: a step of its own."""
+    with st.chat_message("fallback", avatar=":material/rule:"):
+        st.caption(
+            md(f"The turn failed, so the fallback rule {FALLBACK_RULE.name} ran this tick: {note}")
+        )
+
+
 def render_history(turns: list[Turn]) -> None:
     for turn in turns:
         render_prompt(turn.prompt, turn.autopilot)
@@ -375,6 +405,9 @@ def render_history(turns: list[Turn]) -> None:
                 render_turn_parts(turn.events)
                 if error:
                     st.error(f"The turn failed: {error}", icon=":material/error:")
+        fallback = st.session_state.fallback_steps.get(turn.message_id)
+        if fallback is not None:
+            render_fallback(fallback)
 
 
 class LiveTurnView:
@@ -447,6 +480,9 @@ def render_live_turn(run: TurnRun) -> None:
             if not events:
                 time.sleep(0.05)
         thinking.empty()
+    for event in run.events:
+        if event.kind == "fallback":  # it comes last, once the turn is over
+            render_fallback(event.text)
 
 
 def job_length(config: PlantConfig) -> str:
@@ -709,7 +745,8 @@ def render_autopilot_controls() -> None:
         st.caption(
             ss.autopilot_result
             or "Claude runs the factory on its own, one turn per tick, until the "
-            "ticks run out or you stop it."
+            "ticks run out or you stop it. If a turn fails, the fallback rule "
+            f"{FALLBACK_RULE.name} runs that tick."
         )
         return
 
