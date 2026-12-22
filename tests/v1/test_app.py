@@ -22,10 +22,12 @@ from digital_factory.v1.ui.chat import COMPACTION_NOTE
 from tests.v1.test_agent import SUMMARY, MockClaudeAPI, ScriptedChatModel, tool_call
 from tests.v1.test_machines import write_two_machines
 
-# The launcher at the repository root, as `streamlit run app.py` starts it.
-APP = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "app.py"
-)
+
+def page():
+    """Stage 1's chat page, which app.py no longer starts."""
+    from digital_factory.v1.ui.chat import main
+
+    main()
 
 
 class TestChatApp(unittest.TestCase):
@@ -44,7 +46,7 @@ class TestChatApp(unittest.TestCase):
         patcher = patch.object(agent, "make_claude", lambda model, **kwargs: self.llm)
         patcher.start()
         self.addCleanup(patcher.stop)
-        app = AppTest.from_file(APP, default_timeout=30)
+        app = AppTest.from_function(page, default_timeout=30)
         app.run()
         self.assertFalse(app.exception, app.exception)
         return app

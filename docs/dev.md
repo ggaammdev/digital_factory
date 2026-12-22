@@ -71,7 +71,7 @@ digital_factory/
     cli.py                  the command line: supervised mode and closed-loop control
 app.py                      launcher for the chat page: streamlit run app.py
 configs/
-  simple.toml               the default plant: one line, one product
+  simple.toml               the evaluation harness's default plant: one line, one product
   complex.toml              three machines, two products, changeovers and random breakdowns
   limited.toml              extends complex.toml with write-back limits on the agent
   demand/sample_week.csv    a synthetic week of demand to replay
@@ -97,7 +97,7 @@ venv/bin/python -m digital_factory --help         # the command line: --config, 
 venv/bin/python -m digital_factory.v1.evaluation --help   # run, shadow, report and budget
 ```
 
-The chat UI and the command line call Claude on every turn, and write the plant's history and the decision log to `factory.db` in the working directory. Every session starts at tick 0 in that file and replaces rows only as it reaches them. A `factory.db` of an older schema version is renamed to `factory.db.bak-<version>` and a new one started; nothing deletes it. `DIGITAL_FACTORY_MODEL` picks the interactive model (default `claude-opus-5-5`).
+The chat UI and the command line call Claude on every turn, and write the plant's history and the decision log to `factory.db` in the working directory. Every session starts at tick 0 in that file and replaces rows only as it reaches them, so rows of an earlier session stay between its own; the chat UI reads its metrics from a temporary file that holds its session's rows alone (`SessionHistory` in `ui/session.py`). A `factory.db` of an older schema version is renamed to `factory.db.bak-<version>` and a new one started; nothing deletes it. `DIGITAL_FACTORY_MODEL` picks the interactive model (default `claude-opus-5-5`).
 
 ## Runs, the ledger and the report
 
@@ -117,6 +117,6 @@ Five rules keep the code easy to change. CI checks what a tool can check.
 2. **The agent and the benchmark policies see only the plant interface:** `agent/` and `policies/` use `plant/interface.py` and `plant/config.py`, never `plant/emulated.py` or `plant/history.py`, so the same control logic and rules run against any plant (import-linter).
 3. **Claude and LangChain stay in `agent/`:** `anthropic`, `langchain_core`, `langchain_anthropic` and `langgraph` are imported nowhere else, so the plant and the benchmark policies run offline and free (import-linter).
 4. **Random numbers come only from `random.Random` instances created in `plant/`:** the module-level functions of `random` are banned everywhere, so the agent and the rules face identical demand (ruff `TID251` and the `grep` above).
-5. **Functions stay small and honest:** complexity at most 10, at most 6 arguments, no blind or silent `except`, and type hints on public functions; the only deliberate `except Exception` are where `agent/control.py` turns any failure of a turn into an event, each marked `# noqa: BLE001` with a comment, and where `ui/cli.py` ends the command on a failure of the planner or the plant (ruff).
+5. **Functions stay small and honest:** complexity at most 10, at most 6 arguments, no blind or silent `except`, and type hints on public functions; the only deliberate `except Exception` are where `agent/control.py` turns any failure of a turn into an event, each marked `# noqa: BLE001` with a comment, and where `ui/cli.py` ends the command, and `ui/chat.py`'s worker thread keeps the message for the page, on a failure of the planner or the plant (ruff).
 
 `tests/` is exempt from rule 5's size and type-hint checks, and tests may import anything, including `plant/emulated.py` and LangChain.
