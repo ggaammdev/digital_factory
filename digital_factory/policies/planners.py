@@ -14,8 +14,11 @@ Every plan takes three steps, shared by all the planners here:
    forecast per tick (the mean over the forecast's ticks) times the SKU's
    share of the family's orders, and its target is the family's stock cover
    (ticks, a planner setting) times that. When the SKU's stock plus the units
-   of its jobs fall short of the target, a job for the shortfall goes to the
-   machine of the group with the least queued work.
+   of its jobs fall short of the target, it gets a job for the shortfall or for
+   the largest order the family takes, whichever is more: a lot worth its
+   changeover. A SKU whose target is under `MIN_STOCK_TARGET` units gets none;
+   raising its family's cover raises its target. The job goes to the machine of
+   the group with the least queued work.
 
 A machine's queued work is counted in ticks: until the last of its jobs that
 isn't held is expected to finish, plus, for each job the plan gives it, its
@@ -23,7 +26,7 @@ units and the changeovers it adds over the machine's rate. Ties go to the
 first machine in config order. A broken machine the plan doesn't repair gets
 a new job only when every machine of its group is down.
 
-The planners differ only in where a new job goes in its machine's queue
+The planners differ in where a new job goes in its machine's queue
 (`DispatchPlanner.position`):
 
 - `first_come`: at the end.
@@ -31,6 +34,13 @@ The planners differ only in where a new job goes in its machine's queue
 - `family_batch`: right after the last job of its family on the machine (its
   running job included, held jobs not) that is due within `BATCH_WINDOW`
   ticks of it, which saves a changeover; with none, as `earliest_due`.
+
+`family_batch` also chooses the machine its own way
+(`DispatchPlanner.choose_machine`): among the group's machines whose queued
+work is within `BATCH_SLACK` ticks of the least, it prefers one where the new
+job saves a changeover, because it holds such a job of the family or because
+it is idle and made the family last. Of several it takes the one with the
+least queued work; with none, the shared rule stands.
 
 A job is due at its orders' earliest due tick. A job of a stock family is due
 at the tick its SKU's stock runs out at the expected demand of step 3: now
@@ -52,9 +62,17 @@ from digital_factory.policies.base import Forecast, Plan, Planner, PlannerSettin
 # Leeway for a target that floating point puts a hair above a whole number of units.
 _ROUNDING = 1e-9
 
+# A stock SKU whose cover target is under this many units gets no job for stock: it sells too
+# rarely for a lot to be worth a changeover and the stock it leaves.
+MIN_STOCK_TARGET = 0.25
+
 # `family_batch` puts a new job after a job of its family due at most this many ticks before
 # or after it.
-BATCH_WINDOW = 6
+BATCH_WINDOW = 12
+
+# `family_batch` gives a new job to a machine that saves it a changeover when that machine's
+# queued work is at most this many ticks more than the least in the group.
+BATCH_SLACK = 10
 
 
 @dataclass(frozen=True)
@@ -123,7 +141,7 @@ class MachinePlan:
 
 class DispatchPlanner:
     """The three shared steps (see the module's docstring); a subclass names itself and may
-    choose where a new job goes in its machine's queue."""
+    choose a new job's machine and where it goes in that machine's queue."""
 
     name = "dispatch"
 
@@ -141,9 +159,15 @@ class DispatchPlanner:
         for_stock = jobs_for_stock(snapshot, forecast, settings, config)
         actions = [Action("repair_machine", {"machine": name}) for name in repaired]
         for job in for_orders + for_stock:
-            machine = least_loaded(machines, config.machines_of(config.family(job.family).group))
+            group = config.machines_of(config.family(job.family).group)
+            machine = self.choose_machine([machines[m.name] for m in group], job)
             actions.append(self._queue(machine, job))
         return Plan(tuple(actions), note(for_orders, for_stock, repaired))
+
+    def choose_machine(self, group: Sequence[MachinePlan], job: NewJob) -> MachinePlan:
+        """The machine of the job's group (in config order) it goes to: the one with the least
+        queued work."""
+        return least_loaded(group)
 
     def position(self, machine: MachinePlan, job: NewJob) -> int | None:
         """Where a new job goes among the machine's waiting jobs (0 is next); None: the end."""
@@ -184,9 +208,22 @@ class EarliestDue(DispatchPlanner):
 
 class FamilyBatch(EarliestDue):
     """Each new job goes right after the last job of its family on the machine that is due
-    within `BATCH_WINDOW` ticks of it, saving a changeover; with none, as `earliest_due`."""
+    within `BATCH_WINDOW` ticks of it, saving a changeover; with none, as `earliest_due`. Its
+    machine is one where it saves a changeover, if one has little enough queued work."""
 
     name = "family_batch"
+
+    def choose_machine(self, group: Sequence[MachinePlan], job: NewJob) -> MachinePlan:
+        """The machine with the least queued work among those where the job saves a changeover
+        and whose queued work is within `BATCH_SLACK` ticks of the group's least; with none,
+        the one with the least queued work."""
+        least = least_loaded(group)
+        saving = [
+            machine
+            for machine in usable(group)
+            if machine.work <= least.work + BATCH_SLACK and saves_changeover(machine, job)
+        ]
+        return least_loaded(saving) if saving else least
 
     def position(self, machine: MachinePlan, job: NewJob) -> int | None:
         """Right after the last job it batches with (0 when that is the running job); else
@@ -201,6 +238,18 @@ class FamilyBatch(EarliestDue):
 PLANNERS: dict[str, Planner] = {
     planner.name: planner for planner in (FirstCome(), EarliestDue(), FamilyBatch())
 }
+
+# The planner whose schedule Claude reviews: the one that earns the most on the large plant.
+DEFAULT_PLANNER = FamilyBatch.name
+
+
+def saves_changeover(machine: MachinePlan, job: NewJob) -> bool:
+    """Whether a new job saves a changeover on the machine: it batches with one of its jobs
+    (`last_batch_partner`), or the machine is idle and made the job's family last."""
+    idle = machine.running is None and not machine.waiting
+    if idle:
+        return machine.started == job.family
+    return last_batch_partner(machine, job) is not None
 
 
 def last_batch_partner(machine: MachinePlan, job: NewJob) -> int | None:
@@ -281,14 +330,15 @@ def machine_plans(
     return plans
 
 
-def least_loaded(
-    machines: Mapping[str, MachinePlan], group: Sequence[MachineConfig]
-) -> MachinePlan:
+def usable(group: Sequence[MachinePlan]) -> Sequence[MachinePlan]:
+    """The machines of a group that aren't down; all of them when every one is."""
+    return [machine for machine in group if not machine.down] or group
+
+
+def least_loaded(group: Sequence[MachinePlan]) -> MachinePlan:
     """The machine of the group with the least queued work, the first in config order on a
     tie; a machine that is down only when all of them are."""
-    candidates = [machines[machine.name] for machine in group]
-    up = [machine for machine in candidates if not machine.down] or candidates
-    return min(up, key=lambda machine: machine.work)
+    return min(usable(group), key=lambda machine: machine.work)
 
 
 def due_tick(
@@ -332,9 +382,9 @@ def jobs_for_orders(snapshot: Snapshot) -> list[NewJob]:
 def jobs_for_stock(
     snapshot: Snapshot, forecast: Forecast, settings: PlannerSettings, config: PlantConfig
 ) -> list[NewJob]:
-    """A job for the shortfall of each stock SKU whose stock plus the units of its jobs fall
-    short of its cover target, family by family in config order, each due when its SKU's
-    stock runs out: one pass over the stock families' SKUs."""
+    """A job (sized by `stock_job_size`) for each stock SKU whose stock plus the units of its
+    jobs fall short of its cover target, family by family in config order, each due when its
+    SKU's stock runs out: one pass over the stock families' SKUs."""
     in_jobs = units_in_jobs(snapshot)
     jobs = []
     for family in config.families:
@@ -345,7 +395,7 @@ def jobs_for_stock(
         for sku in config.skus(family.name):
             have = snapshot.stock.get(sku, 0) + in_jobs.get(sku, 0)
             share = config.sku_share(sku)
-            qty = stock_job_size(cover * demand * share, have)
+            qty = stock_job_size(cover * demand * share, have, lot=family.qty[1])
             if qty:
                 due = run_out_tick(snapshot, sku, demand * share)
                 jobs.append(NewJob(sku, family.name, qty, (), due))
@@ -372,10 +422,14 @@ def demand_per_tick(forecast: Forecast, family: str) -> float:
     return sum(units.get(family, 0.0) for units in forecast.values()) / len(forecast)
 
 
-def stock_job_size(target: float, have: int) -> int:
+def stock_job_size(target: float, have: int, lot: int) -> int:
     """The units of a job for stock: the shortfall of `have` (stock plus the units of the
-    SKU's jobs) below `target`, rounded up; 0 when `have` reaches the target."""
-    return max(0, math.ceil(target - have - _ROUNDING))
+    SKU's jobs) below `target`, rounded up, and at least `lot`; 0 (no job) when `have` reaches
+    the target or the target is under `MIN_STOCK_TARGET`."""
+    if target < MIN_STOCK_TARGET:
+        return 0
+    shortfall = math.ceil(target - have - _ROUNDING)
+    return max(shortfall, lot) if shortfall > 0 else 0
 
 
 def note(for_orders: Sequence[NewJob], for_stock: Sequence[NewJob], repaired: Sequence[str]) -> str:

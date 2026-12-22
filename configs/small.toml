@@ -1,6 +1,6 @@
 # The plant 'small', written by scripts/make_plant_config.py. To change it, run
 # the script again rather than editing this file:
-#   venv/bin/python scripts/make_plant_config.py --name small --skus 20 --families 4 --stock-families 2 --groups 2 --machines 4 --orders-per-tick 3 --load 0.85 --seed 0 --running-cost-share 0.25 --due-in 12 30 --max-probability 0.15
+#   venv/bin/python scripts/make_plant_config.py --name small --skus 20 --families 4 --stock-families 2 --groups 2 --machines 4 --orders-per-tick 3 --load 0.95 --seed 0 --running-cost-share 0.25 --due-in 12 30 --max-probability 0.15
 # 20 SKUs in 4 families (2 made to stock), 4 machines in 2 groups, about 3 orders a tick.
 # Money is in dollars; times are in ticks of about an hour.
 
@@ -22,7 +22,7 @@ name = "G2"
 [[machines]]
 name = "M01"
 group = "G1"
-rate = 13
+rate = 12
 changeover_ticks = 1
 repair_cost = 300.0
 wear_per_unit = 0.2
@@ -31,7 +31,7 @@ breakdown = { below_health = 60, max_probability = 0.15 }
 [[machines]]
 name = "M02"
 group = "G1"
-rate = 13
+rate = 12
 changeover_ticks = 1
 repair_cost = 300.0
 wear_per_unit = 0.2
@@ -40,7 +40,7 @@ breakdown = { below_health = 60, max_probability = 0.15 }
 [[machines]]
 name = "M03"
 group = "G2"
-rate = 13
+rate = 12
 changeover_ticks = 1
 repair_cost = 300.0
 wear_per_unit = 0.2
@@ -49,7 +49,7 @@ breakdown = { below_health = 60, max_probability = 0.15 }
 [[machines]]
 name = "M04"
 group = "G2"
-rate = 13
+rate = 12
 changeover_ticks = 1
 repair_cost = 300.0
 wear_per_unit = 0.2

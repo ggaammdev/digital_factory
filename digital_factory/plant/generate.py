@@ -60,9 +60,9 @@ BELOW_HEALTH = 60
 class Shape:
     """The settings a plant config is generated from (the options of make_plant_config.py).
 
-    `load`, `running_cost_share`, `due_in` and `max_probability` have the
-    defaults the committed configs use; they are settings so that tuning the
-    plants needs no code change.
+    `load`, `running_cost_share`, `due_in` and `max_probability` have
+    defaults; they are settings so that tuning a plant needs no code change.
+    A committed config's header holds the settings it was written with.
     """
 
     name: str

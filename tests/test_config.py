@@ -12,9 +12,9 @@ CONFIGS = Path(__file__).resolve().parents[1] / "configs"
 # The settings the committed configs were written with.
 SHAPES = {
     "small": Shape("small", skus=20, families=4, stock_families=2, groups=2, machines=4,
-                   orders_per_tick=3),
+                   orders_per_tick=3, load=0.95),
     "large": Shape("large", skus=5000, families=100, stock_families=30, groups=5, machines=20,
-                   orders_per_tick=20),
+                   orders_per_tick=20, load=0.9, running_cost_share=0.15),
 }  # fmt: skip
 SMALL = (CONFIGS / "small.toml").read_text()
 
@@ -54,7 +54,7 @@ class TestCommittedPlants(unittest.TestCase):
             families = [f for f in config.families if f.group == group.name]
             work = sum(f.orders_per_tick * sum(f.qty) / 2 for f in families)
             capacity = sum(m.rate for m in config.machines_of(group.name))
-            self.assertLessEqual(work / capacity, 0.85)
+            self.assertLessEqual(work / capacity, 0.95)
             self.assertGreater(work / capacity, 0.7)
 
 
@@ -74,7 +74,7 @@ class TestConfigErrors(unittest.TestCase):
 
     def test_a_bad_value_fails_with_an_error_naming_its_key(self):
         cases = {
-            ("rate = 13", "rate = 13\nrat = 12"): r"Unknown key 'machines\[0\]\.rat'",
+            ("rate = 12", "rate = 12\nrat = 12"): r"Unknown key 'machines\[0\]\.rat'",
             ("qty = [5, 40]", "qty = [40, 5]"): r"'families\[0\]\.qty' starts above where it ends",
             ("skus = 5", "skus = 0"): r"'families\[0\]\.skus' must be more than zero",
             ("stock_cover = 6", "stock_cover = 6\ndue_in = [1, 2]"): r"'families\[1\]\.due_in' is",

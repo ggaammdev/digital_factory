@@ -1,12 +1,12 @@
 # The plant 'large', written by scripts/make_plant_config.py. To change it, run
 # the script again rather than editing this file:
-#   venv/bin/python scripts/make_plant_config.py --name large --skus 5000 --families 100 --stock-families 30 --groups 5 --machines 20 --orders-per-tick 20 --load 0.85 --seed 0 --running-cost-share 0.25 --due-in 12 30 --max-probability 0.15
+#   venv/bin/python scripts/make_plant_config.py --name large --skus 5000 --families 100 --stock-families 30 --groups 5 --machines 20 --orders-per-tick 20 --load 0.9 --seed 0 --running-cost-share 0.15 --due-in 12 30 --max-probability 0.15
 # 5000 SKUs in 100 families (30 made to stock), 20 machines in 5 groups, about 20 orders a tick.
 # Money is in dollars; times are in ticks of about an hour.
 
 name = "large"
 starting_cash = 344032.0
-running_cost_per_tick = 8211.0
+running_cost_per_tick = 4926.0
 forecast_horizon = 10
 forecast_noise = 0.15
 
@@ -31,7 +31,7 @@ name = "G5"
 [[machines]]
 name = "M01"
 group = "G1"
-rate = 21
+rate = 20
 changeover_ticks = 1
 repair_cost = 300.0
 wear_per_unit = 0.2
@@ -40,7 +40,7 @@ breakdown = { below_health = 60, max_probability = 0.15 }
 [[machines]]
 name = "M02"
 group = "G1"
-rate = 21
+rate = 20
 changeover_ticks = 1
 repair_cost = 300.0
 wear_per_unit = 0.2
@@ -49,7 +49,7 @@ breakdown = { below_health = 60, max_probability = 0.15 }
 [[machines]]
 name = "M03"
 group = "G1"
-rate = 21
+rate = 20
 changeover_ticks = 1
 repair_cost = 300.0
 wear_per_unit = 0.2
@@ -58,7 +58,7 @@ breakdown = { below_health = 60, max_probability = 0.15 }
 [[machines]]
 name = "M04"
 group = "G1"
-rate = 21
+rate = 20
 changeover_ticks = 1
 repair_cost = 300.0
 wear_per_unit = 0.2
@@ -67,7 +67,7 @@ breakdown = { below_health = 60, max_probability = 0.15 }
 [[machines]]
 name = "M05"
 group = "G2"
-rate = 21
+rate = 20
 changeover_ticks = 1
 repair_cost = 300.0
 wear_per_unit = 0.2
@@ -76,7 +76,7 @@ breakdown = { below_health = 60, max_probability = 0.15 }
 [[machines]]
 name = "M06"
 group = "G2"
-rate = 21
+rate = 20
 changeover_ticks = 1
 repair_cost = 300.0
 wear_per_unit = 0.2
@@ -85,7 +85,7 @@ breakdown = { below_health = 60, max_probability = 0.15 }
 [[machines]]
 name = "M07"
 group = "G2"
-rate = 21
+rate = 20
 changeover_ticks = 1
 repair_cost = 300.0
 wear_per_unit = 0.2
@@ -94,7 +94,7 @@ breakdown = { below_health = 60, max_probability = 0.15 }
 [[machines]]
 name = "M08"
 group = "G2"
-rate = 21
+rate = 20
 changeover_ticks = 1
 repair_cost = 300.0
 wear_per_unit = 0.2
@@ -103,7 +103,7 @@ breakdown = { below_health = 60, max_probability = 0.15 }
 [[machines]]
 name = "M09"
 group = "G3"
-rate = 21
+rate = 20
 changeover_ticks = 1
 repair_cost = 300.0
 wear_per_unit = 0.2
@@ -112,7 +112,7 @@ breakdown = { below_health = 60, max_probability = 0.15 }
 [[machines]]
 name = "M10"
 group = "G3"
-rate = 21
+rate = 20
 changeover_ticks = 1
 repair_cost = 300.0
 wear_per_unit = 0.2
@@ -121,7 +121,7 @@ breakdown = { below_health = 60, max_probability = 0.15 }
 [[machines]]
 name = "M11"
 group = "G3"
-rate = 21
+rate = 20
 changeover_ticks = 1
 repair_cost = 300.0
 wear_per_unit = 0.2
@@ -130,7 +130,7 @@ breakdown = { below_health = 60, max_probability = 0.15 }
 [[machines]]
 name = "M12"
 group = "G3"
-rate = 21
+rate = 20
 changeover_ticks = 1
 repair_cost = 300.0
 wear_per_unit = 0.2
@@ -139,7 +139,7 @@ breakdown = { below_health = 60, max_probability = 0.15 }
 [[machines]]
 name = "M13"
 group = "G4"
-rate = 21
+rate = 20
 changeover_ticks = 1
 repair_cost = 300.0
 wear_per_unit = 0.2
@@ -148,7 +148,7 @@ breakdown = { below_health = 60, max_probability = 0.15 }
 [[machines]]
 name = "M14"
 group = "G4"
-rate = 21
+rate = 20
 changeover_ticks = 1
 repair_cost = 300.0
 wear_per_unit = 0.2
@@ -157,7 +157,7 @@ breakdown = { below_health = 60, max_probability = 0.15 }
 [[machines]]
 name = "M15"
 group = "G4"
-rate = 21
+rate = 20
 changeover_ticks = 1
 repair_cost = 300.0
 wear_per_unit = 0.2
@@ -166,7 +166,7 @@ breakdown = { below_health = 60, max_probability = 0.15 }
 [[machines]]
 name = "M16"
 group = "G4"
-rate = 21
+rate = 20
 changeover_ticks = 1
 repair_cost = 300.0
 wear_per_unit = 0.2
@@ -175,7 +175,7 @@ breakdown = { below_health = 60, max_probability = 0.15 }
 [[machines]]
 name = "M17"
 group = "G5"
-rate = 21
+rate = 20
 changeover_ticks = 1
 repair_cost = 300.0
 wear_per_unit = 0.2
@@ -184,7 +184,7 @@ breakdown = { below_health = 60, max_probability = 0.15 }
 [[machines]]
 name = "M18"
 group = "G5"
-rate = 21
+rate = 20
 changeover_ticks = 1
 repair_cost = 300.0
 wear_per_unit = 0.2
@@ -193,7 +193,7 @@ breakdown = { below_health = 60, max_probability = 0.15 }
 [[machines]]
 name = "M19"
 group = "G5"
-rate = 21
+rate = 20
 changeover_ticks = 1
 repair_cost = 300.0
 wear_per_unit = 0.2
@@ -202,7 +202,7 @@ breakdown = { below_health = 60, max_probability = 0.15 }
 [[machines]]
 name = "M20"
 group = "G5"
-rate = 21
+rate = 20
 changeover_ticks = 1
 repair_cost = 300.0
 wear_per_unit = 0.2

@@ -1,6 +1,6 @@
 """Tests for the planners: `first_come` running the small plant, its stock jobs and repairs on
 hand-built states, that planning is pure, and where `earliest_due` and `family_batch` put a new
-job on a tiny plant."""
+job on a tiny plant, and on which machine."""
 
 import os
 import sqlite3
@@ -17,7 +17,13 @@ from digital_factory.plant.emulated import EmulatedPlant
 from digital_factory.plant.history import History
 from digital_factory.plant.interface import JobView, MachineView, OrderView, Snapshot
 from digital_factory.policies.base import PlannerSettings, planner_tick
-from digital_factory.policies.planners import BATCH_WINDOW, PLANNERS, jobs_for_stock
+from digital_factory.policies.planners import (
+    BATCH_SLACK,
+    BATCH_WINDOW,
+    MIN_STOCK_TARGET,
+    PLANNERS,
+    jobs_for_stock,
+)
 from tests.test_plant import PlantTest, with_machine
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,7 +34,7 @@ SETTINGS = PlannerSettings({"F002": 6, "F004": 6})
 
 def machine(name, group, health=100.0, broken=False):
     return MachineView(
-        name=name, group=group, rate=13, health=health, broken=broken, last_family=None, queue=()
+        name=name, group=group, rate=12, health=health, broken=broken, last_family=None, queue=()
     )
 
 
@@ -101,10 +107,11 @@ class TestFirstComeRunsThePlant(unittest.TestCase):
 
 
 class TestStockJobs(unittest.TestCase):
-    def test_a_stock_sku_below_its_cover_gets_a_job_for_the_shortfall_and_one_at_it_none(self):
+    def test_a_stock_sku_below_its_cover_gets_a_lot_or_its_shortfall_and_one_at_it_none(self):
         # 10 units of F002 and of F004 expected a tick; their first SKUs take 0.8 of them, so
         # 6 ticks of cover is 48 units. F002-001 has 40 in stock and 8 in a job: at its cover.
-        # F004-001 has 30 in stock: 18 short. F002-002 takes 0.05: 3 units, none in stock.
+        # F004-001 has 30 in stock: 18 short, more than the largest order, 10. F002-002 takes
+        # 0.05: 3 units, none in stock, so its job is made up to 10.
         state = snapshot(
             stock={"F002-001": 40, "F004-001": 30},
             jobs=(job("J1", "M01", "F002-001", "running", finish=0, qty=8),),
@@ -115,12 +122,25 @@ class TestStockJobs(unittest.TestCase):
 
         self.assertNotIn("F002-001", jobs)
         self.assertEqual(jobs["F004-001"], ("M03", 18, [], False))  # first in config order
-        self.assertEqual(jobs["F002-002"], ("M02", 3, [], False))  # M01 has a tick of work
+        self.assertEqual(jobs["F002-002"], ("M02", 10, [], False))  # M01 has a tick of work
         self.assertEqual(len(jobs), 9)  # every other stock SKU is short of its 3 units
         self.assertFalse({sku for sku in jobs if sku.startswith(("F001", "F003"))})
         # Due when the stock runs out: F004-001's 30 units last 30 / 8 ticks; F002-002 has none.
         due = {job.sku: job.due_at for job in jobs_for_stock(state, forecast, SETTINGS, SMALL)}
         self.assertEqual((due["F004-001"], due["F002-002"]), (3, 0))
+
+    def test_a_sku_whose_target_is_under_a_quarter_unit_gets_no_job_until_its_cover_is_raised(self):
+        # 0.8 units of F002 expected a tick: 6 ticks of F002-002's 0.05 of them is 0.24 units,
+        # and 12 ticks is 0.48. F002-001's 0.8 of them is 3.84 units.
+        self.assertEqual(MIN_STOCK_TARGET, 0.25)
+        forecast = {1: {"F002": 0.8}}
+
+        def stock_jobs(cover):
+            settings = PlannerSettings({"F002": cover})
+            return {j.sku: j.qty for j in jobs_for_stock(snapshot(), forecast, settings, SMALL)}
+
+        self.assertEqual(stock_jobs(6), {"F002-001": 10})
+        self.assertEqual(stock_jobs(12), {f"F002-00{n}": 10 for n in range(1, 6)})
 
 
 class TestRepairs(unittest.TestCase):
@@ -168,7 +188,7 @@ class TestRepairs(unittest.TestCase):
 class TestPurity(unittest.TestCase):
     def test_the_same_snapshot_gives_the_same_plan_and_planning_changes_nothing(self):
         plant = EmulatedPlant(SMALL, seed=3)
-        run_planner(plant, FIRST_COME, 5)
+        run_planner(plant, FIRST_COME, 8)  # tick 8 brings orders and stock to make
         state, forecast = plant.snapshot(), plant.forecast()
 
         first = FIRST_COME.plan(state, forecast, SETTINGS, SMALL)
@@ -180,15 +200,19 @@ class TestPurity(unittest.TestCase):
         self.assertEqual(plant.forecast(), forecast)
 
 
+def two_families(config):
+    """The tiny plant of `tests.test_plant` with a tick to change over on M01 and M02, and a
+    second made-to-order family in G1, F003, like F001."""
+    for name in ("M01", "M02"):
+        config = with_machine(config, name, changeover_ticks=1)
+    families = (*config.families, replace(config.family("F001"), name="F003"))
+    return replace(config, families=families)
+
+
 def one_machine_for_two_families(config):
-    """The tiny plant of `tests.test_plant` with group G1 down to M01, which takes a tick to
-    change over, and a second made-to-order family in G1, F003, like F001."""
-    config = with_machine(config, "M01", changeover_ticks=1)
-    return replace(
-        config,
-        machines=tuple(m for m in config.machines if m.name != "M02"),
-        families=(*config.families, replace(config.family("F001"), name="F003")),
-    )
+    """The plant of `two_families` with group G1 down to M01."""
+    config = two_families(config)
+    return replace(config, machines=tuple(m for m in config.machines if m.name != "M02"))
 
 
 class QueuePositionTest(PlantTest):
@@ -238,10 +262,46 @@ class TestFamilyBatch(QueuePositionTest):
         self.assertEqual(finish, {"J1": 0, "J2": 2, "J3": 4})  # two changeovers
 
     def test_it_does_not_once_the_window_is_passed(self):
-        self.assertEqual(BATCH_WINDOW, 6)
+        self.assertEqual(BATCH_WINDOW, 12)
+        queue, _ = self.finishes("family_batch", due=18 + BATCH_WINDOW)
+        self.assertEqual(queue, ("J1", "J3", "J2"))
         queue, finish = self.finishes("family_batch", due=18 + BATCH_WINDOW + 1)
         self.assertEqual(queue, ("J1", "J2", "J3"))  # as earliest_due puts it
         self.assertEqual(finish["J3"], 4)
+
+
+class TestFamilyBatchMachine(PlantTest):
+    def machine_of_the_new_job(self, planner, plant):
+        """Let the planner plan for the one unassigned order; the machine it queues J2 on."""
+        planner_tick(plant, PLANNERS[planner], PlannerSettings.default(plant.config))
+        return next(job.machine for job in plant.snapshot().jobs if job.id == "J2")
+
+    def test_it_joins_a_job_of_its_family_on_a_machine_within_the_slack(self):
+        # J1 (F001) waits on M02 with `ticks` ticks of work; M01 has none. An order of F001 due
+        # 2 ticks after J1's needs a job.
+        def choose(planner, ticks):
+            plant = self.plant(
+                [(0, "F001-001", 5, 18, 30), (0, "F001-002", 5, 20, 30)], adapt=two_families
+            )
+            self.queue(plant, "M02", "F001-001", 5 * ticks, ["O0-1"])
+            return self.machine_of_the_new_job(planner, plant)
+
+        self.assertEqual(BATCH_SLACK, 10)
+        self.assertEqual(choose("family_batch", ticks=BATCH_SLACK), "M02")
+        self.assertEqual(choose("family_batch", ticks=BATCH_SLACK + 1), "M01")
+        self.assertEqual(choose("earliest_due", ticks=1), "M01")  # the least queued work
+
+    def test_it_takes_an_idle_machine_that_made_its_family_last(self):
+        def choose(planner):
+            plant = self.plant(
+                [(0, "F001-001", 5, 18, 30), (1, "F001-002", 5, 20, 30)], adapt=two_families
+            )
+            self.queue(plant, "M02", "F001-001", 5, ["O0-1"])
+            plant.tick()  # M02 makes J1 and is idle; O1-1 arrives
+            return self.machine_of_the_new_job(planner, plant)
+
+        self.assertEqual(choose("family_batch"), "M02")
+        self.assertEqual(choose("earliest_due"), "M01")  # first in config order
 
 
 if __name__ == "__main__":
