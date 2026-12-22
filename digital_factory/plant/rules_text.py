@@ -10,8 +10,10 @@ counts and ranges, never a line per family or SKU, and it names no SKU.
 from collections.abc import Callable, Iterable, Sequence
 
 from digital_factory.plant.config import (
+    CHANGE_KINDS,
     FamilyConfig,
     GroupConfig,
+    LimitsConfig,
     MachineConfig,
     PlantConfig,
     dollars,
@@ -24,8 +26,8 @@ from digital_factory.plant.orders import OrderSource
 
 def rules_text(config: PlantConfig, orders: OrderSource) -> str:
     """The plant's rules, a paragraph each: catalog, orders, machines, jobs, money, wear and
-    breakdowns, and the forecast."""
-    paragraphs = (
+    breakdowns, and the forecast. A plant with write-back limits has a last paragraph on them."""
+    paragraphs = [
         _catalog(config),
         _orders(config, orders),
         _machines(config),
@@ -33,7 +35,9 @@ def rules_text(config: PlantConfig, orders: OrderSource) -> str:
         _money(config),
         _wear(config.machines),
         _forecast(config, orders),
-    )
+    ]
+    if config.limited:
+        paragraphs.append(_limits(config.limits))
     return "\n\n".join(paragraphs)
 
 
@@ -192,6 +196,29 @@ def _forecast(config: PlantConfig, orders: OrderSource) -> str:
         f"{plural(config.forecast_horizon, 'tick')}, off by up to "
         f"{_percent(config.forecast_noise)}.{beyond}"
     )
+
+
+def _limits(limits: LimitsConfig) -> str:
+    """The paragraph on the write-back limits: each limit the config sets."""
+    caps = []
+    if limits.max_changes_per_tick is not None:
+        caps.append(f"at most {plural(limits.max_changes_per_tick, 'change')}, of any kind")
+    if limits.max_spend_per_tick is not None:
+        caps.append(f"at most {dollars(limits.max_spend_per_tick)} spent on repairs")
+    if limits.allowed_actions is not None:
+        caps.append(_allowed(limits.allowed_actions))
+    return (
+        f"Write-back limits cap the changes you make in each tick: {'; '.join(caps)}. Only "
+        "accepted changes count toward a tick's limits. A change that would pass a limit is "
+        'refused whole and changes nothing; its message starts with "Refused by the write-back '
+        'limits". The planner is not limited.'
+    )
+
+
+def _allowed(allowed: tuple[str, ...]) -> str:
+    others = [kind for kind in CHANGE_KINDS if kind not in allowed]
+    refused = f" ({names(others)} {'is' if len(others) == 1 else 'are'} refused)" if others else ""
+    return f"only {names(allowed)} may be used{refused}"
 
 
 # --- Numbers in words ---

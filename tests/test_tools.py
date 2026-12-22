@@ -1,25 +1,21 @@
-"""Tests for the tools Claude reads the plant with: their size on the large plant, what they say
-of a hand-built state, their answers to wrong names, and their descriptions."""
+"""Tests for Claude's tools: the size of the reads on the large plant, what they say of a
+hand-built state, their answers to wrong names, what the change tools do and say they did, and
+the descriptions."""
 
 import re
 import unittest
 from dataclasses import replace
 from pathlib import Path
 
-from digital_factory.agent.tools import (
-    LOOKUP_ROWS,
-    RESULT_LIMIT,
-    PlantTools,
-    cut,
-    fitted,
-    tool_descriptions,
-)
+from digital_factory.agent.answers import LOOKUP_ROWS, RESULT_LIMIT, cut, fitted
+from digital_factory.agent.tools import SHADOW_PREFIX, PlantTools, tool_descriptions
 from digital_factory.evaluation.runner import run_planner
 from digital_factory.plant.config import load
 from digital_factory.plant.emulated import EmulatedPlant
 from digital_factory.plant.interface import Action, Snapshot
 from digital_factory.policies.base import Plan, PlannerSettings, planner_tick
 from digital_factory.policies.planners import DEFAULT_PLANNER, PLANNERS
+from tests.test_plant import PlantTest, with_family
 from tests.test_summary import job, machine, order
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -42,6 +38,7 @@ class HandBuilt:
     """A plant that is only a state to read, on the small plant's config."""
 
     config = SMALL
+    applies_actions = True
 
     def __init__(self, state, forecast):
         self.state, self.expected = state, forecast
@@ -166,6 +163,114 @@ class TestAnswers(unittest.TestCase):
         self.assertIn("Cover: 6 ticks", text)
         self.assertIn("At this cover it stocks 5 of the 5 SKUs", text)
         self.assertIn("J5 M01 pos 0, F002-001 x10, for stock (20 left, lasts to 7)", text)
+
+
+class TestJobChanges(PlantTest):
+    def tools(self):
+        """Tools on a tiny plant with two orders of 10 units at $30, due at tick 1, that lose 10%
+        a tick late. M01 makes 5 units a tick, J1 and then J2: they finish in ticks 1 and 3."""
+        plant = self.plant(
+            [(0, "F001-001", 10, 1, 30), (0, "F001-002", 10, 1, 30)],
+            adapt=lambda config: with_family(config, "F001", late_penalty=0.1),
+        )
+        self.queue(plant, "M01", "F001-001", 10, ["O0-1"])
+        self.queue(plant, "M01", "F001-002", 10, ["O0-2"])
+        return PlantTools(plant, PlannerSettings.default(plant.config))
+
+    def test_a_moved_job_and_what_the_move_changes(self):
+        tools = self.tools()
+
+        answer = tools.move_job("J2", "M02", 0)
+
+        self.assertEqual(
+            answer,
+            "Job J2 moved to M02 at position 0.\n"
+            "J2 M02 pos 0, F001-002 x10, for O0-2, due 1, finish 1. "
+            "Before: M01 pos 1, finish 3, loses $60.\n"
+            "Lateness costs $0 from now on, $60 less than before (O0-2 $60 less).",
+        )
+        self.assertEqual([m.queue for m in tools.plant.snapshot().machines], [("J1",), ("J2",), ()])
+        self.assertEqual(
+            tools.turn.actions,
+            [
+                {
+                    "kind": "move_job",
+                    "args": {"job": "J2", "machine": "M02", "position": 0},
+                    "ok": True,
+                    "message": "Job J2 moved to M02 at position 0.",
+                    "applied": True,
+                }
+            ],
+        )
+        refused = tools.move_job("J2", "M03", 0)
+        self.assertIn("M03 is in group G2", refused)
+        self.assertEqual([a["applied"] for a in tools.turn.actions], [True, False])
+
+    def test_a_held_job_doesnt_look_like_a_gain_and_a_release_puts_it_back(self):
+        tools = self.tools()
+
+        held = tools.hold_job("J1")
+
+        self.assertIn("J1 M01 pos 0 held, F001-001 x10, for O0-1, due 1. Before: M01 pos 0", held)
+        self.assertIn("its order, worth $300, can't ship; it is cancelled if still open at", held)
+        # J2 now finishes in time; what holding J1 costs is not counted as saved.
+        self.assertIn("The other jobs: lateness costs $0 from now on, $60 less than before", held)
+        self.assertEqual(tools.plant.snapshot().jobs[0].state, "held")
+
+        released = tools.release_job("J1")
+
+        self.assertIn("lateness costs $60 from now on, $60 more than before (O0-2 $60", released)
+        self.assertEqual(tools.plant.snapshot().jobs[0].state, "queued")
+
+
+class TestOtherChanges(unittest.TestCase):
+    def test_a_stock_cover_is_changed_and_used_by_the_next_plan(self):
+        tools = planned_tools(SMALL, 8)
+        planner = PLANNERS[DEFAULT_PLANNER]
+        snapshot, forecast = tools.plant.snapshot(), tools.plant.forecast()
+        self.assertEqual(planner.plan(snapshot, forecast, tools.settings, SMALL).actions, ())
+
+        answer = tools.set_stock_cover("F002", 40)
+
+        self.assertIn("Stock cover of F002 set to 40 ticks; it was 6.\n", answer)
+        self.assertEqual(tools.settings, PlannerSettings({"F002": 40, "F004": 6}))
+        plan = planner_tick(tools.plant, planner, tools.settings)
+        self.assertEqual({a.args["sku"][:4] for a in plan.actions}, {"F002"})
+        units = sum(a.args["qty"] for a in plan.actions)
+        self.assertIn(f"about {len(plan.actions)} jobs for F002: {units} units, ", answer)
+        self.assertIn("in ticks, still in force: F002 40 (own 6).\n", tools.get_overview())
+
+        self.assertIn("from 0 to 48, not 49", tools.set_stock_cover("F002", 49))
+        self.assertIn("F001 is made to order", tools.set_stock_cover("F001", 5))
+        self.assertIn("is 40 ticks already", tools.set_stock_cover("F002", 40))
+        self.assertEqual([a["ok"] for a in tools.turn.actions], [True, False, False, False])
+        self.assertEqual(tools.turn.actions[0]["args"], {"family": "F002", "ticks": 40})
+
+    def test_a_plant_that_applies_nothing_gets_its_own_cover_back_the_next_turn(self):
+        class Shadow(EmulatedPlant):
+            applies_actions = False
+
+        settings = PlannerSettings.default(SMALL)
+        tools = PlantTools(Shadow(SMALL, seed=0), settings)
+
+        self.assertTrue(tools.set_stock_cover("F002", 9).startswith(SHADOW_PREFIX))
+
+        self.assertEqual(tools.settings.stock_cover["F002"], 9)
+        self.assertEqual([(a["ok"], a["applied"]) for a in tools.turn.actions], [(True, False)])
+        tools.begin_turn()
+        self.assertEqual((tools.settings, tools.turn.actions), (settings, []))
+
+    def test_a_repair_says_how_the_machine_was_and_an_issue_is_no_change(self):
+        tools = planned_tools(SMALL, 8)
+        cash = tools.plant.snapshot().cash
+
+        answer = tools.repair_machine("M01")
+
+        self.assertIn("M01 repaired for $300: health 100%.\nIt was working, at health ", answer)
+        self.assertIn(f"Cash left: ${round(cash - 300)}.", answer)
+        with self.assertLogs("digital_factory.plant.emulated", "WARNING"):
+            self.assertEqual(tools.log_issue("NOT_POSSIBLE", "Cancel an order."), "LOGGED")
+        self.assertEqual([a["kind"] for a in tools.turn.actions], ["repair_machine"])
 
 
 class TestDescriptions(unittest.TestCase):

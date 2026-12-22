@@ -1,0 +1,13 @@
+# The small plant with write-back limits: the changes Claude makes in a review are capped.
+#
+# It takes every key of small.toml; a key set here replaces that file's whole.
+# The limits bind only Claude's changes. The planner, which stands for the
+# plant's existing control logic, still queues every job and repairs machines.
+
+extends = "small.toml"  # relative to this file; that file may not extend another
+name = "small_limited"  # its own name, so its evaluation runs get their own folders
+
+[limits]
+max_changes_per_tick = 3  # accepted changes a tick, of any kind
+max_spend_per_tick = 500.0  # $ a tick for repairs; binds once repair_machine is allowed
+allowed_actions = ["move_job", "hold_job", "release_job", "set_stock_cover"]  # no repairs
