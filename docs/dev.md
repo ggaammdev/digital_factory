@@ -93,7 +93,7 @@ Data the app and the harness write is git-ignored: `factory.db` and its `factory
 
 ```bash
 venv/bin/streamlit run app.py                     # the chat UI; DIGITAL_FACTORY_CONFIG picks the plant config
-venv/bin/python -m digital_factory --help         # the command line: --autopilot, --seed, --config, --fallback
+venv/bin/python -m digital_factory --help         # the command line: --config, --seed, --planner, --autopilot
 venv/bin/python -m digital_factory.v1.evaluation --help   # run, shadow, report and budget
 ```
 
@@ -117,6 +117,6 @@ Five rules keep the code easy to change. CI checks what a tool can check.
 2. **The agent and the benchmark policies see only the plant interface:** `agent/` and `policies/` use `plant/interface.py` and `plant/config.py`, never `plant/emulated.py` or `plant/history.py`, so the same control logic and rules run against any plant (import-linter).
 3. **Claude and LangChain stay in `agent/`:** `anthropic`, `langchain_core`, `langchain_anthropic` and `langgraph` are imported nowhere else, so the plant and the benchmark policies run offline and free (import-linter).
 4. **Random numbers come only from `random.Random` instances created in `plant/`:** the module-level functions of `random` are banned everywhere, so the agent and the rules face identical demand (ruff `TID251` and the `grep` above).
-5. **Functions stay small and honest:** complexity at most 10, at most 6 arguments, no blind or silent `except`, and type hints on public functions; the only deliberate `except Exception` are where `agent/control.py` turns any failure of a turn into an event, each marked `# noqa: BLE001` with a comment (ruff).
+5. **Functions stay small and honest:** complexity at most 10, at most 6 arguments, no blind or silent `except`, and type hints on public functions; the only deliberate `except Exception` are where `agent/control.py` turns any failure of a turn into an event, each marked `# noqa: BLE001` with a comment, and where `ui/cli.py` ends the command on a failure of the planner or the plant (ruff).
 
 `tests/` is exempt from rule 5's size and type-hint checks, and tests may import anything, including `plant/emulated.py` and LangChain.

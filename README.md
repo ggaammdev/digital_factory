@@ -8,13 +8,13 @@ Today the loop runs against an **emulated plant**: a simulated factory that stan
 
 - **Control logic**: Claude (Opus 5.5 by default) through LangChain, running as a LangGraph tool-calling loop. It acts as the plant's operational policy: what to produce, when to repair, which shift to run.
 - **Emulated plant**: A Python simulation of a factory (the state engine), with machines of limited capacity, sales limited by each hour's demand, unsold stock, and running costs every tick. It enforces the plant's hard constraints (cash, machine capacity, machine health): a decision the plant couldn't carry out is refused, not applied.
-- **Plant configs**: Each plant is a TOML file in `configs/`: its products, machines, costs, demand and, optionally, limits on the agent's actions. Its numbers drive the simulation and are written into what the agent is told (the system instruction and the tool descriptions). `configs/simple.toml`, one line making one product, is the default; `--config` or `DIGITAL_FACTORY_CONFIG` picks another.
+- **Plant configs**: Each plant is a TOML file in `configs/`: its products, machines, costs, demand and, optionally, limits on the agent's actions. Its numbers drive the simulation and are written into what the agent is told (the system instruction and the tool descriptions). `configs/simple.toml`, one line making one product, is the chat UI's default; `DIGITAL_FACTORY_CONFIG` picks another.
 - **The complex plant**: `configs/complex.toml`, of no particular industry: three machines, two products, changeovers and random breakdowns. See [The complex plant](#the-complex-plant).
 - **Demand profile**: Market demand and prices follow a daily cycle, with noise; the agent sees a forecast of the coming ticks (8 on the simple plant, 10 on the complex one). A seed fixes every random draw: the same seed gives the same demand, prices and breakdown draws, however often anyone reads the forecast, so the agent and every rule face the same market.
 - **Demand replay**: Instead of the daily cycle, demand and prices can be replayed from a CSV file, where a plant's own demand data would connect. A synthetic sample week is included. See [Replaying demand from a file](#replaying-demand-from-a-file).
 - **State feed and write-back path**: The agent reaches the plant only through 8 tools. Three read its state (status, financials, forecast), four send control signals (start or cancel a job, repair the machine, change shift), and one records a request it can't carry out.
 - **Closed-loop control (autopilot)**: Claude runs the factory on its own, one decision cycle per tick, for a set number of ticks, and leaves a one-sentence note each tick, which the decision log keeps. The run ends early and control returns to you if you stop it, or once the factory can do nothing more (nothing in stock, no job that can still finish, and too little cash to start a job or repair a machine; a broken-down machine's jobs can't finish until it is repaired).
-- **Fallback**: When a turn of the autopilot fails (the API is overloaded, say) or Claude refuses it, a benchmark rule stands in for the plant's existing control logic and runs that tick, so the plant keeps going: the rule decides on the plant as the failed turn left it, its actions are applied, and both the failed turn and the rule's decision go into the decision log. Claude's next message says how many ticks the rule ran. After three fallback ticks in a row the run stops. The rule is `match_forecast` unless the command line's `--fallback` names another, or `none` to stop the run at the first failed turn instead. The evaluation harness uses `match_forecast` and records each run's fallback ticks.
+- **Fallback**: When a turn of the autopilot fails (the API is overloaded, say) or Claude refuses it, a benchmark rule stands in for the plant's existing control logic and runs that tick, so the plant keeps going: the rule decides on the plant as the failed turn left it, its actions are applied, and both the failed turn and the rule's decision go into the decision log. Claude's next message says how many ticks the rule ran. After three fallback ticks in a row the run stops. The rule is `match_forecast`. The evaluation harness records each run's fallback ticks.
 - **Write-back limits**: A config's optional `[limits]` table caps the agent's write-back path: units started and money spent per tick, and which kinds of action it may send. An action over a limit is refused before it reaches the plant, and the decision log records the refusal. The benchmark rules and the fallback are not limited. See [Write-back limits](#write-back-limits).
 - **Supervised mode (chat)**: A person directs the agent turn by turn: asks for specific actions, questions its decisions, or overrides them. This is the mode for demonstrations, testing and oversight.
 - **Benchmark policies**: Three fixed rules decide from the same state and forecast as the agent: `idle` never acts, `max_production` keeps every machine as full as the cash allows, and `match_forecast` starts what the forecast says will sell. They stand in for a plant's existing control logic: the agent is measured against them, and they serve as the driver in shadow mode and as the fallback.
@@ -74,14 +74,13 @@ python -m digital_factory.v1.evaluation run --config configs/simple.toml --who r
 | Running costs | $500 per tick, busy or idle |
 | Wear and breakdowns | Each unit started wears its machine by 1 health point (1.5 on M3), more on the night shift. Below 60 health a machine may break down at the start of a tick, the likelier the lower its health, up to a 25% chance at 0. A broken-down machine's jobs are paused until it is repaired, which costs $250 for M1, $200 for M2 and $300 for M3 and restores it to 100%. |
 
-The benchmark policies send each product's units to the machines that make it, first those that need no changeover, so M1 changes over only when a product doesn't fit elsewhere, and they repair a broken-down machine at once. On seeds 0 to 19 (72 ticks each), producing to match the forecast demand earned $4,251 on average (from $1,331 to $5,598, every run in profit), 6.4% of its sales, and met 76% of the demand. It loses sales to breakdowns, to the delay of M1's changeovers, and to forecast errors, since it keeps no stock in reserve. Producing as much as possible lost $7,189 on average to unsold stock of A, and an idle factory loses $12,000 a day. To reproduce the figures, and to run the agent on this plant:
+The benchmark policies send each product's units to the machines that make it, first those that need no changeover, so M1 changes over only when a product doesn't fit elsewhere, and they repair a broken-down machine at once. On seeds 0 to 19 (72 ticks each), producing to match the forecast demand earned $4,251 on average (from $1,331 to $5,598, every run in profit), 6.4% of its sales, and met 76% of the demand. It loses sales to breakdowns, to the delay of M1's changeovers, and to forecast errors, since it keeps no stock in reserve. Producing as much as possible lost $7,189 on average to unsold stock of A, and an idle factory loses $12,000 a day. To reproduce the figures:
 
 ```bash
 python -m digital_factory.v1.evaluation run --config configs/complex.toml --who rules --seeds 0-19 --ticks 72
-python -m digital_factory --config configs/complex.toml
 ```
 
-For the chat UI, set `DIGITAL_FACTORY_CONFIG=configs/complex.toml`.
+To run the agent on this plant in the chat UI, set `DIGITAL_FACTORY_CONFIG=configs/complex.toml`.
 
 ### Write-back limits
 
@@ -99,7 +98,7 @@ The agent's tools check each action against the limits before it reaches the pla
 `configs/limited.toml` is the complex plant with the limits above. A config can start with `extends = "<file>"`, a path relative to it: it then takes every top-level key of that file, and each key it sets itself (a whole table, or all of a list of tables) replaces that file's. Only one level is allowed. Give it its own `name`, since the evaluation harness names a run's folder after it.
 
 ```bash
-python -m digital_factory --config configs/limited.toml
+DIGITAL_FACTORY_CONFIG=configs/limited.toml streamlit run app.py
 ```
 
 ## Replaying demand from a file
@@ -198,36 +197,26 @@ To switch to closed-loop control, set **Ticks to run** under **Autopilot** in th
 
 Each browser tab gets its own emulated plant and conversation; **New session** in the sidebar starts over, with a new seed. To run another plant config, name its file in `DIGITAL_FACTORY_CONFIG` (default `configs/simple.toml`).
 
+You can also ask the agent to:
+- "Start a job for 10 units"
+- "Check factory status"
+- "Get market forecast"
+- "Analyze financials"
+
 ### Command line
 
 ```bash
 python -m digital_factory
 ```
 
-Interact with the agent in the terminal. Type `autopilot 10` at the prompt to let it run the factory closed-loop for 10 ticks, or start with the autopilot:
+The command line runs a newer emulated plant than the one the rest of this page describes: customers order many SKUs, a planner in code schedules every order onto the machines' queues, and Claude reviews that schedule each tick and may change it. Its options:
 
-```bash
-python -m digital_factory --autopilot 10
-```
-
-The banner prints the plant's seed, a new random one each time. To face the same demand and prices again, pass it back:
-
-```bash
-python -m digital_factory --seed 42
-```
-
-The options, which `python -m digital_factory --help` lists:
-
+- `--config PATH`: the plant config (default: the file `DIGITAL_FACTORY_CONFIG` names, or `configs/small.toml`, with 20 SKUs; `configs/large.toml` has 5,000). The chat UI's configs don't work here.
+- `--seed N`: the plant's seed, printed at the start: the same seed gives the same orders (default: a new random one).
+- `--planner NAME`: the planner whose schedule Claude reviews: `family_batch` (the default), `earliest_due` or `first_come`.
 - `--autopilot TICKS`: start with this many ticks of closed-loop control, then the prompt.
-- `--seed N`: the plant's seed (default: a new random one).
-- `--config PATH`: the plant config (default `configs/simple.toml`).
-- `--fallback RULE`: the benchmark rule that runs a tick of the autopilot whose turn failed: `match_forecast` (the default), `max_production`, `idle`, or `none` to stop the autopilot at the first failed turn.
 
-At the prompt, `autopilot N` runs N ticks of closed-loop control, `status` prints the plant's raw status line, and `exit` or `quit` ends the session. Ctrl+C stops the autopilot after the current tick (press it again to stop at once). The plant's history and the decision log go to `factory.db` in the working directory. In either interface you can also ask the agent to:
-- "Start a job for 10 units"
-- "Check factory status"
-- "Get market forecast"
-- "Analyze financials"
+At the prompt, `autopilot N` runs N ticks of closed-loop control, `status` prints an overview of the plant without calling Claude, and `exit` or `quit` ends the session. Any other line is a message to Claude, such as "What needs attention?" or "What did you do on autopilot?", and one tick of the plant. When a turn of the autopilot fails, the planner's schedule stands for that tick; three such ticks in a row stop the run. Ctrl+C stops the autopilot after the current tick (press it again to stop at once). The plant's history and the decision log go to `factory.db` in the working directory.
 
 ### Evaluation harness
 

@@ -48,6 +48,8 @@ from digital_factory.policies.planners import MIN_STOCK_TARGET
 REFUSED_BY_LIMITS = "Refused by the write-back limits: "
 # How the answer to a change starts on a plant that doesn't apply it (shadow mode).
 SHADOW_PREFIX = "[Shadow mode: recorded, not applied] "
+# What a person reads of the planner's part of a tick that no turn has started yet.
+NOT_PLANNED = Plan((), "nothing yet. It schedules the tick when the tick's turn starts.")
 
 
 @dataclass
@@ -127,7 +129,7 @@ class PlantTools:
     turn. `move_job`, `hold_job`, `release_job` and `repair_machine` send the
     plant an `Action`; `set_stock_cover` replaces `settings`. Each answers with
     what the plant says and, when it accepted, what the change did. `log_issue`
-    changes nothing.
+    changes nothing. `status_text` isn't a tool: it is the overview for a person.
 
     `descriptions` holds the description Claude reads for each tool
     (`tool_descriptions`), each method's docstring describes its arguments to
@@ -194,6 +196,14 @@ class PlantTools:
         return self._read(
             "get_overview", lambda state, rows: overview_text(state, plan, rows), OVERVIEW_ROWS
         )
+
+    def status_text(self) -> str:
+        """The overview for a person, at any time. It isn't one of Claude's reads, and it changes
+        nothing, so the turn in progress or to come is as if nobody had asked."""
+        state = self._state()
+        planned = self.turn.plan if self.turn.snapshot.tick == state.snapshot.tick else None
+        plan = planned or NOT_PLANNED
+        return fitted(lambda rows: overview_text(state, plan, rows), OVERVIEW_ROWS)
 
     def find_orders(
         self,

@@ -17,6 +17,12 @@ shadow mode (`evaluation/shadow.py`), where the plant the agent is given
 applies nothing: the standing message then says that the changes Claude's
 notes describe were not applied.
 
+A person may start several runs in a session, and talk to Claude between them.
+One `ClosedLoop` serves the whole session: `start_run` readies it for each run,
+which carries on the notes of the one before. The person's conversation holds
+none of the autopilot's turns, so `handover` gives what Claude must be told of
+them, with the person's next message, to answer "what did you do?".
+
 Only Claude's turn may fail this way. The tick is planned before the turn and
 worked after it, both here and once each, so an exception of the planner or
 the plant reaches the caller as it is.
@@ -48,7 +54,8 @@ class Note:
 
 @dataclass
 class ClosedLoop:
-    """One run of closed-loop control: what it counts, and what it carries from tick to tick.
+    """Closed-loop control in a session: what a run counts, and what it carries from tick to tick
+    and to the session's next run (`start_run`).
 
     The planner's settings aren't here: the agent's tools hold them, with
     Claude's changes (`agent.tools.settings`).
@@ -60,11 +67,18 @@ class ClosedLoop:
     """
 
     user_id: str = "user_default"
-    reviewed_ticks: int = 0  # ticks whose turn Claude completed
-    failed_turns: int = 0  # ticks whose turn failed or was refused
+    reviewed_ticks: int = 0  # the run's ticks whose turn Claude completed
+    failed_turns: int = 0  # the run's ticks whose turn failed or was refused
     failed_in_a_row: int = 0  # failed turns since the last completed one
     notes: deque[Note] = field(default_factory=lambda: deque(maxlen=NOTES_KEPT))
     last_turn: Turn | None = None
+    untold_ticks: int = 0  # the ticks run since the last `handover`, over all runs
+
+
+def start_run(loop: ClosedLoop) -> None:
+    """Ready the session's `loop` for another run: its counts start at zero, and its notes stay,
+    so that the run's first messages carry the last run's."""
+    loop.reviewed_ticks = loop.failed_turns = loop.failed_in_a_row = 0
 
 
 def review_prompt(
@@ -81,8 +95,40 @@ def review_prompt(
         who = "Autopilot, shadow mode"
         heading = "Your last notes, oldest first (the changes in them were not applied):"
     message = f"{who} ({step} of {total}): review this tick's schedule."
-    lines = [f"- Tick {note.tick}: {_one_line(note.text)}" for note in notes]
+    lines = _note_lines(notes)
     return "\n".join([message, "", heading, *lines]) if lines else message
+
+
+def handover(loop: ClosedLoop) -> str:
+    """What the person's conversation must be told of the autopilot: the ticks it ran since the
+    last handover, and Claude's last notes on them. Empty when it ran none.
+
+    Send it as the `preface` of the person's next message
+    (`FactoryAgent.stream_message`). The conversation keeps it, so this gives
+    each tick once: call it only for a message that is being sent.
+    """
+    ticks, loop.untold_ticks = loop.untold_ticks, 0
+    if not ticks:
+        return ""
+    notes = list(loop.notes)[-ticks:]
+    last = notes[-1].tick
+    which = f"ticks {last - ticks + 1} to {last}" if ticks > 1 else f"tick {last}"
+    lines = [
+        f"[From the autopilot, not the person] Before this message the autopilot ran {which}. "
+        "You reviewed each tick in a conversation of its own, which this one doesn't show. Your "
+        "notes on them, oldest first:",
+        *_note_lines(notes),
+    ]
+    if ticks > len(notes):
+        lines.append(
+            f"These are the last {len(notes)} of {ticks}. The others are in the decision log, "
+            "which the person can read and you can't."
+        )
+    return "\n".join([*lines, "[The person's message follows]"])
+
+
+def _note_lines(notes: Iterable[Note]) -> list[str]:
+    return [f"- Tick {note.tick}: {_one_line(note.text)}" for note in notes]
 
 
 def _one_line(text: str) -> str:
@@ -127,7 +173,7 @@ def _count_review(agent: FactoryAgent, loop: ClosedLoop, session_id: str) -> Non
     turn = _take_turn(agent, loop, session_id)
     loop.reviewed_ticks += 1
     loop.failed_in_a_row = 0
-    loop.notes.append(Note(agent.tools.turn.snapshot.tick, turn.events[-1].text))
+    _keep_note(agent, loop, turn.events[-1].text)
 
 
 def _count_failure(
@@ -147,8 +193,14 @@ def _count_failure(
     turn.events += [fallback] if failure.kind == "refusal" else [failure, fallback]
     loop.failed_turns += 1
     loop.failed_in_a_row += 1
-    loop.notes.append(Note(agent.tools.turn.snapshot.tick, f"(Your turn failed. {stood})"))
+    _keep_note(agent, loop, f"(Your turn failed. {stood})")
     return fallback
+
+
+def _keep_note(agent: FactoryAgent, loop: ClosedLoop, text: str) -> None:
+    """Keep the note of the tick just reviewed, for the next ticks and for `handover`."""
+    loop.notes.append(Note(agent.tools.turn.snapshot.tick, text))
+    loop.untold_ticks += 1
 
 
 def _take_turn(agent: FactoryAgent, loop: ClosedLoop, session_id: str) -> Turn:

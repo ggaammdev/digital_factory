@@ -245,13 +245,15 @@ class Turn:
     `stream_message` reports, except that each of Claude's replies is one
     "text" event with its whole text (empty when it only called tools). A
     failed turn's error isn't stored in the session, so it has no "error"
-    event.
+    event. `preface` is what Claude was sent ahead of a person's own words,
+    which `prompt` holds alone.
     """
 
     prompt: str
     message_id: str
     autopilot: bool
     events: list[AgentEvent] = field(default_factory=list)
+    preface: str = ""
 
 
 def autopilot_message_id() -> str:
@@ -262,6 +264,23 @@ def autopilot_message_id() -> str:
 def is_autopilot(message: BaseMessage | None) -> bool:
     """Whether this message was sent by the autopilot rather than a person."""
     return isinstance(message, HumanMessage) and (message.id or "").startswith(AUTOPILOT_ID_PREFIX)
+
+
+def _opening_message(message: str, preface: str, message_id: str | None) -> HumanMessage:
+    """The message that starts a turn. A preface goes in a text block of its own, so that no
+    wording of either can blur where the person's words begin (`_opened_turn` reads it back)."""
+    if not preface:
+        return HumanMessage(message, id=message_id)
+    blocks = [{"type": "text", "text": text} for text in (f"{preface}\n\n", message)]
+    return HumanMessage(blocks, id=message_id)
+
+
+def _opened_turn(message: HumanMessage) -> Turn:
+    """The turn that a stored message started, with no events yet."""
+    preface, prompt = "", message.text
+    if isinstance(message.content, list):
+        preface, prompt = (block["text"] for block in message.content)
+    return Turn(prompt, message.id or "", is_autopilot(message), preface=preface.rstrip())
 
 
 def _started_by(messages: list[BaseMessage]) -> HumanMessage | None:
@@ -596,11 +615,14 @@ class FactoryAgent:
         message: str,
         user_id: str = "user_default",
         session_id: str = "session_default",
+        preface: str = "",
     ) -> str:
-        """Sends a message to the agent and returns its final text response."""
+        """Sends a message to the agent and returns its final text response. `preface` is as in
+        `stream_message`."""
         config = self._config(user_id, session_id)
+        user_message = _opening_message(message, preface, None)
         try:
-            result = self.graph.invoke({"messages": [HumanMessage(message)]}, config)
+            result = self.graph.invoke({"messages": [user_message]}, config)
         except Exception as e:  # noqa: BLE001
             # Any failure of the turn becomes the reply, so the caller can go on.
             logger.error("Error during agent execution: %s", e)
@@ -617,6 +639,7 @@ class FactoryAgent:
         user_id: str = "user_default",
         session_id: str = "session_default",
         message_id: str | None = None,
+        preface: str = "",
     ) -> Iterator[AgentEvent]:
         """Runs one turn like `send_message`, yielding its steps as they happen.
 
@@ -625,10 +648,11 @@ class FactoryAgent:
         sets the id of the stored user message, so a caller can find the turn
         again in `history`; one from `autopilot_message_id` marks the turn as
         the autopilot's, which leaves the plant's tick to its caller
-        (`closed_loop_tick`).
+        (`closed_loop_tick`). `preface` is text the person didn't write, which
+        Claude reads ahead of `message`: `agent/autopilot.py`'s `handover`.
         """
         config = self._config(user_id, session_id)
-        user_message = HumanMessage(message, id=message_id)
+        user_message = _opening_message(message, preface, message_id)
         compactions_seen: set[tuple[Any, ...]] = set()
         try:
             for mode, data in self.graph.stream(
@@ -662,7 +686,7 @@ class FactoryAgent:
         turns: list[Turn] = []
         for message in self.history(user_id, session_id):
             if isinstance(message, HumanMessage):
-                turns.append(Turn(message.text, message.id or "", is_autopilot(message)))
+                turns.append(_opened_turn(message))
             elif turns:
                 turns[-1].events.extend(_stored_events(message))
         return turns

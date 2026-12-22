@@ -12,7 +12,9 @@ from digital_factory.agent.autopilot import (
     Note,
     closed_loop_stop_reason,
     closed_loop_tick,
+    handover,
     review_prompt,
+    start_run,
 )
 from digital_factory.agent.control import REFUSAL_TEXT
 from tests.test_agent import CLAUDE, OVERLOADED, PLANS, AgentTest, tool_calls
@@ -92,6 +94,33 @@ class TestClosedLoop(AgentTest):
         self.assertEqual((len(steps), self.plant.clock, self.loop.failed_turns), (3, 3, 3))
         last = self.loop.last_turn
         self.assertEqual([e.kind for e in last.events], ["error", "fallback"])
+
+    def test_the_persons_next_message_is_told_of_the_ticks_once_and_the_next_run_goes_on(self):
+        self.run_loop(*[AIMessage(f"Note {n}.") for n in range(7)], ticks=7)
+        self.llm.replies += [AIMessage("I made notes."), AIMessage("Note 8."), AIMessage("Fine.")]
+
+        preface = handover(self.loop)
+        self.agent.send_message("What did you do?", preface=preface)
+
+        self.assertIn("the autopilot ran ticks 0 to 6. ", preface)
+        self.assertEqual(preface.count("- Tick "), 5)
+        self.assertIn("- Tick 6: Note 6.\nThese are the last 5 of 7.", preface)
+        sent = self.llm.calls[-1][-1].content
+        self.assertEqual([b["text"] for b in sent], [f"{preface}\n\n", "What did you do?"])
+        # The conversation keeps it, apart from the person's own words, so it is told once.
+        (turn,) = self.agent.turns()
+        self.assertEqual((turn.prompt, turn.preface), ("What did you do?", preface))
+        self.assertEqual(handover(self.loop), "")
+
+        start_run(self.loop)
+        list(closed_loop_tick(self.agent, self.loop, 1, 1))
+
+        self.assertEqual((self.loop.reviewed_ticks, self.plant.clock), (1, 9))
+        self.assertIn("- Tick 6: Note 6.", self.llm.calls[-1][-1].text)
+        self.agent.send_message("And then?", preface=handover(self.loop))
+        told = self.llm.calls[-1][-1].text
+        self.assertIn("the autopilot ran tick 8. ", told)
+        self.assertNotIn("- Tick 6", told)
 
     def test_a_failure_of_the_plant_or_the_planner_is_raised_and_not_counted(self):
         def broken(*args):
