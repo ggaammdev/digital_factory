@@ -127,7 +127,7 @@ class TestSummary(unittest.TestCase):
         self.assertLess(len(text), 20_000)
         self.assertLess(elapsed, 0.2)
         self.assertIsNone(re.search(r"F\d{3}-\d{3}", text))  # no SKU named
-        self.assertEqual((len(summary["groups"]), len(summary["families"])), (5, 100))
+        self.assertEqual((len(summary["groups"]), len(summary["families"])), (5, 40))
         totals = summary["totals"]
         self.assertEqual((totals["tick"], totals["open_orders"]), (10, len(snapshot.orders)))
         self.assertGreater(totals["jobs_queued"], 0)

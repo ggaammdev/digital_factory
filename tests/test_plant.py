@@ -415,7 +415,7 @@ class TestPlantRules(PlantTest):
         text = EmulatedPlant(load(ROOT / "configs" / "large.toml"), seed=0).rules_text()
         self.assertLess(len(text), 6000)
         self.assertIsNone(re.search(r"F\d{3}-\d{3}", text))
-        self.assertIn("- G5: M17, M18, M19 and M20, 20 units a tick each", text)
+        self.assertIn("- G5: M17, M18, M19 and M20, 15 units a tick each", text)
 
 
 if __name__ == "__main__":

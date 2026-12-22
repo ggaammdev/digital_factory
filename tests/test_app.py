@@ -9,6 +9,7 @@ import tempfile
 import threading
 import unittest
 from contextlib import chdir
+from functools import partial
 from pathlib import Path
 from unittest.mock import patch
 
@@ -175,7 +176,9 @@ class TestChatApp(InTemporaryFolder):
         self.assertIn("The plant can't start", app.error[0].value)
 
     def test_on_the_large_plant_the_tables_and_the_chat_are_cut(self):
-        self.enterContext(patch.multiple(chat, TABLE_ROWS=2, CHAT_TURNS=2))
+        # Seed 0: after ten ticks there are more than two of each to cut.
+        seeded = partial(chat.new_agent, seed=0)
+        self.enterContext(patch.multiple(chat, TABLE_ROWS=2, CHAT_TURNS=2, new_agent=seeded))
         app = self.run_app(*[AIMessage("Fine.")] * 10, config="large")
 
         self.autopilot(app, 10)

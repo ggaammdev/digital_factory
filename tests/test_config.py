@@ -2,6 +2,7 @@
 
 import tempfile
 import time
+import tomllib
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -14,8 +15,9 @@ CONFIGS = Path(__file__).resolve().parents[1] / "configs"
 SHAPES = {
     "small": Shape("small", skus=20, families=4, stock_families=2, groups=2, machines=4,
                    orders_per_tick=3, load=0.95),
-    "large": Shape("large", skus=5000, families=100, stock_families=30, groups=5, machines=20,
-                   orders_per_tick=20, load=0.9, running_cost_share=0.15),
+    "large": Shape("large", skus=5000, families=40, stock_families=10, groups=5, machines=20,
+                   orders_per_tick=20, load=0.85, running_cost_share=0.15,
+                   stock_skus=50, stock_order_share=0.6),
 }  # fmt: skip
 SMALL = (CONFIGS / "small.toml").read_text()
 
@@ -28,8 +30,11 @@ class TestCommittedPlants(unittest.TestCase):
 
         self.assertLess(seconds, 1.0)
         self.assertEqual(config.sku_count, 5000)
-        self.assertEqual(len(config.families), 100)
-        self.assertEqual(sum(family.kind == "stock" for family in config.families), 30)
+        self.assertEqual(len(config.families), 40)
+        stock = [family for family in config.families if family.kind == "stock"]
+        self.assertEqual((len(stock), sum(family.skus for family in stock)), (10, 50))
+        orders = sum(family.orders_per_tick for family in config.families)
+        self.assertAlmostEqual(sum(f.orders_per_tick for f in stock) / orders, 0.6, places=3)
         self.assertEqual((len(config.groups), len(config.machines)), (5, 20))
         self.assertEqual(len(load(CONFIGS / "small.toml").families), 4)
 
@@ -42,10 +47,10 @@ class TestCommittedPlants(unittest.TestCase):
         top = config.family("F005").top_skus
         self.assertAlmostEqual(config.sku_share("F005-001") * top, 0.8)
         self.assertEqual([m.group for m in config.machines_of("G2")], ["G2"] * 4)
-        for name in ("F001-000", "F001-051", "F001-1", "F101-001", "F001"):
+        for name in ("F001-000", "F001-166", "F001-1", "F041-001", "F001"):
             self.assertFalse(config.has_sku(name), name)
-        with self.assertRaisesRegex(KeyError, "F001-051"):
-            config.family_of("F001-051")
+        with self.assertRaisesRegex(KeyError, "F001-166"):
+            config.family_of("F001-166")
 
     def test_the_generator_gives_the_committed_bytes_and_rates_at_the_load(self):
         for name, shape in SHAPES.items():
@@ -58,11 +63,22 @@ class TestCommittedPlants(unittest.TestCase):
             self.assertLessEqual(work / capacity, 0.95)
             self.assertGreater(work / capacity, 0.7)
 
+    def test_a_plant_can_keep_stock_of_a_few_products_that_take_many_orders(self):
+        shape = replace(SHAPES["small"], stock_skus=3, stock_order_share=0.5)
+        families = tomllib.loads(generate(shape))["families"]
+
+        self.assertEqual([(f["kind"], f["skus"]) for f in families],
+                         [("order", 9), ("stock", 2), ("order", 8), ("stock", 1)])  # fmt: skip
+        self.assertEqual([f["orders_per_tick"] for f in families], [0.75] * 4)
+        for wrong in ({"stock_skus": 1}, {"stock_order_share": 0.0}, {"stock_families": 0}):
+            with self.assertRaises(ValueError):
+                replace(shape, **wrong)
+
     def test_the_plant_with_no_stock_kept_differs_from_the_large_one_in_nothing_else(self):
         large, no_stock = load(CONFIGS / "large.toml"), load(CONFIGS / "large_no_stock.toml")
         stock = [family for family in no_stock.families if family.kind == "stock"]
 
-        self.assertEqual([family.stock_cover for family in stock], [0] * 30)
+        self.assertEqual([family.stock_cover for family in stock], [0] * 10)
         families = tuple(
             replace(family, stock_cover=0) if family.kind == "stock" else family
             for family in large.families

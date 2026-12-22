@@ -1,4 +1,4 @@
-# The large plant with no stock kept: a copy of large.toml in which the 30 families
+# The large plant with no stock kept: a copy of large.toml in which the 10 families
 # made to stock have a stock cover of 0 ticks instead of 6. Only that and the name differ.
 #
 # The planner makes nothing for those families, and their customers want delivery at once,
@@ -10,8 +10,8 @@
 #   sed -e '1,/^$/d' -e 's/^name = "large"$/name = "large_no_stock"/' -e 's/^stock_cover = .*/stock_cover = 0/' configs/large.toml
 
 name = "large_no_stock"
-starting_cash = 344032.0
-running_cost_per_tick = 4926.0
+starting_cash = 244641.0
+running_cost_per_tick = 3434.0
 forecast_horizon = 10
 forecast_noise = 0.15
 
@@ -36,7 +36,7 @@ name = "G5"
 [[machines]]
 name = "M01"
 group = "G1"
-rate = 20
+rate = 15
 changeover_ticks = 1
 repair_cost = 300.0
 wear_per_unit = 0.2
@@ -45,7 +45,7 @@ breakdown = { below_health = 60, max_probability = 0.15 }
 [[machines]]
 name = "M02"
 group = "G1"
-rate = 20
+rate = 15
 changeover_ticks = 1
 repair_cost = 300.0
 wear_per_unit = 0.2
@@ -54,7 +54,7 @@ breakdown = { below_health = 60, max_probability = 0.15 }
 [[machines]]
 name = "M03"
 group = "G1"
-rate = 20
+rate = 15
 changeover_ticks = 1
 repair_cost = 300.0
 wear_per_unit = 0.2
@@ -63,7 +63,7 @@ breakdown = { below_health = 60, max_probability = 0.15 }
 [[machines]]
 name = "M04"
 group = "G1"
-rate = 20
+rate = 15
 changeover_ticks = 1
 repair_cost = 300.0
 wear_per_unit = 0.2
@@ -72,7 +72,7 @@ breakdown = { below_health = 60, max_probability = 0.15 }
 [[machines]]
 name = "M05"
 group = "G2"
-rate = 20
+rate = 15
 changeover_ticks = 1
 repair_cost = 300.0
 wear_per_unit = 0.2
@@ -81,7 +81,7 @@ breakdown = { below_health = 60, max_probability = 0.15 }
 [[machines]]
 name = "M06"
 group = "G2"
-rate = 20
+rate = 15
 changeover_ticks = 1
 repair_cost = 300.0
 wear_per_unit = 0.2
@@ -90,7 +90,7 @@ breakdown = { below_health = 60, max_probability = 0.15 }
 [[machines]]
 name = "M07"
 group = "G2"
-rate = 20
+rate = 15
 changeover_ticks = 1
 repair_cost = 300.0
 wear_per_unit = 0.2
@@ -99,7 +99,7 @@ breakdown = { below_health = 60, max_probability = 0.15 }
 [[machines]]
 name = "M08"
 group = "G2"
-rate = 20
+rate = 15
 changeover_ticks = 1
 repair_cost = 300.0
 wear_per_unit = 0.2
@@ -108,7 +108,7 @@ breakdown = { below_health = 60, max_probability = 0.15 }
 [[machines]]
 name = "M09"
 group = "G3"
-rate = 20
+rate = 15
 changeover_ticks = 1
 repair_cost = 300.0
 wear_per_unit = 0.2
@@ -117,7 +117,7 @@ breakdown = { below_health = 60, max_probability = 0.15 }
 [[machines]]
 name = "M10"
 group = "G3"
-rate = 20
+rate = 15
 changeover_ticks = 1
 repair_cost = 300.0
 wear_per_unit = 0.2
@@ -126,7 +126,7 @@ breakdown = { below_health = 60, max_probability = 0.15 }
 [[machines]]
 name = "M11"
 group = "G3"
-rate = 20
+rate = 15
 changeover_ticks = 1
 repair_cost = 300.0
 wear_per_unit = 0.2
@@ -135,7 +135,7 @@ breakdown = { below_health = 60, max_probability = 0.15 }
 [[machines]]
 name = "M12"
 group = "G3"
-rate = 20
+rate = 15
 changeover_ticks = 1
 repair_cost = 300.0
 wear_per_unit = 0.2
@@ -144,7 +144,7 @@ breakdown = { below_health = 60, max_probability = 0.15 }
 [[machines]]
 name = "M13"
 group = "G4"
-rate = 20
+rate = 15
 changeover_ticks = 1
 repair_cost = 300.0
 wear_per_unit = 0.2
@@ -153,7 +153,7 @@ breakdown = { below_health = 60, max_probability = 0.15 }
 [[machines]]
 name = "M14"
 group = "G4"
-rate = 20
+rate = 15
 changeover_ticks = 1
 repair_cost = 300.0
 wear_per_unit = 0.2
@@ -162,7 +162,7 @@ breakdown = { below_health = 60, max_probability = 0.15 }
 [[machines]]
 name = "M15"
 group = "G4"
-rate = 20
+rate = 15
 changeover_ticks = 1
 repair_cost = 300.0
 wear_per_unit = 0.2
@@ -171,7 +171,7 @@ breakdown = { below_health = 60, max_probability = 0.15 }
 [[machines]]
 name = "M16"
 group = "G4"
-rate = 20
+rate = 15
 changeover_ticks = 1
 repair_cost = 300.0
 wear_per_unit = 0.2
@@ -180,7 +180,7 @@ breakdown = { below_health = 60, max_probability = 0.15 }
 [[machines]]
 name = "M17"
 group = "G5"
-rate = 20
+rate = 15
 changeover_ticks = 1
 repair_cost = 300.0
 wear_per_unit = 0.2
@@ -189,7 +189,7 @@ breakdown = { below_health = 60, max_probability = 0.15 }
 [[machines]]
 name = "M18"
 group = "G5"
-rate = 20
+rate = 15
 changeover_ticks = 1
 repair_cost = 300.0
 wear_per_unit = 0.2
@@ -198,7 +198,7 @@ breakdown = { below_health = 60, max_probability = 0.15 }
 [[machines]]
 name = "M19"
 group = "G5"
-rate = 20
+rate = 15
 changeover_ticks = 1
 repair_cost = 300.0
 wear_per_unit = 0.2
@@ -207,7 +207,7 @@ breakdown = { below_health = 60, max_probability = 0.15 }
 [[machines]]
 name = "M20"
 group = "G5"
-rate = 20
+rate = 15
 changeover_ticks = 1
 repair_cost = 300.0
 wear_per_unit = 0.2
@@ -217,13 +217,13 @@ breakdown = { below_health = 60, max_probability = 0.15 }
 name = "F001"
 group = "G1"
 kind = "order"
-skus = 50
+skus = 165
 top_fraction = 0.2
 top_share = 0.8
 unit_cost = 34.51
 price = 75.43
 holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
+orders_per_tick = 0.2667
 qty = [5, 40]
 cycle = { swing = 0.24, ticks = 24, phase = 19 }
 due_in = [12, 30]
@@ -237,13 +237,13 @@ cancel_after = 12
 name = "F002"
 group = "G1"
 kind = "order"
-skus = 50
+skus = 165
 top_fraction = 0.2
 top_share = 0.8
 unit_cost = 50.21
 price = 108.61
 holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
+orders_per_tick = 0.2667
 qty = [5, 40]
 cycle = { swing = 0.25, ticks = 24, phase = 13 }
 due_in = [12, 30]
@@ -257,13 +257,13 @@ cancel_after = 12
 name = "F003"
 group = "G1"
 kind = "order"
-skus = 50
+skus = 165
 top_fraction = 0.2
 top_share = 0.8
 unit_cost = 69.37
 price = 113.25
 holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
+orders_per_tick = 0.2667
 qty = [5, 40]
 cycle = { swing = 0.4, ticks = 24, phase = 8 }
 due_in = [12, 30]
@@ -277,13 +277,13 @@ cancel_after = 12
 name = "F004"
 group = "G1"
 kind = "stock"
-skus = 50
+skus = 5
 top_fraction = 0.2
 top_share = 0.8
 unit_cost = 33.77
 price = 66.64
 holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
+orders_per_tick = 1.2
 qty = [1, 10]
 cycle = { swing = 0.23, ticks = 24, phase = 23 }
 stock_cover = 0
@@ -292,13 +292,13 @@ stock_cover = 0
 name = "F005"
 group = "G1"
 kind = "order"
-skus = 50
+skus = 165
 top_fraction = 0.2
 top_share = 0.8
 unit_cost = 38.98
 price = 63.88
 holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
+orders_per_tick = 0.2667
 qty = [5, 40]
 cycle = { swing = 0.35, ticks = 24, phase = 10 }
 due_in = [12, 30]
@@ -312,13 +312,13 @@ cancel_after = 12
 name = "F006"
 group = "G1"
 kind = "order"
-skus = 50
+skus = 165
 top_fraction = 0.2
 top_share = 0.8
 unit_cost = 36.48
 price = 76.57
 holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
+orders_per_tick = 0.2667
 qty = [5, 40]
 cycle = { swing = 0.29, ticks = 24, phase = 5 }
 due_in = [12, 30]
@@ -331,31 +331,16 @@ cancel_after = 12
 [[families]]
 name = "F007"
 group = "G1"
-kind = "stock"
-skus = 50
+kind = "order"
+skus = 165
 top_fraction = 0.2
 top_share = 0.8
 unit_cost = 44.44
 price = 84.69
 holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [1, 10]
-cycle = { swing = 0.4, ticks = 24, phase = 0 }
-stock_cover = 0
-
-[[families]]
-name = "F008"
-group = "G1"
-kind = "order"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 73.07
-price = 156.33
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
+orders_per_tick = 0.2667
 qty = [5, 40]
-cycle = { swing = 0.33, ticks = 24, phase = 1 }
+cycle = { swing = 0.4, ticks = 24, phase = 0 }
 due_in = [12, 30]
 rush_share = 0.1
 rush_due_in = [3, 6]
@@ -364,16 +349,31 @@ late_penalty = 0.05
 cancel_after = 12
 
 [[families]]
-name = "F009"
+name = "F008"
 group = "G1"
+kind = "stock"
+skus = 5
+top_fraction = 0.2
+top_share = 0.8
+unit_cost = 73.07
+price = 156.33
+holding_cost_per_tick = 0.2
+orders_per_tick = 1.2
+qty = [1, 10]
+cycle = { swing = 0.33, ticks = 24, phase = 1 }
+stock_cover = 0
+
+[[families]]
+name = "F009"
+group = "G2"
 kind = "order"
-skus = 50
+skus = 165
 top_fraction = 0.2
 top_share = 0.8
 unit_cost = 60.11
 price = 105.6
 holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
+orders_per_tick = 0.2667
 qty = [5, 40]
 cycle = { swing = 0.38, ticks = 24, phase = 19 }
 due_in = [12, 30]
@@ -385,30 +385,35 @@ cancel_after = 12
 
 [[families]]
 name = "F010"
-group = "G1"
-kind = "stock"
-skus = 50
+group = "G2"
+kind = "order"
+skus = 165
 top_fraction = 0.2
 top_share = 0.8
 unit_cost = 36.96
 price = 61.01
 holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [1, 10]
+orders_per_tick = 0.2667
+qty = [5, 40]
 cycle = { swing = 0.29, ticks = 24, phase = 4 }
-stock_cover = 0
+due_in = [12, 30]
+rush_share = 0.1
+rush_due_in = [3, 6]
+rush_premium = 1.25
+late_penalty = 0.05
+cancel_after = 12
 
 [[families]]
 name = "F011"
-group = "G1"
+group = "G2"
 kind = "order"
-skus = 50
+skus = 165
 top_fraction = 0.2
 top_share = 0.8
 unit_cost = 32.86
 price = 60.43
 holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
+orders_per_tick = 0.2667
 qty = [5, 40]
 cycle = { swing = 0.27, ticks = 24, phase = 12 }
 due_in = [12, 30]
@@ -420,35 +425,30 @@ cancel_after = 12
 
 [[families]]
 name = "F012"
-group = "G1"
-kind = "order"
-skus = 50
+group = "G2"
+kind = "stock"
+skus = 5
 top_fraction = 0.2
 top_share = 0.8
 unit_cost = 79.66
 price = 155.82
 holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [5, 40]
+orders_per_tick = 1.2
+qty = [1, 10]
 cycle = { swing = 0.35, ticks = 24, phase = 19 }
-due_in = [12, 30]
-rush_share = 0.1
-rush_due_in = [3, 6]
-rush_premium = 1.25
-late_penalty = 0.05
-cancel_after = 12
+stock_cover = 0
 
 [[families]]
 name = "F013"
-group = "G1"
+group = "G2"
 kind = "order"
-skus = 50
+skus = 165
 top_fraction = 0.2
 top_share = 0.8
 unit_cost = 41.58
 price = 84.47
 holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
+orders_per_tick = 0.2667
 qty = [5, 40]
 cycle = { swing = 0.24, ticks = 24, phase = 5 }
 due_in = [12, 30]
@@ -460,30 +460,35 @@ cancel_after = 12
 
 [[families]]
 name = "F014"
-group = "G1"
-kind = "stock"
-skus = 50
+group = "G2"
+kind = "order"
+skus = 165
 top_fraction = 0.2
 top_share = 0.8
 unit_cost = 38.86
 price = 63.56
 holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [1, 10]
+orders_per_tick = 0.2667
+qty = [5, 40]
 cycle = { swing = 0.27, ticks = 24, phase = 15 }
-stock_cover = 0
+due_in = [12, 30]
+rush_share = 0.1
+rush_due_in = [3, 6]
+rush_premium = 1.25
+late_penalty = 0.05
+cancel_after = 12
 
 [[families]]
 name = "F015"
-group = "G1"
+group = "G2"
 kind = "order"
-skus = 50
+skus = 165
 top_fraction = 0.2
 top_share = 0.8
 unit_cost = 35.82
 price = 61.23
 holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
+orders_per_tick = 0.2667
 qty = [5, 40]
 cycle = { swing = 0.39, ticks = 24, phase = 23 }
 due_in = [12, 30]
@@ -495,17 +500,32 @@ cancel_after = 12
 
 [[families]]
 name = "F016"
-group = "G1"
-kind = "order"
-skus = 50
+group = "G2"
+kind = "stock"
+skus = 5
 top_fraction = 0.2
 top_share = 0.8
 unit_cost = 72.92
 price = 152.29
 holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [5, 40]
+orders_per_tick = 1.2
+qty = [1, 10]
 cycle = { swing = 0.33, ticks = 24, phase = 18 }
+stock_cover = 0
+
+[[families]]
+name = "F017"
+group = "G3"
+kind = "order"
+skus = 165
+top_fraction = 0.2
+top_share = 0.8
+unit_cost = 55.8
+price = 110.9
+holding_cost_per_tick = 0.2
+orders_per_tick = 0.2667
+qty = [5, 40]
+cycle = { swing = 0.23, ticks = 24, phase = 8 }
 due_in = [12, 30]
 rush_share = 0.1
 rush_due_in = [3, 6]
@@ -514,31 +534,16 @@ late_penalty = 0.05
 cancel_after = 12
 
 [[families]]
-name = "F017"
-group = "G1"
-kind = "stock"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 55.8
-price = 110.9
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [1, 10]
-cycle = { swing = 0.23, ticks = 24, phase = 8 }
-stock_cover = 0
-
-[[families]]
 name = "F018"
-group = "G1"
+group = "G3"
 kind = "order"
-skus = 50
+skus = 165
 top_fraction = 0.2
 top_share = 0.8
 unit_cost = 26.5
 price = 45.46
 holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
+orders_per_tick = 0.2667
 qty = [5, 40]
 cycle = { swing = 0.34, ticks = 24, phase = 22 }
 due_in = [12, 30]
@@ -550,15 +555,15 @@ cancel_after = 12
 
 [[families]]
 name = "F019"
-group = "G1"
+group = "G3"
 kind = "order"
-skus = 50
+skus = 165
 top_fraction = 0.2
 top_share = 0.8
 unit_cost = 77.04
 price = 148.61
 holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
+orders_per_tick = 0.2667
 qty = [5, 40]
 cycle = { swing = 0.38, ticks = 24, phase = 11 }
 due_in = [12, 30]
@@ -570,30 +575,30 @@ cancel_after = 12
 
 [[families]]
 name = "F020"
-group = "G1"
+group = "G3"
 kind = "stock"
-skus = 50
+skus = 5
 top_fraction = 0.2
 top_share = 0.8
 unit_cost = 22.03
 price = 46.41
 holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
+orders_per_tick = 1.2
 qty = [1, 10]
 cycle = { swing = 0.25, ticks = 24, phase = 8 }
 stock_cover = 0
 
 [[families]]
 name = "F021"
-group = "G2"
+group = "G3"
 kind = "order"
-skus = 50
+skus = 165
 top_fraction = 0.2
 top_share = 0.8
 unit_cost = 59.43
 price = 110.77
 holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
+orders_per_tick = 0.2667
 qty = [5, 40]
 cycle = { swing = 0.36, ticks = 24, phase = 22 }
 due_in = [12, 30]
@@ -605,15 +610,15 @@ cancel_after = 12
 
 [[families]]
 name = "F022"
-group = "G2"
+group = "G3"
 kind = "order"
-skus = 50
+skus = 165
 top_fraction = 0.2
 top_share = 0.8
 unit_cost = 66.6
 price = 118.45
 holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
+orders_per_tick = 0.2667
 qty = [5, 40]
 cycle = { swing = 0.22, ticks = 24, phase = 20 }
 due_in = [12, 30]
@@ -625,15 +630,15 @@ cancel_after = 12
 
 [[families]]
 name = "F023"
-group = "G2"
+group = "G3"
 kind = "order"
-skus = 50
+skus = 165
 top_fraction = 0.2
 top_share = 0.8
 unit_cost = 57.32
 price = 110.87
 holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
+orders_per_tick = 0.2667
 qty = [5, 40]
 cycle = { swing = 0.26, ticks = 24, phase = 0 }
 due_in = [12, 30]
@@ -645,30 +650,30 @@ cancel_after = 12
 
 [[families]]
 name = "F024"
-group = "G2"
+group = "G3"
 kind = "stock"
-skus = 50
+skus = 5
 top_fraction = 0.2
 top_share = 0.8
 unit_cost = 57.49
 price = 115.13
 holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
+orders_per_tick = 1.2
 qty = [1, 10]
 cycle = { swing = 0.34, ticks = 24, phase = 7 }
 stock_cover = 0
 
 [[families]]
 name = "F025"
-group = "G2"
+group = "G4"
 kind = "order"
-skus = 50
+skus = 165
 top_fraction = 0.2
 top_share = 0.8
 unit_cost = 27.41
 price = 45.39
 holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
+orders_per_tick = 0.2667
 qty = [5, 40]
 cycle = { swing = 0.32, ticks = 24, phase = 4 }
 due_in = [12, 30]
@@ -680,15 +685,15 @@ cancel_after = 12
 
 [[families]]
 name = "F026"
-group = "G2"
+group = "G4"
 kind = "order"
-skus = 50
+skus = 165
 top_fraction = 0.2
 top_share = 0.8
 unit_cost = 48.0
 price = 84.12
 holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
+orders_per_tick = 0.2667
 qty = [5, 40]
 cycle = { swing = 0.25, ticks = 24, phase = 23 }
 due_in = [12, 30]
@@ -700,32 +705,17 @@ cancel_after = 12
 
 [[families]]
 name = "F027"
-group = "G2"
-kind = "stock"
-skus = 50
+group = "G4"
+kind = "order"
+skus = 165
 top_fraction = 0.2
 top_share = 0.8
 unit_cost = 59.13
 price = 121.93
 holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [1, 10]
-cycle = { swing = 0.37, ticks = 24, phase = 15 }
-stock_cover = 0
-
-[[families]]
-name = "F028"
-group = "G2"
-kind = "order"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 36.78
-price = 64.86
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
+orders_per_tick = 0.2667
 qty = [5, 40]
-cycle = { swing = 0.21, ticks = 24, phase = 8 }
+cycle = { swing = 0.37, ticks = 24, phase = 15 }
 due_in = [12, 30]
 rush_share = 0.1
 rush_due_in = [3, 6]
@@ -734,16 +724,31 @@ late_penalty = 0.05
 cancel_after = 12
 
 [[families]]
+name = "F028"
+group = "G4"
+kind = "stock"
+skus = 5
+top_fraction = 0.2
+top_share = 0.8
+unit_cost = 36.78
+price = 64.86
+holding_cost_per_tick = 0.2
+orders_per_tick = 1.2
+qty = [1, 10]
+cycle = { swing = 0.21, ticks = 24, phase = 8 }
+stock_cover = 0
+
+[[families]]
 name = "F029"
-group = "G2"
+group = "G4"
 kind = "order"
-skus = 50
+skus = 165
 top_fraction = 0.2
 top_share = 0.8
 unit_cost = 34.95
 price = 69.73
 holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
+orders_per_tick = 0.2667
 qty = [5, 40]
 cycle = { swing = 0.26, ticks = 24, phase = 17 }
 due_in = [12, 30]
@@ -755,30 +760,35 @@ cancel_after = 12
 
 [[families]]
 name = "F030"
-group = "G2"
-kind = "stock"
-skus = 50
+group = "G4"
+kind = "order"
+skus = 165
 top_fraction = 0.2
 top_share = 0.8
 unit_cost = 57.71
 price = 92.75
 holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [1, 10]
+orders_per_tick = 0.2667
+qty = [5, 40]
 cycle = { swing = 0.28, ticks = 24, phase = 10 }
-stock_cover = 0
+due_in = [12, 30]
+rush_share = 0.1
+rush_due_in = [3, 6]
+rush_premium = 1.25
+late_penalty = 0.05
+cancel_after = 12
 
 [[families]]
 name = "F031"
-group = "G2"
+group = "G4"
 kind = "order"
-skus = 50
+skus = 165
 top_fraction = 0.2
 top_share = 0.8
 unit_cost = 70.6
 price = 142.4
 holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
+orders_per_tick = 0.2667
 qty = [5, 40]
 cycle = { swing = 0.25, ticks = 24, phase = 13 }
 due_in = [12, 30]
@@ -790,35 +800,30 @@ cancel_after = 12
 
 [[families]]
 name = "F032"
-group = "G2"
-kind = "order"
-skus = 50
+group = "G4"
+kind = "stock"
+skus = 5
 top_fraction = 0.2
 top_share = 0.8
 unit_cost = 78.27
 price = 148.84
 holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [5, 40]
+orders_per_tick = 1.2
+qty = [1, 10]
 cycle = { swing = 0.27, ticks = 24, phase = 13 }
-due_in = [12, 30]
-rush_share = 0.1
-rush_due_in = [3, 6]
-rush_premium = 1.25
-late_penalty = 0.05
-cancel_after = 12
+stock_cover = 0
 
 [[families]]
 name = "F033"
-group = "G2"
+group = "G5"
 kind = "order"
-skus = 50
+skus = 165
 top_fraction = 0.2
 top_share = 0.8
 unit_cost = 36.04
 price = 62.87
 holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
+orders_per_tick = 0.2667
 qty = [5, 40]
 cycle = { swing = 0.25, ticks = 24, phase = 18 }
 due_in = [12, 30]
@@ -830,30 +835,35 @@ cancel_after = 12
 
 [[families]]
 name = "F034"
-group = "G2"
-kind = "stock"
-skus = 50
+group = "G5"
+kind = "order"
+skus = 165
 top_fraction = 0.2
 top_share = 0.8
 unit_cost = 46.27
 price = 81.37
 holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [1, 10]
+orders_per_tick = 0.2667
+qty = [5, 40]
 cycle = { swing = 0.2, ticks = 24, phase = 11 }
-stock_cover = 0
+due_in = [12, 30]
+rush_share = 0.1
+rush_due_in = [3, 6]
+rush_premium = 1.25
+late_penalty = 0.05
+cancel_after = 12
 
 [[families]]
 name = "F035"
-group = "G2"
+group = "G5"
 kind = "order"
-skus = 50
+skus = 165
 top_fraction = 0.2
 top_share = 0.8
 unit_cost = 48.55
 price = 88.16
 holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
+orders_per_tick = 0.2667
 qty = [5, 40]
 cycle = { swing = 0.39, ticks = 24, phase = 16 }
 due_in = [12, 30]
@@ -865,17 +875,32 @@ cancel_after = 12
 
 [[families]]
 name = "F036"
-group = "G2"
-kind = "order"
-skus = 50
+group = "G5"
+kind = "stock"
+skus = 5
 top_fraction = 0.2
 top_share = 0.8
 unit_cost = 30.35
 price = 54.37
 holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [5, 40]
+orders_per_tick = 1.2
+qty = [1, 10]
 cycle = { swing = 0.37, ticks = 24, phase = 21 }
+stock_cover = 0
+
+[[families]]
+name = "F037"
+group = "G5"
+kind = "order"
+skus = 165
+top_fraction = 0.2
+top_share = 0.8
+unit_cost = 65.76
+price = 112.17
+holding_cost_per_tick = 0.2
+orders_per_tick = 0.2667
+qty = [5, 40]
+cycle = { swing = 0.37, ticks = 24, phase = 11 }
 due_in = [12, 30]
 rush_share = 0.1
 rush_due_in = [3, 6]
@@ -884,31 +909,16 @@ late_penalty = 0.05
 cancel_after = 12
 
 [[families]]
-name = "F037"
-group = "G2"
-kind = "stock"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 65.76
-price = 112.17
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [1, 10]
-cycle = { swing = 0.37, ticks = 24, phase = 11 }
-stock_cover = 0
-
-[[families]]
 name = "F038"
-group = "G2"
+group = "G5"
 kind = "order"
-skus = 50
+skus = 165
 top_fraction = 0.2
 top_share = 0.8
 unit_cost = 49.89
 price = 81.78
 holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
+orders_per_tick = 0.2667
 qty = [5, 40]
 cycle = { swing = 0.26, ticks = 24, phase = 16 }
 due_in = [12, 30]
@@ -920,15 +930,15 @@ cancel_after = 12
 
 [[families]]
 name = "F039"
-group = "G2"
+group = "G5"
 kind = "order"
-skus = 50
+skus = 165
 top_fraction = 0.2
 top_share = 0.8
 unit_cost = 22.27
 price = 40.18
 holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
+orders_per_tick = 0.2667
 qty = [5, 40]
 cycle = { swing = 0.24, ticks = 24, phase = 12 }
 due_in = [12, 30]
@@ -940,1125 +950,15 @@ cancel_after = 12
 
 [[families]]
 name = "F040"
-group = "G2"
+group = "G5"
 kind = "stock"
-skus = 50
+skus = 5
 top_fraction = 0.2
 top_share = 0.8
 unit_cost = 69.34
 price = 120.26
 holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
+orders_per_tick = 1.2
 qty = [1, 10]
 cycle = { swing = 0.27, ticks = 24, phase = 8 }
-stock_cover = 0
-
-[[families]]
-name = "F041"
-group = "G3"
-kind = "order"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 43.65
-price = 94.14
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [5, 40]
-cycle = { swing = 0.21, ticks = 24, phase = 7 }
-due_in = [12, 30]
-rush_share = 0.1
-rush_due_in = [3, 6]
-rush_premium = 1.25
-late_penalty = 0.05
-cancel_after = 12
-
-[[families]]
-name = "F042"
-group = "G3"
-kind = "order"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 72.49
-price = 135.98
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [5, 40]
-cycle = { swing = 0.34, ticks = 24, phase = 17 }
-due_in = [12, 30]
-rush_share = 0.1
-rush_due_in = [3, 6]
-rush_premium = 1.25
-late_penalty = 0.05
-cancel_after = 12
-
-[[families]]
-name = "F043"
-group = "G3"
-kind = "order"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 68.79
-price = 110.59
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [5, 40]
-cycle = { swing = 0.36, ticks = 24, phase = 21 }
-due_in = [12, 30]
-rush_share = 0.1
-rush_due_in = [3, 6]
-rush_premium = 1.25
-late_penalty = 0.05
-cancel_after = 12
-
-[[families]]
-name = "F044"
-group = "G3"
-kind = "stock"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 43.12
-price = 71.06
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [1, 10]
-cycle = { swing = 0.4, ticks = 24, phase = 21 }
-stock_cover = 0
-
-[[families]]
-name = "F045"
-group = "G3"
-kind = "order"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 41.79
-price = 84.92
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [5, 40]
-cycle = { swing = 0.24, ticks = 24, phase = 17 }
-due_in = [12, 30]
-rush_share = 0.1
-rush_due_in = [3, 6]
-rush_premium = 1.25
-late_penalty = 0.05
-cancel_after = 12
-
-[[families]]
-name = "F046"
-group = "G3"
-kind = "order"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 29.31
-price = 51.12
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [5, 40]
-cycle = { swing = 0.21, ticks = 24, phase = 5 }
-due_in = [12, 30]
-rush_share = 0.1
-rush_due_in = [3, 6]
-rush_premium = 1.25
-late_penalty = 0.05
-cancel_after = 12
-
-[[families]]
-name = "F047"
-group = "G3"
-kind = "stock"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 72.44
-price = 150.46
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [1, 10]
-cycle = { swing = 0.29, ticks = 24, phase = 22 }
-stock_cover = 0
-
-[[families]]
-name = "F048"
-group = "G3"
-kind = "order"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 63.93
-price = 112.98
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [5, 40]
-cycle = { swing = 0.23, ticks = 24, phase = 16 }
-due_in = [12, 30]
-rush_share = 0.1
-rush_due_in = [3, 6]
-rush_premium = 1.25
-late_penalty = 0.05
-cancel_after = 12
-
-[[families]]
-name = "F049"
-group = "G3"
-kind = "order"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 42.35
-price = 79.27
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [5, 40]
-cycle = { swing = 0.33, ticks = 24, phase = 10 }
-due_in = [12, 30]
-rush_share = 0.1
-rush_due_in = [3, 6]
-rush_premium = 1.25
-late_penalty = 0.05
-cancel_after = 12
-
-[[families]]
-name = "F050"
-group = "G3"
-kind = "stock"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 46.92
-price = 98.02
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [1, 10]
-cycle = { swing = 0.31, ticks = 24, phase = 19 }
-stock_cover = 0
-
-[[families]]
-name = "F051"
-group = "G3"
-kind = "order"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 48.2
-price = 80.96
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [5, 40]
-cycle = { swing = 0.37, ticks = 24, phase = 7 }
-due_in = [12, 30]
-rush_share = 0.1
-rush_due_in = [3, 6]
-rush_premium = 1.25
-late_penalty = 0.05
-cancel_after = 12
-
-[[families]]
-name = "F052"
-group = "G3"
-kind = "order"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 59.78
-price = 98.01
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [5, 40]
-cycle = { swing = 0.34, ticks = 24, phase = 4 }
-due_in = [12, 30]
-rush_share = 0.1
-rush_due_in = [3, 6]
-rush_premium = 1.25
-late_penalty = 0.05
-cancel_after = 12
-
-[[families]]
-name = "F053"
-group = "G3"
-kind = "order"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 79.17
-price = 168.15
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [5, 40]
-cycle = { swing = 0.34, ticks = 24, phase = 2 }
-due_in = [12, 30]
-rush_share = 0.1
-rush_due_in = [3, 6]
-rush_premium = 1.25
-late_penalty = 0.05
-cancel_after = 12
-
-[[families]]
-name = "F054"
-group = "G3"
-kind = "stock"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 50.4
-price = 91.21
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [1, 10]
-cycle = { swing = 0.39, ticks = 24, phase = 15 }
-stock_cover = 0
-
-[[families]]
-name = "F055"
-group = "G3"
-kind = "order"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 45.96
-price = 73.56
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [5, 40]
-cycle = { swing = 0.29, ticks = 24, phase = 22 }
-due_in = [12, 30]
-rush_share = 0.1
-rush_due_in = [3, 6]
-rush_premium = 1.25
-late_penalty = 0.05
-cancel_after = 12
-
-[[families]]
-name = "F056"
-group = "G3"
-kind = "order"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 63.32
-price = 136.58
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [5, 40]
-cycle = { swing = 0.38, ticks = 24, phase = 23 }
-due_in = [12, 30]
-rush_share = 0.1
-rush_due_in = [3, 6]
-rush_premium = 1.25
-late_penalty = 0.05
-cancel_after = 12
-
-[[families]]
-name = "F057"
-group = "G3"
-kind = "stock"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 21.16
-price = 34.24
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [1, 10]
-cycle = { swing = 0.27, ticks = 24, phase = 13 }
-stock_cover = 0
-
-[[families]]
-name = "F058"
-group = "G3"
-kind = "order"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 24.47
-price = 52.95
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [5, 40]
-cycle = { swing = 0.34, ticks = 24, phase = 7 }
-due_in = [12, 30]
-rush_share = 0.1
-rush_due_in = [3, 6]
-rush_premium = 1.25
-late_penalty = 0.05
-cancel_after = 12
-
-[[families]]
-name = "F059"
-group = "G3"
-kind = "order"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 76.61
-price = 159.59
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [5, 40]
-cycle = { swing = 0.2, ticks = 24, phase = 15 }
-due_in = [12, 30]
-rush_share = 0.1
-rush_due_in = [3, 6]
-rush_premium = 1.25
-late_penalty = 0.05
-cancel_after = 12
-
-[[families]]
-name = "F060"
-group = "G3"
-kind = "stock"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 54.87
-price = 114.12
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [1, 10]
-cycle = { swing = 0.32, ticks = 24, phase = 7 }
-stock_cover = 0
-
-[[families]]
-name = "F061"
-group = "G4"
-kind = "order"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 35.31
-price = 58.31
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [5, 40]
-cycle = { swing = 0.21, ticks = 24, phase = 23 }
-due_in = [12, 30]
-rush_share = 0.1
-rush_due_in = [3, 6]
-rush_premium = 1.25
-late_penalty = 0.05
-cancel_after = 12
-
-[[families]]
-name = "F062"
-group = "G4"
-kind = "order"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 43.14
-price = 87.46
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [5, 40]
-cycle = { swing = 0.21, ticks = 24, phase = 5 }
-due_in = [12, 30]
-rush_share = 0.1
-rush_due_in = [3, 6]
-rush_premium = 1.25
-late_penalty = 0.05
-cancel_after = 12
-
-[[families]]
-name = "F063"
-group = "G4"
-kind = "order"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 55.54
-price = 117.77
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [5, 40]
-cycle = { swing = 0.27, ticks = 24, phase = 0 }
-due_in = [12, 30]
-rush_share = 0.1
-rush_due_in = [3, 6]
-rush_premium = 1.25
-late_penalty = 0.05
-cancel_after = 12
-
-[[families]]
-name = "F064"
-group = "G4"
-kind = "stock"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 54.4
-price = 103.1
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [1, 10]
-cycle = { swing = 0.27, ticks = 24, phase = 10 }
-stock_cover = 0
-
-[[families]]
-name = "F065"
-group = "G4"
-kind = "order"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 32.54
-price = 62.07
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [5, 40]
-cycle = { swing = 0.36, ticks = 24, phase = 19 }
-due_in = [12, 30]
-rush_share = 0.1
-rush_due_in = [3, 6]
-rush_premium = 1.25
-late_penalty = 0.05
-cancel_after = 12
-
-[[families]]
-name = "F066"
-group = "G4"
-kind = "order"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 63.06
-price = 137.33
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [5, 40]
-cycle = { swing = 0.38, ticks = 24, phase = 23 }
-due_in = [12, 30]
-rush_share = 0.1
-rush_due_in = [3, 6]
-rush_premium = 1.25
-late_penalty = 0.05
-cancel_after = 12
-
-[[families]]
-name = "F067"
-group = "G4"
-kind = "stock"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 53.02
-price = 101.29
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [1, 10]
-cycle = { swing = 0.34, ticks = 24, phase = 19 }
-stock_cover = 0
-
-[[families]]
-name = "F068"
-group = "G4"
-kind = "order"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 28.61
-price = 62.48
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [5, 40]
-cycle = { swing = 0.36, ticks = 24, phase = 7 }
-due_in = [12, 30]
-rush_share = 0.1
-rush_due_in = [3, 6]
-rush_premium = 1.25
-late_penalty = 0.05
-cancel_after = 12
-
-[[families]]
-name = "F069"
-group = "G4"
-kind = "order"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 69.44
-price = 142.95
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [5, 40]
-cycle = { swing = 0.37, ticks = 24, phase = 6 }
-due_in = [12, 30]
-rush_share = 0.1
-rush_due_in = [3, 6]
-rush_premium = 1.25
-late_penalty = 0.05
-cancel_after = 12
-
-[[families]]
-name = "F070"
-group = "G4"
-kind = "stock"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 20.1
-price = 38.72
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [1, 10]
-cycle = { swing = 0.26, ticks = 24, phase = 1 }
-stock_cover = 0
-
-[[families]]
-name = "F071"
-group = "G4"
-kind = "order"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 30.92
-price = 49.74
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [5, 40]
-cycle = { swing = 0.37, ticks = 24, phase = 11 }
-due_in = [12, 30]
-rush_share = 0.1
-rush_due_in = [3, 6]
-rush_premium = 1.25
-late_penalty = 0.05
-cancel_after = 12
-
-[[families]]
-name = "F072"
-group = "G4"
-kind = "order"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 23.42
-price = 49.3
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [5, 40]
-cycle = { swing = 0.3, ticks = 24, phase = 17 }
-due_in = [12, 30]
-rush_share = 0.1
-rush_due_in = [3, 6]
-rush_premium = 1.25
-late_penalty = 0.05
-cancel_after = 12
-
-[[families]]
-name = "F073"
-group = "G4"
-kind = "order"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 64.19
-price = 136.26
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [5, 40]
-cycle = { swing = 0.38, ticks = 24, phase = 13 }
-due_in = [12, 30]
-rush_share = 0.1
-rush_due_in = [3, 6]
-rush_premium = 1.25
-late_penalty = 0.05
-cancel_after = 12
-
-[[families]]
-name = "F074"
-group = "G4"
-kind = "stock"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 79.35
-price = 136.59
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [1, 10]
-cycle = { swing = 0.2, ticks = 24, phase = 15 }
-stock_cover = 0
-
-[[families]]
-name = "F075"
-group = "G4"
-kind = "order"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 55.08
-price = 100.47
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [5, 40]
-cycle = { swing = 0.33, ticks = 24, phase = 22 }
-due_in = [12, 30]
-rush_share = 0.1
-rush_due_in = [3, 6]
-rush_premium = 1.25
-late_penalty = 0.05
-cancel_after = 12
-
-[[families]]
-name = "F076"
-group = "G4"
-kind = "order"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 53.34
-price = 96.07
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [5, 40]
-cycle = { swing = 0.24, ticks = 24, phase = 18 }
-due_in = [12, 30]
-rush_share = 0.1
-rush_due_in = [3, 6]
-rush_premium = 1.25
-late_penalty = 0.05
-cancel_after = 12
-
-[[families]]
-name = "F077"
-group = "G4"
-kind = "stock"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 55.07
-price = 96.64
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [1, 10]
-cycle = { swing = 0.38, ticks = 24, phase = 2 }
-stock_cover = 0
-
-[[families]]
-name = "F078"
-group = "G4"
-kind = "order"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 62.8
-price = 121.39
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [5, 40]
-cycle = { swing = 0.24, ticks = 24, phase = 11 }
-due_in = [12, 30]
-rush_share = 0.1
-rush_due_in = [3, 6]
-rush_premium = 1.25
-late_penalty = 0.05
-cancel_after = 12
-
-[[families]]
-name = "F079"
-group = "G4"
-kind = "order"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 47.98
-price = 103.8
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [5, 40]
-cycle = { swing = 0.24, ticks = 24, phase = 11 }
-due_in = [12, 30]
-rush_share = 0.1
-rush_due_in = [3, 6]
-rush_premium = 1.25
-late_penalty = 0.05
-cancel_after = 12
-
-[[families]]
-name = "F080"
-group = "G4"
-kind = "stock"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 27.99
-price = 60.64
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [1, 10]
-cycle = { swing = 0.27, ticks = 24, phase = 16 }
-stock_cover = 0
-
-[[families]]
-name = "F081"
-group = "G5"
-kind = "order"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 30.52
-price = 51.09
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [5, 40]
-cycle = { swing = 0.36, ticks = 24, phase = 15 }
-due_in = [12, 30]
-rush_share = 0.1
-rush_due_in = [3, 6]
-rush_premium = 1.25
-late_penalty = 0.05
-cancel_after = 12
-
-[[families]]
-name = "F082"
-group = "G5"
-kind = "order"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 20.49
-price = 39.46
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [5, 40]
-cycle = { swing = 0.35, ticks = 24, phase = 11 }
-due_in = [12, 30]
-rush_share = 0.1
-rush_due_in = [3, 6]
-rush_premium = 1.25
-late_penalty = 0.05
-cancel_after = 12
-
-[[families]]
-name = "F083"
-group = "G5"
-kind = "order"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 71.52
-price = 119.21
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [5, 40]
-cycle = { swing = 0.23, ticks = 24, phase = 13 }
-due_in = [12, 30]
-rush_share = 0.1
-rush_due_in = [3, 6]
-rush_premium = 1.25
-late_penalty = 0.05
-cancel_after = 12
-
-[[families]]
-name = "F084"
-group = "G5"
-kind = "stock"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 27.57
-price = 49.64
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [1, 10]
-cycle = { swing = 0.27, ticks = 24, phase = 0 }
-stock_cover = 0
-
-[[families]]
-name = "F085"
-group = "G5"
-kind = "order"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 46.34
-price = 89.03
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [5, 40]
-cycle = { swing = 0.34, ticks = 24, phase = 0 }
-due_in = [12, 30]
-rush_share = 0.1
-rush_due_in = [3, 6]
-rush_premium = 1.25
-late_penalty = 0.05
-cancel_after = 12
-
-[[families]]
-name = "F086"
-group = "G5"
-kind = "order"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 41.63
-price = 88.17
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [5, 40]
-cycle = { swing = 0.35, ticks = 24, phase = 21 }
-due_in = [12, 30]
-rush_share = 0.1
-rush_due_in = [3, 6]
-rush_premium = 1.25
-late_penalty = 0.05
-cancel_after = 12
-
-[[families]]
-name = "F087"
-group = "G5"
-kind = "stock"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 34.57
-price = 59.49
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [1, 10]
-cycle = { swing = 0.21, ticks = 24, phase = 4 }
-stock_cover = 0
-
-[[families]]
-name = "F088"
-group = "G5"
-kind = "order"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 77.86
-price = 165.06
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [5, 40]
-cycle = { swing = 0.23, ticks = 24, phase = 18 }
-due_in = [12, 30]
-rush_share = 0.1
-rush_due_in = [3, 6]
-rush_premium = 1.25
-late_penalty = 0.05
-cancel_after = 12
-
-[[families]]
-name = "F089"
-group = "G5"
-kind = "order"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 71.14
-price = 134.38
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [5, 40]
-cycle = { swing = 0.24, ticks = 24, phase = 5 }
-due_in = [12, 30]
-rush_share = 0.1
-rush_due_in = [3, 6]
-rush_premium = 1.25
-late_penalty = 0.05
-cancel_after = 12
-
-[[families]]
-name = "F090"
-group = "G5"
-kind = "stock"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 61.91
-price = 116.03
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [1, 10]
-cycle = { swing = 0.39, ticks = 24, phase = 17 }
-stock_cover = 0
-
-[[families]]
-name = "F091"
-group = "G5"
-kind = "order"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 35.7
-price = 65.31
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [5, 40]
-cycle = { swing = 0.35, ticks = 24, phase = 11 }
-due_in = [12, 30]
-rush_share = 0.1
-rush_due_in = [3, 6]
-rush_premium = 1.25
-late_penalty = 0.05
-cancel_after = 12
-
-[[families]]
-name = "F092"
-group = "G5"
-kind = "order"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 24.75
-price = 40.54
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [5, 40]
-cycle = { swing = 0.24, ticks = 24, phase = 12 }
-due_in = [12, 30]
-rush_share = 0.1
-rush_due_in = [3, 6]
-rush_premium = 1.25
-late_penalty = 0.05
-cancel_after = 12
-
-[[families]]
-name = "F093"
-group = "G5"
-kind = "order"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 22.92
-price = 37.66
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [5, 40]
-cycle = { swing = 0.36, ticks = 24, phase = 2 }
-due_in = [12, 30]
-rush_share = 0.1
-rush_due_in = [3, 6]
-rush_premium = 1.25
-late_penalty = 0.05
-cancel_after = 12
-
-[[families]]
-name = "F094"
-group = "G5"
-kind = "stock"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 67.51
-price = 147.11
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [1, 10]
-cycle = { swing = 0.34, ticks = 24, phase = 6 }
-stock_cover = 0
-
-[[families]]
-name = "F095"
-group = "G5"
-kind = "order"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 38.41
-price = 77.3
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [5, 40]
-cycle = { swing = 0.35, ticks = 24, phase = 15 }
-due_in = [12, 30]
-rush_share = 0.1
-rush_due_in = [3, 6]
-rush_premium = 1.25
-late_penalty = 0.05
-cancel_after = 12
-
-[[families]]
-name = "F096"
-group = "G5"
-kind = "order"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 31.46
-price = 61.85
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [5, 40]
-cycle = { swing = 0.35, ticks = 24, phase = 0 }
-due_in = [12, 30]
-rush_share = 0.1
-rush_due_in = [3, 6]
-rush_premium = 1.25
-late_penalty = 0.05
-cancel_after = 12
-
-[[families]]
-name = "F097"
-group = "G5"
-kind = "stock"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 75.36
-price = 130.55
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [1, 10]
-cycle = { swing = 0.36, ticks = 24, phase = 7 }
-stock_cover = 0
-
-[[families]]
-name = "F098"
-group = "G5"
-kind = "order"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 74.22
-price = 151.68
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [5, 40]
-cycle = { swing = 0.25, ticks = 24, phase = 6 }
-due_in = [12, 30]
-rush_share = 0.1
-rush_due_in = [3, 6]
-rush_premium = 1.25
-late_penalty = 0.05
-cancel_after = 12
-
-[[families]]
-name = "F099"
-group = "G5"
-kind = "order"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 49.87
-price = 100.58
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [5, 40]
-cycle = { swing = 0.31, ticks = 24, phase = 19 }
-due_in = [12, 30]
-rush_share = 0.1
-rush_due_in = [3, 6]
-rush_premium = 1.25
-late_penalty = 0.05
-cancel_after = 12
-
-[[families]]
-name = "F100"
-group = "G5"
-kind = "stock"
-skus = 50
-top_fraction = 0.2
-top_share = 0.8
-unit_cost = 59.79
-price = 114.43
-holding_cost_per_tick = 0.2
-orders_per_tick = 0.2
-qty = [1, 10]
-cycle = { swing = 0.29, ticks = 24, phase = 8 }
 stock_cover = 0

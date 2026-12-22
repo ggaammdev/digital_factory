@@ -78,7 +78,7 @@ class TestSyntheticOrders(unittest.TestCase):
 
         self.assertLess(seconds, 2.0)
         self.assertGreater(count, 50 * 20 * 0.8)
-        self.assertEqual(len(orders.expected(0, 1)), 100)
+        self.assertEqual(len(orders.expected(0, 1)), 40)
 
 
 class TestCsvOrders(unittest.TestCase):

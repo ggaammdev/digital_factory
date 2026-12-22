@@ -9,18 +9,23 @@ How the shape becomes a plant:
 - Families `F001`… go to groups `G1`… in contiguous blocks of nearly equal
   size, and machines `M01`… the same way, so each group has its share of both.
 - The SKUs are spread evenly over the families; the first families take one
-  more each when they don't divide evenly, so the total is exact.
+  more each when they don't divide evenly, so the total is exact. With
+  `stock_skus`, the families made to stock share that many and the others
+  the rest, so that a plant can keep stock of a few fast sellers.
 - The `stock_families` families made to stock are spread evenly over the
   family numbers (family i is one when `(i+1)·stock // families` steps up),
   so each group has about its share of them. The others are made to order.
-- The plant-wide `orders_per_tick` is shared evenly by the families.
+- The plant-wide `orders_per_tick` is shared evenly by the families. With
+  `stock_order_share`, the families made to stock share that part of it.
 - Each family draws its `unit_cost` (20 to 80), its price (1.6 to 2.2 times
   the unit cost), and its cycle's `swing` (0.2 to 0.4) and `phase` (0 to 23).
   Its other keys take fixed values, as do the machines' keys but `rate`.
 - A group's expected work is the sum over its families of `orders_per_tick ×`
   the mean of `qty`, in units a tick. Each of its machines gets the rate
   `ceil(work / (machines × load))`, at least 1, so expected work is at most
-  `load` of the group's capacity.
+  `load` of the group's capacity. Changeovers and breakdowns come on top of
+  the work: the more families a group makes, the lower `load` must be for
+  its machines to keep up.
 - `starting_cash` is 20 ticks of expected materials cost, and
   `running_cost_per_tick` is `running_cost_share` of the expected revenue per
   tick, at list prices, both rounded to whole dollars.
@@ -77,8 +82,11 @@ class Shape:
     running_cost_share: float = 0.25  # running cost per tick, as a share of expected revenue
     due_in: tuple[int, int] = (12, 30)  # ticks from placing to due, for made-to-order families
     max_probability: float = 0.15  # a machine's chance of breaking down in a tick at 0 health
+    stock_skus: int | None = None  # SKUs of the stock families together; None: as the others'
+    stock_order_share: float | None = None  # share of the orders for them; None: as the others'
 
     def __post_init__(self) -> None:
+        share = self.stock_order_share
         checks = (
             (bool(self.name), "the name must not be empty"),
             (self.groups >= 1, "there must be at least one group"),
@@ -91,16 +99,30 @@ class Shape:
             (self.running_cost_share >= 0, "the running cost share must be zero or more"),
             (1 <= self.due_in[0] <= self.due_in[1], "due_in must be [low, high], 1 <= low <= high"),
             (0 <= self.max_probability <= 1, "the breakdown probability must be 0 to 1"),
+            (self._splits(), "stock SKUs and the stock order share need families of both kinds"),
+            (self._stock_skus_fit(), "every family must have at least one SKU"),
+            (share is None or 0 < share < 1, "the stock order share must be between 0 and 1"),
         )
         for ok, problem in checks:
             if not ok:
                 raise ValueError(f"Shape {self.name!r}: {problem}.")
+
+    def _splits(self) -> bool:
+        """Whether what is set apart for the stock families leaves none of the two kinds out."""
+        apart = self.stock_skus is not None or self.stock_order_share is not None
+        return not apart or 0 < self.stock_families < self.families
+
+    def _stock_skus_fit(self) -> bool:
+        skus, families = self.stock_skus, self.stock_families
+        return skus is None or families <= skus <= self.skus - (self.families - families)
 
     def command(self) -> str:
         """The options of scripts/make_plant_config.py that give this shape."""
         options = []
         for setting in fields(self):
             value = getattr(self, setting.name)
+            if value is None:
+                continue
             values = value if isinstance(value, tuple) else (value,)
             text = " ".join(str(plain_number(v) if isinstance(v, float) else v) for v in values)
             options.append(f"--{setting.name.replace('_', '-')} {text}")
@@ -150,6 +172,7 @@ def _plant(shape: Shape, families: list[dict[str, Any]]) -> dict[str, Any]:
 def _family(shape: Shape, i: int, rng: random.Random) -> dict[str, Any]:
     """Family number i (from 0): its fixed keys, and the numbers it draws."""
     kind = "stock" if _picked(i, shape.stock_families, shape.families) else "order"
+    skus, orders_per_tick = _share(shape, i, kind)
     unit_cost = round(rng.uniform(*UNIT_COST), 2)
     price = round(unit_cost * rng.uniform(*PRICE_FACTOR), 2)
     swing = round(rng.uniform(*SWING), 2)
@@ -159,16 +182,34 @@ def _family(shape: Shape, i: int, rng: random.Random) -> dict[str, Any]:
         "name": f"F{i + 1:03d}",
         "group": _group(_block(i, shape.groups, shape.families)),
         "kind": kind,
-        "skus": shape.skus // shape.families + (1 if i < shape.skus % shape.families else 0),
+        "skus": skus,
         **SKU_SPREAD,
         "unit_cost": unit_cost,
         "price": price,
         "holding_cost_per_tick": HOLDING_COST,
-        "orders_per_tick": round(shape.orders_per_tick / shape.families, 4),
+        "orders_per_tick": round(orders_per_tick, 4),
         "qty": QTY[kind],
         "cycle": {"swing": swing, "ticks": CYCLE_TICKS, "phase": phase},
         **own,
     }
+
+
+def _share(shape: Shape, i: int, kind: str) -> tuple[int, float]:
+    """Family number i's SKUs, and its mean orders a tick."""
+    # How many families of this kind there are, and how many of them come before this one.
+    stock_before = i * shape.stock_families // shape.families
+    count, before = shape.stock_families, stock_before
+    if kind == "order":
+        count, before = shape.families - count, i - stock_before
+
+    skus, orders = _even(shape.skus, shape.families, i), shape.orders_per_tick / shape.families
+    if shape.stock_skus is not None:
+        total = shape.stock_skus if kind == "stock" else shape.skus - shape.stock_skus
+        skus = _even(total, count, before)
+    if shape.stock_order_share is not None:
+        share = shape.stock_order_share if kind == "stock" else 1 - shape.stock_order_share
+        orders = shape.orders_per_tick * share / count
+    return skus, orders
 
 
 def _machines(shape: Shape, families: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -195,6 +236,11 @@ def _units(family: dict[str, Any]) -> float:
     """A family's expected units ordered per tick: its mean arrivals times the mean quantity."""
     low, high = family["qty"]
     return family["orders_per_tick"] * (low + high) / 2
+
+
+def _even(total: int, parts: int, i: int) -> int:
+    """Part i of `total` in `parts` nearly equal parts, the first ones larger: they add up to it."""
+    return total // parts + (1 if i < total % parts else 0)
 
 
 def _group(index: int) -> str:

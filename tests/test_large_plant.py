@@ -36,7 +36,7 @@ class TestLargePlant(unittest.TestCase):
                 counts = {table: conn.execute(sql.format(table)).fetchone()[0] for table in tables}
         self.assertLess(elapsed, 15)
         self.assertEqual((counts["ticks"], counts["decisions"]), (3, 3))
-        self.assertEqual((counts["family_ticks"], counts["machine_ticks"]), (300, 60))
+        self.assertEqual((counts["family_ticks"], counts["machine_ticks"]), (120, 60))
         self.assertGreater(counts["jobs"], 20)
         unassigned = [o.id for o in snapshot.orders if o.job is None and o.placed_at < 3]
         self.assertEqual(unassigned, [])  # only the orders that arrived after the last plan

@@ -5,9 +5,9 @@ settings give the same bytes. The committed plants were written with:
 
     venv/bin/python scripts/make_plant_config.py --name small --skus 20 --families 4 \\
         --stock-families 2 --groups 2 --machines 4 --orders-per-tick 3 --load 0.95
-    venv/bin/python scripts/make_plant_config.py --name large --skus 5000 --families 100 \\
-        --stock-families 30 --groups 5 --machines 20 --orders-per-tick 20 \\
-        --load 0.9 --running-cost-share 0.15
+    venv/bin/python scripts/make_plant_config.py --name large --skus 5000 --families 40 \\
+        --stock-families 10 --groups 5 --machines 20 --orders-per-tick 20 \\
+        --load 0.85 --running-cost-share 0.15 --stock-skus 50 --stock-order-share 0.6
 
 The file goes to `configs/<name>.toml` unless `--out` names another.
 """
@@ -38,6 +38,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     due_in = "ticks from placing to due, made-to-order families"
     add("--due-in", type=int, nargs=2, default=[12, 30], metavar=("LOW", "HIGH"), help=due_in)
     add("--max-probability", type=float, default=0.15, help="breakdown chance at 0 health")
+    stock_skus = "SKUs of the stock families together (default: spread evenly over all families)"
+    add("--stock-skus", type=int, help=stock_skus)
+    share = "share of the orders for the stock families (default: spread evenly over all families)"
+    add("--stock-order-share", type=float, help=share)
     add("--out", type=Path, help="the file to write (default: configs/<name>.toml)")
     return parser.parse_args(argv)
 
