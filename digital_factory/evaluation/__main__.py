@@ -1,11 +1,12 @@
 """python -m digital_factory.evaluation: runs of the benchmark planners and of Claude's review,
-their tick records, and the budget.
+their tick records, the report on them, and the budget.
 
 run --config configs/small.toml --who planners|<planner> --seeds 0-19 --ticks 50
     [--runs-dir runs]
 run --who agent [--planner P] [--model M] --paid [--config ...] [--seeds ...] [--ticks ...]
 shadow [--planner P] [--model M] --paid [--config ...] [--seeds ...] [--ticks ...]
 records --run runs/<folder> [--out FILE]
+report [--runs runs] [--out docs/evaluation.md]
 budget [--settle] [--runs-dir runs]
 
 The two with --paid call the Claude API, which is billed. Without --paid they
@@ -38,6 +39,7 @@ from digital_factory.evaluation.harness import (
     run_planner_run,
 )
 from digital_factory.evaluation.records import json_lines, tick_records
+from digital_factory.evaluation.report import REPORT_PATH, NoRuns, write_report
 from digital_factory.plant.config import (
     DEFAULT_CONFIG_PATH,
     ConfigError,
@@ -86,7 +88,7 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m digital_factory.evaluation",
         description="Run the benchmark planners and Claude's review on the emulated plant, export "
-        "a run's tick records, and show the budget.",
+        "a run's tick records, write the evaluation report, and show the budget.",
     )
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("run", help="run deciders over seeds and print a table")
@@ -108,6 +110,21 @@ def _parser() -> argparse.ArgumentParser:
     )
     records.add_argument(
         "--out", type=Path, metavar="FILE", help="the file to write (default: standard output)"
+    )
+    report = commands.add_parser("report", help="write the evaluation report from the stored runs")
+    report.add_argument(
+        "--runs",
+        type=Path,
+        default=RUNS_DIR,
+        metavar="FOLDER",
+        help="the folder of run folders (default: this repository's runs folder)",
+    )
+    report.add_argument(
+        "--out",
+        type=Path,
+        default=REPORT_PATH,
+        metavar="FILE",
+        help="the file to write (default: this repository's docs/evaluation.md)",
     )
     show = commands.add_parser("budget", help="print what paid runs have spent and the estimates")
     show.add_argument(
@@ -288,6 +305,17 @@ def export_records(args: argparse.Namespace) -> int:
     return 0
 
 
+def export_report(args: argparse.Namespace) -> int:
+    """The `report` command: the evaluation report, from the stored runs alone."""
+    try:
+        runs = write_report(args.runs, args.out)
+    except NoRuns as error:
+        print(error, file=sys.stderr)
+        return 1
+    print(f"Wrote the report on {plural(runs, 'run')} to {args.out}.")
+    return 0
+
+
 def _show_open_run(ledger: Path, settle: bool) -> None:
     """Say what a paid run that isn't in the ledger had spent, after entering it if asked to."""
     if settle and (entry := budget.settle(ledger)) is not None:
@@ -354,7 +382,13 @@ def main(argv: Sequence[str] | None = None) -> None:
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s: %(message)s")
     if _calls_claude(args):
         _prepare_paid_runs()
-    commands = {"run": run, "shadow": run, "records": export_records, "budget": show_budget}
+    commands = {
+        "run": run,
+        "shadow": run,
+        "records": export_records,
+        "report": export_report,
+        "budget": show_budget,
+    }
     try:
         sys.exit(commands[args.command](args))
     except KeyboardInterrupt:
