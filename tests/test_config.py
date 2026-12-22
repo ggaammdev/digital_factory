@@ -3,6 +3,7 @@
 import tempfile
 import time
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 from digital_factory.plant.config import ConfigError, load
@@ -56,6 +57,17 @@ class TestCommittedPlants(unittest.TestCase):
             capacity = sum(m.rate for m in config.machines_of(group.name))
             self.assertLessEqual(work / capacity, 0.95)
             self.assertGreater(work / capacity, 0.7)
+
+    def test_the_plant_with_no_stock_kept_differs_from_the_large_one_in_nothing_else(self):
+        large, no_stock = load(CONFIGS / "large.toml"), load(CONFIGS / "large_no_stock.toml")
+        stock = [family for family in no_stock.families if family.kind == "stock"]
+
+        self.assertEqual([family.stock_cover for family in stock], [0] * 30)
+        families = tuple(
+            replace(family, stock_cover=0) if family.kind == "stock" else family
+            for family in large.families
+        )
+        self.assertEqual(no_stock, replace(large, name="large_no_stock", families=families))
 
 
 class TestConfigErrors(unittest.TestCase):
