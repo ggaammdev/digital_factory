@@ -4,6 +4,7 @@ runs or calls Claude."""
 import contextlib
 import io
 import json
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -41,8 +42,9 @@ def result(config, who, seed, profit, on_time=80.0, fill=60.0):
         "who": who,
         "model": None,
         "planner": who.removeprefix("planner-"),
-        "ticks": 4,
-        "ticks_completed": 4,
+        "paid": False,
+        "ticks": 50,
+        "ticks_completed": 50,
         "complete": True,
         "stop_reason": None,
         "metrics": {
@@ -55,6 +57,7 @@ def result(config, who, seed, profit, on_time=80.0, fill=60.0):
             "changeover_ticks": 3.0,
             "downtime_ticks": 1,
             "repairs": 2,
+            "claude_changes": dict.fromkeys(CHANGE_KINDS, 0),
             "groups": {"G1": {}},
             "machines": machines,
         },
@@ -66,19 +69,16 @@ def result(config, who, seed, profit, on_time=80.0, fill=60.0):
     }
     if who.startswith("planner-"):
         return data
+    data["metrics"]["claude_changes"]["move_job"] = 7
     return data | {
         "model": OPUS,
+        "paid": True,
         "planner": "family_batch",
         "tokens": {"requests": 12, "largest_prompt": 1500},
         "cost": 0.5,
         "failed_turns": 0,
         "driver": "family_batch" if who.startswith("shadow-") else None,
-        "comparison": {
-            "ticks": 4,
-            "unchanged_pct": 25.0,
-            "changes": dict.fromkeys(CHANGE_KINDS, 0) | {"move_job": 7},
-            "refused": 0,
-        },
+        "comparison": {"ticks": 50, "unchanged_pct": 26.0, "refused": 0},
         "commit": "bbbbbbbbbb",
     }
 
@@ -92,6 +92,7 @@ class ReportTest(unittest.TestCase):
         self.store(result("small", "planner-family_batch", 0, 1000.0))
         self.store(result("small", "planner-family_batch", 1, 3000.0))
         self.store(result("small", "planner-first_come", 0, 500.0))
+        self.store(result("small", "planner-first_come", 1, 9000.0))
         self.store(result("large", "planner-family_batch", 0, 10_000.0))
         self.store(result("large_no_stock", "planner-family_batch", 0, 40_000.0, fill=0.0))
 
@@ -104,6 +105,11 @@ class ReportTest(unittest.TestCase):
         write_report(self.runs, self.out)
         return self.out.read_text()
 
+    def assert_in_order(self, text, *parts):
+        places = [text.find(part) for part in parts]
+        self.assertNotIn(-1, places)
+        self.assertEqual(places, sorted(places))
+
     def test_every_section_with_its_numbers_and_commands(self):
         self.store(result("small", AGENT, 0, 1500.0))
         self.store(result("large", f"shadow-{OPUS}-vs-family_batch", 0, 77_777.0))
@@ -111,15 +117,28 @@ class ReportTest(unittest.TestCase):
         for heading in HEADINGS:
             self.assertIn(heading, text)
         self.assertIn("Claude's row is one run: an example, not proof of a gain.", text)
-        self.assertIn("| `family_batch` alone | 0-1 | 2 | $2,000 | $1,000 | $3,000 | 80.0% |", text)
+        self.assert_in_order(  # each table's rows, the highest profit first
+            text,
+            "| `family_batch` with Claude's review | 0 | $1,500 | 80.0% |",
+            "| `family_batch` alone | 0 | $1,000 | 80.0% |",
+            "| `first_come` alone | 0 | $500 | 80.0% |",
+            "| `first_come` alone | 0-1 | 2 | $4,750 | $500 | $9,000 | 80.0% |",
+            "| `family_batch` alone | 0-1 | 2 | $2,000 | $1,000 | $3,000 | 80.0% |",
+        )
+        best = "`first_come` had the highest mean profit ($4,750 a run), ahead of `family_batch`"
+        self.assertIn(best, text)
         self.assertIn("Of those runs, 1 made more than the $1,500", text)
-        self.assertIn("| small | 0 | 7 | 0 | 0 | 0 | 0 | 0 | 25.0% (1 of 4) |", text)
-        self.assertIn(f"| small | `{OPUS}` | 0 | $0.50 | $0.125 | 12 | 1,500 | 0 |", text)
+        self.assertIn("| small | 0 | 7 | 0 | 0 | 0 | 0 | 0 | 26.0% (13 of 50) |", text)
+        self.assertIn(f"| small | `{OPUS}` | 0 | $0.50 | $0.010 | 12 | 1,500 | 0 |", text)
         self.assertIn("git diff aaaaaaa bbbbbbb", text)
-        self.assertIn("Left out: 1 run in shadow mode.", text)
+        self.assertIn(
+            f"in shadow mode, where the planner alone runs the plant: `large__shadow-{OPUS}"
+            "-vs-family_batch`, seed 0.",
+            text,
+        )
         self.assertNotIn("77,777", text)
         command = "--config configs/small.toml --who agent --planner family_batch"
-        self.assertIn(f"{command} --model {OPUS} --seeds 0 --ticks 4 --paid", text)
+        self.assertIn(f"{command} --model {OPUS} --seeds 0 --ticks 50 --paid", text)
 
     def test_a_comparison_says_the_opposite_when_the_numbers_do(self):
         self.store(result("small", AGENT, 0, 1500.0, on_time=90.0, fill=50.0))
@@ -136,25 +155,60 @@ class ReportTest(unittest.TestCase):
         self.assertIn("$600 less profit ($400 against $1,000); better on fill rate", text)
         self.assertIn("worse on on-time delivery (70.0% against 80.0%).", text)
 
+    def test_only_whole_runs_on_the_default_model_are_reported(self):
+        self.store(result("small", AGENT, 0, 1500.0) | {"complete": False})
+        self.store(result("small", "planner-earliest_due", 0, 11_111.0) | {"ticks": 12})
+        haiku = {"model": "claude-haiku-5-5", "who": "agent-claude-haiku-5-5-with-family_batch"}
+        self.store(result("small", AGENT, 0, 22_222.0) | haiku)
+        self.store(result("large", AGENT, 0, 33_333.0) | {"paid": False})
+        text = self.report()
+        self.assertIn(f"- Left out, incomplete: `small__{AGENT}`, seed 0.", text)
+        self.assertIn("not 50 ticks long: `small__planner-earliest_due`, seed 0.", text)
+        self.assertIn(f"another model or planner than the default: `small__{haiku['who']}`", text)
+        self.assertIn(f"by a stand-in for Claude: `large__{AGENT}`, seed 0.", text)
+        self.assertIn("This report has no run of Claude's review on this plant.", text)
+        for profit in ("$1,500", "$11,111", "$22,222", "$33,333"):
+            self.assertNotIn(profit, text)
+
+    def test_planners_on_other_seeds_are_not_compared(self):
+        for seed in (0, 1):
+            self.store(result("small", AGENT, seed, 1500.0))
+        self.store(result("small", "planner-earliest_due", 0, 50.0))
+        text = self.report()
+        self.assertIn("Against `first_come` alone", text)
+        self.assertNotIn("Against `earliest_due` alone", text)
+        self.assertNotIn("had the highest mean profit", text)
+
     def test_the_large_plant_with_no_stock_is_a_row_of_its_table(self):
         self.store(result("large", AGENT, 0, 20_000.0))
         text = self.report()
         self.assertNotIn("The large_no_stock plant", text)
         self.assertIn("| `family_batch` alone, no stock kept | 0 | $40,000 |", text)
-        self.assertIn("4 ticks, more than any other row", text)
+        self.assertIn("50 ticks, more than any other row", text)
+        self.assertNotIn("The likely main reason", text)  # on-time delivery is the same
         self.assertIn("It turned away every stock customer: its fill rate was 0.0%.", text)
-        self.assertIn("Claude's review was not run with this setting.", text)
+        self.assertIn("This report has no run of Claude's review with this setting.", text)
+        row = result("large_no_stock", "planner-family_batch", 0, 40_000.0, on_time=95.0, fill=0.0)
+        self.store(row)
+        reason = "ship on time: 95.0%, against 80.0% for `family_batch` alone."
+        self.assertIn(reason, self.report())
         self.store(result("large_no_stock", "planner-family_batch", 0, 5000.0, fill=20.0))
         text = self.report()
         self.assertNotIn("more than any other row", text)
         self.assertNotIn("turned away every", text)
+        self.assertNotIn("rules help", text)
+        for folder in self.runs.glob("large__*"):
+            shutil.rmtree(folder)
+        text = self.report()
+        self.assertIn("the only row of the plant's table", text)
+        self.assertNotIn("rules help", text)
 
     def test_with_no_run_on_claude(self):
         text = self.report()
         for heading in HEADINGS:
             self.assertIn(heading, text)
-        self.assertIn("Claude's review was not run on this plant.", text)
-        self.assertIn("No run on Claude is stored.", text)
+        self.assertIn("This report has no run of Claude's review on this plant.", text)
+        self.assertIn("This report has no run on Claude.", text)
         self.assertNotIn("--who agent", text)
 
     def test_the_command_writes_the_same_bytes_twice_and_needs_a_run(self):
@@ -164,6 +218,7 @@ class ReportTest(unittest.TestCase):
             self.assertEqual(self.command(self.runs), 0)
             written.append(self.out.read_bytes())
         self.assertEqual(*written)
+        self.assertIn("No stored run is left out.", self.out.read_text())
         with self.assertRaises(NoRuns):
             write_report(self.runs / "none", self.out)
         self.assertEqual(self.command(self.runs / "none"), 1)

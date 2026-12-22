@@ -81,6 +81,7 @@ from digital_factory.policies.base import Planner, PlannerSettings
 RUNS_DIR = budget.LEDGER_PATH.parent
 RESULT_FILE = "result.json"
 DB_FILE = "plant.db"
+DEFAULT_TICKS = 50  # how long a run is unless asked otherwise, and every run the report takes
 # Where git is asked which commit is measured: the repository of this package.
 PACKAGE_DIR = Path(__file__).resolve().parent
 # What a stored result must share with the run asked for, for the run to be skipped.

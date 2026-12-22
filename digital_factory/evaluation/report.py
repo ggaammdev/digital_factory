@@ -7,11 +7,14 @@ Every number, date, commit, seed and model in the report comes from those
 files, and so does every sentence that compares two deciders, so the report
 changes when the runs do. The same runs give the same bytes.
 
-A `Group` is one decider's runs on one plant config: a planner alone, or a
-planner with Claude's review in closed-loop control. It is one row of a
-plant's table. The runs on a config named `<plant>_no_stock` are rows of
-`<plant>`'s table, since only the stock kept differs. Runs in shadow mode
-are left out, and the report says how many: their metrics are the planner's.
+Only runs that can be compared are reported: complete ones of the harness's
+default length, and of Claude's review only paid ones in closed-loop control,
+on the default model and planner. The report names the runs it leaves out.
+
+A `Group` is one decider's runs on one plant config: a planner alone, or the
+default planner with Claude's review. It is one row of a plant's table. The
+runs on a config named `<plant>_no_stock` are rows of `<plant>`'s table, since
+only the stock kept differs.
 """
 
 import json
@@ -23,7 +26,7 @@ from statistics import mean
 from typing import Any
 
 from digital_factory.agent.control import DEFAULT_MODEL
-from digital_factory.evaluation.harness import RESULT_FILE, RUNS_DIR
+from digital_factory.evaluation.harness import DEFAULT_TICKS, RESULT_FILE, RUNS_DIR
 from digital_factory.plant.config import names, plural
 from digital_factory.policies.planners import DEFAULT_PLANNER, PLANNERS
 
@@ -37,11 +40,12 @@ NO_STOCK = "_no_stock"  # how the name of a plant's config with no stock kept en
 ADVICE_TRIED_ON = frozenset(range(14)) | frozenset(range(20, 180))
 
 PLANNER_WORDS = {
-    "first_come": "puts a new job at the end of the queue: first come, first served.",
-    "earliest_due": "puts a new job ahead of the queued jobs that are due later, whatever "
-    "resetting the machine costs.",
+    "first_come": "takes the machine with the least queued work and puts the job at the end of its "
+    "queue: first come, first served.",
+    "earliest_due": "takes the same machine, but puts the job ahead of the queued jobs that are "
+    "due later, whatever resetting the machine costs.",
     "family_batch": "prefers a machine that has a job of the same product family due at about the "
-    "same time and puts the new job right after it, which saves resetting the machine. If there is "
+    "same time and puts the job right after it, which saves resetting the machine. If there is "
     "none, it does as `earliest_due`.",
 }
 # Each kind of change Claude can make: the head of its column, and what doing it is called.
@@ -55,7 +59,7 @@ CHANGE_WORDS = {
 
 
 class NoRuns(ValueError):
-    """The runs folder holds no finished run to report."""
+    """The runs folder holds no run to report."""
 
 
 # Formats -------------------------------------------------------------------
@@ -148,28 +152,34 @@ class Run:
         return self.result["config"]
 
     @property
-    def plant(self) -> str:
-        """The plant whose table the run is in."""
-        return self.config.removesuffix(NO_STOCK)
-
-    @property
     def reviewed(self) -> bool:
         """Whether Claude reviewed the planner's schedule."""
         return self.result["model"] is not None
 
     @property
-    def start(self) -> tuple[int, int]:
-        """The seed and the ticks: runs that share them (and the plant) faced the same orders."""
-        return self.result["seed"], self.result["ticks"]
+    def seed(self) -> int:
+        return self.result["seed"]
 
     @property
     def metrics(self) -> Mapping[str, Any]:
         return self.result["metrics"]
 
     @property
-    def cost_per_tick(self) -> float:
-        turns = self.result["ticks_completed"] + self.result["failed_turns"]
-        return self.result["cost"] / max(turns, 1)
+    def left_out(self) -> str | None:
+        """Why the run can't be compared with the others, or None if it is reported."""
+        result = self.result
+        if result.get("driver") is not None:
+            return "in shadow mode, where the planner alone runs the plant"
+        if not result["complete"]:
+            return "incomplete"
+        if result["ticks"] != DEFAULT_TICKS:
+            return f"not {DEFAULT_TICKS} ticks long"
+        if self.reviewed and not result["paid"]:
+            return "by a stand-in for Claude"
+        wanted = (DEFAULT_MODEL, DEFAULT_PLANNER)
+        if self.reviewed and (result["model"], result["planner"]) != wanted:
+            return "on another model or planner than the default"
+        return None
 
 
 @dataclass(frozen=True)
@@ -191,24 +201,21 @@ class Group:
         return self.first.reviewed
 
     @property
+    def config(self) -> str:
+        return self.first.config
+
+    @property
     def no_stock(self) -> bool:
-        return self.first.config.endswith(NO_STOCK)
+        return self.config.endswith(NO_STOCK)
 
     @property
     def label(self) -> str:
-        model = self.first.result["model"]
-        who = "alone" if model is None else "with Claude's review"
-        if model not in (None, DEFAULT_MODEL):
-            who += f" ({model})"
+        who = "with Claude's review" if self.reviewed else "alone"
         return f"{code(self.planner)} {who}" + (", no stock kept" if self.no_stock else "")
 
     @property
     def seeds(self) -> list[int]:
-        return sorted({run.start[0] for run in self.runs})
-
-    @property
-    def starts(self) -> set[tuple[int, int]]:
-        return {run.start for run in self.runs}
+        return [run.seed for run in self.runs]
 
     @property
     def profits(self) -> list[float]:
@@ -223,11 +230,10 @@ class Group:
         known = [run.metrics[key] for run in self.runs if run.metrics[key] is not None]
         return mean(known) if known else None
 
-    def on(self, starts: Iterable[tuple[int, int]]) -> "Group | None":
-        """The runs with these seeds and ticks only, or None if there are none."""
-        wanted = set(starts)
-        runs = tuple(run for run in self.runs if run.start in wanted)
-        return Group(runs) if runs else None
+    def on(self, seeds: Sequence[int]) -> "Group | None":
+        """The runs on these seeds, or None if there isn't one on each."""
+        runs = tuple(run for run in self.runs if run.seed in seeds)
+        return Group(runs) if len(runs) == len(seeds) else None
 
 
 @dataclass(frozen=True)
@@ -255,43 +261,23 @@ class PlantRuns:
         """The planners alone, with no stock kept."""
         return [g for g in self.groups if not g.reviewed and g.no_stock]
 
-    def same_orders(self) -> list[Group]:
-        """The groups on the seeds Claude ran on, the highest mean profit first."""
-        starts = {start for group in self.reviews for start in group.starts}
-        return by_profit(found for group in self.groups if (found := group.on(starts)))
+    def alone(self, planner: str, no_stock: bool) -> Group | None:
+        """The row of this planner alone, with no stock kept or not."""
+        rows = self.no_stock if no_stock else self.planners
+        return next((group for group in rows if group.planner == planner), None)
 
-
-def ticks_named(runs: Iterable[Run]) -> str:
-    """'50 ticks', or '12 and 50 ticks' if the runs differ."""
-    return names(str(ticks) for ticks in sorted({run.start[1] for run in runs})) + " ticks"
+    def same_orders(self, review: Group) -> list[Group]:
+        """The groups with a run on each of the review's seeds, on those: by mean profit."""
+        return by_profit(found for group in self.groups if (found := group.on(review.seeds)))
 
 
 def by_profit(groups: Iterable[Group]) -> list[Group]:
-    return sorted(groups, key=lambda g: (-g.profit, g.first.config, g.first.result["who"]))
+    """The highest mean profit first."""
+    return sorted(groups, key=lambda g: (-g.profit, g.config, g.first.result["who"]))
 
 
-@dataclass(frozen=True)
-class Runs:
-    """What a runs folder holds, but for the runs in shadow mode, which are only counted."""
-
-    runs: tuple[Run, ...]
-    shadow: int
-
-    def plants(self) -> list[PlantRuns]:
-        """The plants, the one with the fewest machines first."""
-        deciders: dict[tuple[str, str], list[Run]] = {}
-        for run in self.runs:
-            deciders.setdefault((run.config, run.result["who"]), []).append(run)
-        groups = by_profit(Group(tuple(runs)) for runs in deciders.values())
-        plants = [
-            PlantRuns(name, tuple(group for group in groups if group.first.plant == name))
-            for name in {run.plant for run in self.runs}
-        ]
-        return sorted(plants, key=lambda p: (len(p.runs[0].metrics["machines"]), p.name))
-
-
-def load_runs(runs_dir: Path = RUNS_DIR) -> Runs:
-    """The finished runs in `runs_dir`, by plant config, decider and seed.
+def load_runs(runs_dir: Path = RUNS_DIR) -> tuple[list[Run], list[Run]]:
+    """The runs in `runs_dir` to report, and those left out, by plant config, decider and seed.
 
     Raises NoRuns if there is none to report.
     """
@@ -299,11 +285,27 @@ def load_runs(runs_dir: Path = RUNS_DIR) -> Runs:
         Run(path.parent.name, json.loads(path.read_text(encoding="utf-8")))
         for path in runs_dir.glob(f"*/{RESULT_FILE}")
     ]
-    runs = [run for run in found if run.result.get("driver") is None]
+    found.sort(key=lambda run: (run.config, run.result["who"], run.seed))
+    runs = [run for run in found if run.left_out is None]
     if not runs:
-        raise NoRuns(f"No {RESULT_FILE} to report in any folder of {runs_dir}: do some runs first.")
-    runs.sort(key=lambda run: (run.config, run.result["who"], run.start))
-    return Runs(tuple(runs), shadow=len(found) - len(runs))
+        raise NoRuns(f"No complete run of {DEFAULT_TICKS} ticks to report in {runs_dir}.")
+    return runs, [run for run in found if run.left_out is not None]
+
+
+def by_decider(runs: Iterable[Run]) -> list[Group]:
+    deciders: dict[tuple[str, str], list[Run]] = {}
+    for run in runs:
+        deciders.setdefault((run.config, run.result["who"]), []).append(run)
+    return [Group(tuple(its_runs)) for its_runs in deciders.values()]
+
+
+def by_plant(runs: Iterable[Run]) -> list[PlantRuns]:
+    """The plants, the one with the fewest machines first."""
+    found: dict[str, list[Group]] = {}
+    for group in by_profit(by_decider(runs)):
+        found.setdefault(group.config.removesuffix(NO_STOCK), []).append(group)
+    plants = [PlantRuns(name, tuple(groups)) for name, groups in found.items()]
+    return sorted(plants, key=lambda p: (len(p.runs[0].metrics["machines"]), p.name))
 
 
 def write_report(runs_dir: Path = RUNS_DIR, out: Path = REPORT_PATH) -> int:
@@ -311,25 +313,25 @@ def write_report(runs_dir: Path = RUNS_DIR, out: Path = REPORT_PATH) -> int:
 
     Raises NoRuns if there is none to report.
     """
-    found = load_runs(runs_dir)
+    runs, left_out = load_runs(runs_dir)
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(render(found), encoding="utf-8", newline="\n")
-    return len(found.runs)
+    out.write_text(render(by_plant(runs), left_out), encoding="utf-8", newline="\n")
+    return len(runs)
 
 
-def render(found: Runs) -> str:
+def render(plants: Sequence[PlantRuns], left_out: Sequence[Run]) -> str:
     """The report, in Markdown."""
-    plants = found.plants()
-    sections = [("What was measured", measured(found, plants))]
+    reviews = reviewed_runs(plants)
+    sections = [("What was measured", measured(plants) + selection(left_out) + EXPLAINED)]
     sections += [(f"The {plant.name} plant", plant_section(plant)) for plant in plants]
     sections += [
-        ("What Claude changed", changes(reviewed_runs(plants))),
+        ("What Claude changed", changes(reviews)),
         ("Shadow mode", shadow_mode(plants[0])),
-        ("Cost", cost(reviewed_runs(plants))),
-        ("Limits", limits(found, plants)),
+        ("Cost", cost(reviews)),
+        ("Limits", limits(plants)),
         ("How to reproduce", reproduce(plants)),
     ]
-    lines = intro(found, plants) + in_short(plants)
+    lines = intro(plants) + in_short(plants)
     for position, (title, body) in enumerate(sections, 1):
         lines += [f"## {position}. {title}", "", *body]
     return "\n".join(lines).strip() + "\n"
@@ -343,25 +345,23 @@ def reviewed_runs(plants: Sequence[PlantRuns]) -> list[Run]:
 # The opening ---------------------------------------------------------------
 
 
-def intro(found: Runs, plants: Sequence[PlantRuns]) -> list[str]:
-    models = sorted({run.result["model"] for run in reviewed_runs(plants)})
-    claude = f"Claude, an AI model ({names(map(code, models))})," if models else "Claude"
+def intro(plants: Sequence[PlantRuns]) -> list[str]:
+    count = sum(len(plant.runs) for plant in plants)
     return [
         "# Evaluation report",
         "",
         "This report measures Digital Factory's control logic on an emulated plant: a factory that "
         "exists only in software and works through its customers' orders. Time moves in ticks of "
         "about an hour. Each tick a planner, which is ordinary code, schedules the orders on the "
-        f"machines; then {claude} can review that schedule and change it. The report compares the "
-        f"planners working alone with Claude's review of a planner's schedule. The default planner "
-        f"is {code(DEFAULT_PLANNER)}.",
+        f"machines; then Claude, an AI model ({code(DEFAULT_MODEL)}), can review that schedule and "
+        "change it. The report compares the planners working alone with Claude's review of a "
+        f"planner's schedule. The default planner is {code(DEFAULT_PLANNER)}.",
         "",
         "A run has a seed, a number that fixes its luck: which orders arrive when, and the chance "
         "events that break down worn machines. Runs on the same seed face the same orders.",
         "",
-        f"`{COMMAND} report` writes this report from the stored results of "
-        f"{plural(len(found.runs), 'run')}, and from nothing else. The same runs give the same "
-        "report.",
+        f"`{COMMAND} report` writes this report from the stored results of {plural(count, 'run')}, "
+        "and from nothing else. The same runs give the same report.",
         "",
     ]
 
@@ -369,13 +369,13 @@ def intro(found: Runs, plants: Sequence[PlantRuns]) -> list[str]:
 def in_short(plants: Sequence[PlantRuns]) -> list[str]:
     reviews = [(plant, review) for plant in plants for review in plant.reviews]
     lines = [
-        f"- **Claude's review on the {plant.name} plant:** {headline(review, plant)}"
+        f"- **Claude's review on the {review.config} plant:** {headline(review, plant)}"
         for plant, review in reviews
     ]
     lines += [
-        f"- **The planners alone on the {plant.name} plant:** {ranking(plant.planners)}"
+        f"- **The planners alone on the {plant.name} plant:** {ranked}"
         for plant in plants
-        if len(plant.planners) > 1
+        if (ranked := ranking(plant.planners))
     ]
     lines += [
         f"- **The {plant.name} plant with no stock kept for the products sold from stock:** "
@@ -384,8 +384,9 @@ def in_short(plants: Sequence[PlantRuns]) -> list[str]:
         for row in plant.no_stock
     ]
     costs = [
-        f"${mean(run.cost_per_tick for run in review.runs):.3f} a tick on the {plant.name} plant"
-        for plant, review in reviews
+        f"${mean(run.result['cost'] for run in review.runs) / DEFAULT_TICKS:.3f} a tick on the "
+        f"{review.config} plant"
+        for _, review in reviews
     ]
     if costs:
         lines.append(f"- **Cost:** Claude's review cost {names(costs)}. The planners cost nothing.")
@@ -395,11 +396,10 @@ def in_short(plants: Sequence[PlantRuns]) -> list[str]:
 def headline(review: Group, plant: PlantRuns) -> str:
     """What the review made against its planner alone, on the same orders."""
     text = f"{review.label} made {money(review.profit)} on {seeds_named(review.seeds)}"
-    alone = own_planner(review, plant)
-    same = alone.on(review.starts) if alone is not None else None
-    if same is not None and same.starts == review.starts:
-        text += f", against {money(same.profit)} for {same.label} on the same orders"
-        text += f" ({gap_words(review.profit - same.profit)})"
+    alone = plant.alone(review.planner, review.no_stock)
+    if alone is not None and (alone := alone.on(review.seeds)) is not None:
+        text += f", against {money(alone.profit)} for {alone.label} on the same orders"
+        text += f" ({gap_words(review.profit - alone.profit)})"
     return f"{text}. That is {how_many(review)}."
 
 
@@ -408,13 +408,6 @@ def how_many(review: Group) -> str:
     if len(review.runs) == 1:
         return "one run: an example, not proof of a gain"
     return f"the mean of {len(review.runs)} runs: examples, not proof of a gain"
-
-
-def own_planner(review: Group, plant: PlantRuns) -> Group | None:
-    """The review's planner alone, on the same config."""
-    who = (review.first.config, review.planner)
-    alone = [g for g in plant.groups if not g.reviewed and (g.first.config, g.planner) == who]
-    return alone[0] if alone else None
 
 
 def gap_words(gap: float) -> str:
@@ -427,24 +420,18 @@ def gap_words(gap: float) -> str:
 # What was measured ---------------------------------------------------------
 
 
-def measured(found: Runs, plants: Sequence[PlantRuns]) -> list[str]:
-    configs: dict[str, list[Group]] = {}
+def measured(plants: Sequence[PlantRuns]) -> list[str]:
+    rows = []
     for plant in plants:
-        for group in sorted(plant.groups, key=lambda g: (g.first.config, g.planner)):
-            configs.setdefault(group.first.config, []).append(group)
-    rows = [
-        [
-            code(config_path(config)),
-            ran(group for group in groups if not group.reviewed),
-            ran(group for group in groups if group.reviewed),
-            ticks_named(run for group in groups for run in group.runs),
-        ]
-        for config, groups in configs.items()
-    ]
+        groups = sorted(plant.groups, key=lambda group: group.planner)
+        for config in sorted({group.config for group in groups}):
+            alone, reviewed = (
+                ran(g for g in groups if g.config == config and g.reviewed == by_claude)
+                for by_claude in (False, True)
+            )
+            rows.append([code(config_path(config)), alone, reviewed, f"{DEFAULT_TICKS} ticks"])
     head = ("Plant config", "Planners alone", "Claude's review", "Length of a run")
-    lines = table(head, rows, left=4)
-    lines += provenance(found, reviewed_runs(plants)) + incomplete(found)
-    return lines + DECIDERS + GLOSSARY
+    return table(head, rows, left=4) + provenance(plants)
 
 
 def ran(groups: Iterable[Group]) -> str:
@@ -452,19 +439,20 @@ def ran(groups: Iterable[Group]) -> str:
     by_seeds: dict[str, list[str]] = {}
     for group in groups:
         by_seeds.setdefault(seeds_named(group.seeds), []).append(code(group.planner))
-    return "; ".join(f"{names(who)}, {seeds}" for seeds, who in by_seeds.items()) or "not run"
+    return "; ".join(f"{names(who)}, {seeds}" for seeds, who in by_seeds.items()) or "none"
 
 
-def provenance(found: Runs, reviews: Sequence[Run]) -> list[str]:
+def provenance(plants: Sequence[PlantRuns]) -> list[str]:
     """When each kind of run was done, and on which commit."""
-    alone = [run for run in found.runs if not run.reviewed]
+    every = [run for plant in plants for run in plant.runs]
+    alone, reviews = [run for run in every if not run.reviewed], reviewed_runs(plants)
     rows = [
         [kind, str(len(runs)), commits(runs), finished(runs)]
         for kind, runs in (("Planners alone", alone), ("Claude's review", reviews))
         if runs
     ]
     lines = table(("Kind of run", "Runs", "Commit measured", "Finished (UTC)"), rows, left=4)
-    pair = sorted({run.result["commit"] or "" for run in found.runs})
+    pair = sorted({run.result["commit"] or "" for run in every})
     if len(pair) == 2 and all(pair):
         lines += [
             "A commit names an exact version of the code. This command shows what changed in the "
@@ -478,13 +466,13 @@ def provenance(found: Runs, reviews: Sequence[Run]) -> list[str]:
 
 def commits(runs: Iterable[Run]) -> str:
     """The commits the runs measured, and whether the code had other changes too."""
-    found = {(run.result["commit"], bool(run.result["uncommitted_changes"])) for run in runs}
-    return ", ".join(
-        sorted(
-            code(commit or "not recorded") + (" with uncommitted changes" if changed else "")
-            for commit, changed in found
-        )
-    )
+    changed = " with uncommitted changes"
+    found = {
+        code(result["commit"] or "not recorded")
+        + (changed if result["uncommitted_changes"] else "")
+        for result in (run.result for run in runs)
+    }
+    return ", ".join(sorted(found))
 
 
 def finished(runs: Iterable[Run]) -> str:
@@ -494,31 +482,36 @@ def finished(runs: Iterable[Run]) -> str:
     return first if first == last else f"{first} to {last}"
 
 
-def incomplete(found: Runs) -> list[str]:
-    """The runs that stopped early or whose history has gaps, and the runs left out."""
-    stopped = [
-        f"Incomplete: {code(run.folder)}, {run.result['ticks_completed']} of "
-        f"{plural(run.result['ticks'], 'tick')}: {run.result['stop_reason']}."
-        for run in found.runs
-        if not run.result["complete"]
+def selection(left_out: Sequence[Run]) -> list[str]:
+    """Which runs are reported, and the stored ones that aren't, by the reason."""
+    lines = [
+        f"Only complete runs of {DEFAULT_TICKS} ticks are reported, and of Claude's review only "
+        f"those on {code(DEFAULT_MODEL)} and {code(DEFAULT_PLANNER)}."
+        + ("" if left_out else " No stored run is left out."),
+        "",
     ]
-    shadow = [f"Left out: {plural(found.shadow, 'run')} in shadow mode."] if found.shadow else []
-    return [" ".join((stopped or ["Every run is complete."]) + shadow), ""]
+    for reason in sorted({run.left_out for run in left_out}):
+        groups = by_decider(run for run in left_out if run.left_out == reason)
+        found = [
+            f"{code(g.first.folder.rpartition('__')[0])}, {seeds_named(g.seeds)}" for g in groups
+        ]
+        lines.append(f"- Left out, {reason}: {'; '.join(found)}.")
+    return [*lines, ""] if left_out else lines
 
 
-DECIDERS = [
+EXPLAINED = [
     "**Who decides.** Every planner turns new orders into jobs, gives each job to a machine that "
     "can make it, makes stock ahead for the products sold from stock, and repairs machines that "
-    "are broken, or worn and idle. They differ in where a new job goes in a machine's queue:",
+    "are broken, or worn and idle. They differ in which machine gets a new job and where in its "
+    "queue it goes:",
     "",
     *(f"- {code(name)} {words}" for name, words in PLANNER_WORDS.items()),
     "",
     "**Claude's review** comes after the planner, every tick, and its changes are applied: this is "
     "closed-loop control. Claude reads a short overview of the plant and looks up what it wants to "
-    "know. If its turn fails, the planner's schedule stands for that tick.",
+    "know. If its turn fails, the planner's schedule stands for that tick, with any change Claude "
+    "made before the failure.",
     "",
-]
-GLOSSARY = [
     "**The measures.** Some products are made to order and have a due time. The others are sold "
     "from stock, to customers who want them at once.",
     "",
@@ -554,15 +547,14 @@ GLOSSARY = [
 def plant_section(plant: PlantRuns) -> list[str]:
     heads = [measure.head for measure in MEASURES]
     first = " ".join(f"Claude's row is {how_many(review)}." for review in plant.reviews)
-    lines = [first or "Claude's review was not run on this plant.", "", plant_words(plant), ""]
-    if plant.reviews:
-        same = plant.same_orders()
-        seeds = seeds_named(seed for review in plant.reviews for seed in review.seeds)
+    first = first or "This report has no run of Claude's review on this plant."
+    lines = [first, "", plant_words(plant), ""]
+    for review in plant.reviews:
+        same = plant.same_orders(review)
         rows = [[g.label, seed_ranges(g.seeds), money(g.profit), *shown(g)] for g in same]
-        lines += [f"**On {seeds}**, where every row faced the same orders:", ""]
+        lines += [f"**On {seeds_named(review.seeds)}**, where every row faced the same orders:", ""]
         lines += table(("Who decides", "Seeds", "Profit", *heads), rows)
-        for review in plant.reviews:
-            lines += comparisons(review, same)
+        lines += comparisons(review, same)
     rows = [
         [
             *(g.label, seed_ranges(g.seeds), str(len(g.runs))),
@@ -575,8 +567,8 @@ def plant_section(plant: PlantRuns) -> list[str]:
     lines += ["**Over all the seeds run:**", "", *table(head, rows)]
     for review in plant.reviews:
         lines += spread(review, plant)
-    if len(plant.planners) > 1:
-        lines += [f"Of the planners alone, {ranking(plant.planners)}", ""]
+    if ranked := ranking(plant.planners):
+        lines += [f"Of the planners alone, {ranked}", ""]
     for row in plant.no_stock:
         lines += no_stock(row, plant)
     return lines
@@ -598,13 +590,10 @@ def plant_words(plant: PlantRuns) -> str:
 
 
 def comparisons(review: Group, rows: Sequence[Group]) -> list[str]:
-    """The review against each row with a planner alone, on the orders both had."""
-    lines = [f"How {review.label} did against each planner alone, on the same orders:", ""]
-    for row in rows:
-        ours, theirs = review.on(row.starts), row.on(review.starts)
-        if not row.reviewed and ours is not None and theirs is not None:
-            lines.append(f"- Against {row.label}: {against(ours, theirs)}")
-    return [*lines, ""] if len(lines) > 2 else []
+    """The review against each row with a planner alone, on the same orders."""
+    lines = [f"- Against {g.label}: {against(review, g)}" for g in rows if not g.reviewed]
+    head = f"How {review.label} did against each planner alone, on the same orders:"
+    return [head, "", *lines, ""] if lines else []
 
 
 def against(ours: Group, theirs: Group) -> str:
@@ -627,7 +616,7 @@ def against(ours: Group, theirs: Group) -> str:
 
 def spread(review: Group, plant: PlantRuns) -> list[str]:
     """Where the review's profit lies among all the runs of its planner alone."""
-    alone = own_planner(review, plant)
+    alone = plant.alone(review.planner, review.no_stock)
     if alone is None or len(alone.runs) == 1:
         return []
     above = sum(profit > review.profit for profit in alone.profits)
@@ -640,51 +629,65 @@ def spread(review: Group, plant: PlantRuns) -> list[str]:
 
 
 def ranking(planners: Sequence[Group]) -> str:
-    """The planners by their mean profit, which is how they come."""
-    best, *others = planners
-    behind = names(f"{code(g.planner)} ({money(g.profit)})" for g in others)
-    return (
-        f"{code(best.planner)} had the highest mean profit ({money(best.profit)} a run), ahead of "
-        f"{behind}."
-    )
+    """Which of the planners, which come by mean profit, made the most; '' if they can't be
+    ranked: there is only one, or they ran on different seeds."""
+    if len(planners) < 2 or any(group.seeds != planners[0].seeds for group in planners):
+        return ""
+    most = money(planners[0].profit)
+    best = names(code(group.planner) for group in planners if money(group.profit) == most)
+    others = [f"{code(g.planner)} ({money(g.profit)})" for g in planners if money(g.profit) != most]
+    ahead = f", ahead of {names(others)}" if others else ""
+    return f"{best} had the highest mean profit ({most} a run){ahead}."
 
 
 def no_stock(row: Group, plant: PlantRuns) -> list[str]:
     """What the row with no stock kept shows, over all its seeds and on Claude's."""
     text = (
         "**No stock kept.** One row has one setting changed: no stock is kept for the stock "
-        f"families, which are the products sold from stock ({code(config_path(row.first.config))}, "
+        f"families, which are the products sold from stock ({code(config_path(row.config))}, "
         f"otherwise the same plant). With it, {no_stock_words(row, plant)}"
     )
-    same = plant.same_orders()
-    ours = next((group for group in same if group.label == row.label), None)
-    if ours is not None:
-        text += f" On {seeds_named(ours.seeds)} it made {money(ours.profit)}, {rank(ours, same)}."
-    lines = [text, ""]
-    if plant.groups[0] is row:
-        lines += [
-            "Two of the emulated plant's rules favour that setting. Stock is paid for when it is "
-            "made and counts for nothing when the run ends. And a customer turned away costs only "
-            "that sale: the same orders arrive however well customers are served.",
-            "",
-        ]
-    return lines
+    for review in plant.reviews:
+        if (ours := row.on(review.seeds)) is not None:
+            place = rank(ours, plant.same_orders(review))
+            text += f" On {seeds_named(ours.seeds)} it made {money(ours.profit)}, {place}."
+    won = all(group is row or group.profit < row.profit for group in plant.groups)
+    return [text, "", *(why_no_stock(row, plant) if won and len(plant.groups) > 1 else [])]
+
+
+def why_no_stock(row: Group, plant: PlantRuns) -> list[str]:
+    """Why keeping no stock may have made the most, with on-time delivery if that rose."""
+    text = "Two of the emulated plant's rules help this setting:"
+    stocked = plant.alone(row.planner, no_stock=False)
+    ours, theirs = (g.mean_of("on_time_delivery_pct") or 0 if g else 0 for g in (row, stocked))
+    if stocked is not None and stocked.seeds == row.seeds and round(ours, 1) > round(theirs, 1):
+        text = (
+            "The likely main reason is that no machine time goes to making stock, so more "
+            f"made-to-order orders ship on time: {pct(ours)}, against {pct(theirs)} for "
+            f"{stocked.label}. Two of the emulated plant's rules help too:"
+        )
+    return [
+        f"{text} stock left at the end of a run counts for nothing, and a customer turned away "
+        "costs only that sale, never a later one. This is an explanation that fits the figures, "
+        "not something the runs prove.",
+        "",
+    ]
 
 
 def no_stock_words(row: Group, plant: PlantRuns) -> str:
     """Whether the row made the most profit, whom it turned away, and whether Claude reviewed."""
     text = f"{code(row.planner)} alone made {money(row.profit)} a run over "
-    text += f"{ticks_named(row.runs)}, {rank(row, plant.groups)}. "
+    text += f"{DEFAULT_TICKS} ticks, {rank(row, plant.groups)}. "
     fill = row.mean_of("fill_rate_pct")
     text += "It turned away every stock customer: its" if fill == 0 else "Its"
     text += f" fill rate was {pct(fill)}."
     if not any(review.no_stock for review in plant.reviews):
-        text += " Claude's review was not run with this setting."
+        text += " This report has no run of Claude's review with this setting."
     return text
 
 
 def rank(row: Group, rows: Sequence[Group]) -> str:
-    """Whether `row` made more than every other of `rows`, which come by profit."""
+    """How `row` did among `rows`, which come by mean profit."""
     others = [group for group in rows if group.label != row.label]
     if not others:
         return "the only row of the plant's table"
@@ -694,22 +697,25 @@ def rank(row: Group, rows: Sequence[Group]) -> str:
     return f"not more than every other row of the plant's table (the best is {best})"
 
 
-# What Claude changed, and shadow mode --------------------------------------
+# What Claude changed, shadow mode and cost --------------------------------
 
 
 def changes(reviews: Sequence[Run]) -> list[str]:
     if not reviews:
-        return ["No run on Claude is stored.", ""]
-    rows, used = [], set()
+        return ["This report has no run on Claude.", ""]
+    rows = []
     for run in reviews:
         found = run.result["comparison"]
         share, ticks = found["unchanged_pct"], found["ticks"]
-        still = "-" if share is None else f"{pct(share)} ({round(share * ticks / 100)} of {ticks})"
-        counts = [found["changes"][kind] for kind in CHANGE_WORDS]
-        used |= {kind for kind in CHANGE_WORDS if found["changes"][kind]}
-        rows.append([run.plant, *map(str, (run.start[0], *counts, found["refused"])), still])
+        still = f"{pct(share)} ({round(share * ticks / 100)} of {ticks})"
+        counts = [str(run.metrics["claude_changes"][kind]) for kind in CHANGE_WORDS]
+        rows.append([run.config, str(run.seed), *counts, str(found["refused"]), still])
     heads = [head for head, _ in CHANGE_WORDS.values()]
-    unused = [words for kind, (_, words) in CHANGE_WORDS.items() if kind not in used]
+    unused = [
+        words
+        for kind, (_, words) in CHANGE_WORDS.items()
+        if not any(run.metrics["claude_changes"][kind] for run in reviews)
+    ]
     return [
         "Claude may change the planner's schedule only by "
         f"{names(words for _, words in CHANGE_WORDS.values())}. It never creates or cancels a job. "
@@ -718,7 +724,7 @@ def changes(reviews: Sequence[Run]) -> list[str]:
         *table(("Plant", "Seed", *heads, "Refused", "Ticks with no change"), rows),
         "Moves include the ones Claude tried and undid: the try and the move back both count. "
         "Repairs are Claude's own, on top of the planner's. Refused changes are those the plant "
-        "did not accept.",
+        "did not accept. The last two columns count the turns Claude completed, not failed ones.",
         "",
         *([f"Never used in these runs: {names(unused)}.", ""] if unused else []),
     ]
@@ -734,20 +740,17 @@ def shadow_mode(plant: PlantRuns) -> list[str]:
     ]
 
 
-# Cost ----------------------------------------------------------------------
-
-
 def cost(reviews: Sequence[Run]) -> list[str]:
     free = "The planners are code: they call no AI model and cost nothing."
     if not reviews:
-        return [f"{free} No run on Claude is stored.", ""]
+        return [f"{free} This report has no run on Claude.", ""]
     rows = []
     for run in reviews:
         result, tokens = run.result, run.result["tokens"]
-        spent = [f"${result['cost']:.2f}", f"${run.cost_per_tick:.3f}"]
+        spent = [f"${result['cost']:.2f}", f"${result['cost'] / DEFAULT_TICKS:.3f}"]
         sizes = [f"{tokens['requests']:,}", f"{tokens['largest_prompt']:,}"]
         failed = str(result["failed_turns"])
-        rows.append([run.plant, code(result["model"]), str(run.start[0]), *spent, *sizes, failed])
+        rows.append([run.config, code(result["model"]), str(run.seed), *spent, *sizes, failed])
     head = ("Plant", "Model", "Seed", "Cost of the run", "Cost a tick", "Requests")
     return [
         f"{free} Claude's review is billed by the tokens (pieces of words) it reads and writes:",
@@ -758,7 +761,7 @@ def cost(reviews: Sequence[Run]) -> list[str]:
         "requests a tick, as it looks things up and makes changes; the largest prompt is the most "
         "it was sent in one request. What it is sent depends on the orders and machines that need "
         "attention, not on how many SKUs the plant has. A failed turn is a tick whose review "
-        "failed, so that the planner's schedule stood.",
+        "failed: the planner's schedule stood, with any change Claude made before the failure.",
         "",
     ]
 
@@ -766,37 +769,21 @@ def cost(reviews: Sequence[Run]) -> list[str]:
 # Limits and how to reproduce -----------------------------------------------
 
 
-def limits(found: Runs, plants: Sequence[PlantRuns]) -> list[str]:
-    lines = [
-        f"- **Short runs.** A run stops after {ticks_named(found.runs)}. What its schedule would "
-        "earn later isn't counted, for better or worse.",
-        "- **An emulated plant with invented rules.** Its orders, prices, costs and breakdowns are "
-        "made up. No company's data is in it.",
-        "- **Nothing here has been validated against a real plant.** The tests check that the "
-        "software follows its own rules.",
-        "- **One step per order.** An order is made on one machine, in one step. The plant has no "
-        "products that pass through several machines.",
-    ]
-    return review_limits(plants) + lines + [""]
-
-
-def review_limits(plants: Sequence[PlantRuns]) -> list[str]:
-    """The limits of the runs on Claude, if there are any."""
+def limits(plants: Sequence[PlantRuns]) -> list[str]:
     counts = [
         f"{plural(len(reviewed_runs([plant])), 'run')} on the {plant.name} plant"
         for plant in plants
         if plant.reviews
     ]
-    if not counts:
-        return []
-    lines = [
-        f"- **Few runs on Claude.** Claude's review has {names(counts)}. That is too few to show "
-        "a gain that would hold on other seeds.",
-        "- **Claude's answers vary.** The same run done again can bring other changes, another "
-        "profit and another cost. A planner's run repeats exactly.",
-    ]
-    tried = {run.start[0] for run in reviewed_runs(plants)} & ADVICE_TRIED_ON
-    if tried:
+    lines = []
+    if counts:
+        lines += [
+            f"- **Few runs on Claude.** Claude's review has {names(counts)}. That is too few to "
+            "show a gain that would hold on other seeds.",
+            "- **Claude's answers vary.** The same run done again can bring other changes, another "
+            "profit and another cost. A planner's run repeats exactly.",
+        ]
+    if tried := {run.seed for run in reviewed_runs(plants)} & ADVICE_TRIED_ON:
         lines.append(
             "- **Claude's instructions had met these orders before.** Before the runs on Claude, "
             "the advice in its instructions was tried out with a stand-in: a reviewer that follows "
@@ -804,7 +791,18 @@ def review_limits(plants: Sequence[PlantRuns]) -> list[str]:
             "So Claude's results here may look better than they would on seeds the advice was "
             "never tried on."
         )
-    return lines
+    return [
+        *lines,
+        f"- **Short runs.** A run stops after {DEFAULT_TICKS} ticks. What its schedule would "
+        "earn later isn't counted, for better or worse.",
+        "- **An emulated plant with invented rules.** Its orders, prices, costs and breakdowns are "
+        "made up. No company's data is in it.",
+        "- **Nothing here has been validated against a real plant.** The tests check that the "
+        "software follows its own rules.",
+        "- **One step per order.** An order is made on one machine, in one step. The plant has no "
+        "products that pass through several machines.",
+        "",
+    ]
 
 
 def reproduce(plants: Sequence[PlantRuns]) -> list[str]:
@@ -839,8 +837,8 @@ def planner_commands(plant: PlantRuns) -> list[str]:
     found: dict[tuple[str, str], set[str]] = {}
     for group in plant.groups:
         if not group.reviewed:
-            options = f"--seeds {seed_ranges(group.seeds)} --ticks {group.first.start[1]}"
-            found.setdefault((config_path(group.first.config), options), set()).add(group.planner)
+            options = f"--seeds {seed_ranges(group.seeds)} --ticks {DEFAULT_TICKS}"
+            found.setdefault((config_path(group.config), options), set()).add(group.planner)
     return [
         f"{COMMAND} run --config {config} --who {who} {options}"
         for (config, options), planners in sorted(found.items())
@@ -849,8 +847,8 @@ def planner_commands(plant: PlantRuns) -> list[str]:
 
 
 def review_command(review: Group) -> str:
-    seed_and_ticks = f"--seeds {seed_ranges(review.seeds)} --ticks {review.first.start[1]}"
     return (
-        f"{COMMAND} run --config {config_path(review.first.config)} --who agent --planner "
-        f"{review.planner} --model {review.first.result['model']} {seed_and_ticks} --paid"
+        f"{COMMAND} run --config {config_path(review.config)} --who agent "
+        f"--planner {DEFAULT_PLANNER} --model {DEFAULT_MODEL} --seeds {seed_ranges(review.seeds)} "
+        f"--ticks {DEFAULT_TICKS} --paid"
     )

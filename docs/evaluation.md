@@ -12,7 +12,7 @@ In short:
 - **Claude's review on the large plant:** `family_batch` with Claude's review made $178,418 on seed 0, against $87,245 for `family_batch` alone on the same orders ($91,173 more). That is one run: an example, not proof of a gain.
 - **The planners alone on the small plant:** `family_batch` had the highest mean profit ($17,406 a run), ahead of `first_come` ($14,402) and `earliest_due` ($13,750).
 - **The planners alone on the large plant:** `family_batch` had the highest mean profit ($102,041 a run), ahead of `earliest_due` (-$115,214) and `first_come` (-$129,109).
-- **The large plant with no stock kept for the products sold from stock:** `family_batch` alone made $322,077 a run over 50 ticks, more than any other row of the plant's table (the next best is `family_batch` with Claude's review, $178,418). It turned away every stock customer: its fill rate was 0.0%. Claude's review was not run with this setting.
+- **The large plant with no stock kept for the products sold from stock:** `family_batch` alone made $322,077 a run over 50 ticks, more than any other row of the plant's table (the next best is `family_batch` with Claude's review, $178,418). It turned away every stock customer: its fill rate was 0.0%. This report has no run of Claude's review with this setting.
 - **Cost:** Claude's review cost $0.024 a tick on the small plant and $0.099 a tick on the large plant. The planners cost nothing.
 
 ## 1. What was measured
@@ -21,7 +21,7 @@ In short:
 |---|---|---|---|
 | `configs/small.toml` | `earliest_due`, `family_batch` and `first_come`, seeds 0-19 | `family_batch`, seed 0 | 50 ticks |
 | `configs/large.toml` | `earliest_due`, `family_batch` and `first_come`, seeds 0-19 | `family_batch`, seed 0 | 50 ticks |
-| `configs/large_no_stock.toml` | `family_batch`, seeds 0-19 | not run | 50 ticks |
+| `configs/large_no_stock.toml` | `family_batch`, seeds 0-19 | none | 50 ticks |
 
 | Kind of run | Runs | Commit measured | Finished (UTC) |
 |---|---|---|---|
@@ -30,15 +30,15 @@ In short:
 
 A commit names an exact version of the code. This command shows what changed in the plant and the planners between the two, or nothing if they are the same: `git diff 4092705 f2c3e87 -- digital_factory/plant digital_factory/policies`
 
-Every run is complete.
+Only complete runs of 50 ticks are reported, and of Claude's review only those on `claude-opus-5-5` and `family_batch`. No stored run is left out.
 
-**Who decides.** Every planner turns new orders into jobs, gives each job to a machine that can make it, makes stock ahead for the products sold from stock, and repairs machines that are broken, or worn and idle. They differ in where a new job goes in a machine's queue:
+**Who decides.** Every planner turns new orders into jobs, gives each job to a machine that can make it, makes stock ahead for the products sold from stock, and repairs machines that are broken, or worn and idle. They differ in which machine gets a new job and where in its queue it goes:
 
-- `first_come` puts a new job at the end of the queue: first come, first served.
-- `earliest_due` puts a new job ahead of the queued jobs that are due later, whatever resetting the machine costs.
-- `family_batch` prefers a machine that has a job of the same product family due at about the same time and puts the new job right after it, which saves resetting the machine. If there is none, it does as `earliest_due`.
+- `first_come` takes the machine with the least queued work and puts the job at the end of its queue: first come, first served.
+- `earliest_due` takes the same machine, but puts the job ahead of the queued jobs that are due later, whatever resetting the machine costs.
+- `family_batch` prefers a machine that has a job of the same product family due at about the same time and puts the job right after it, which saves resetting the machine. If there is none, it does as `earliest_due`.
 
-**Claude's review** comes after the planner, every tick, and its changes are applied: this is closed-loop control. Claude reads a short overview of the plant and looks up what it wants to know. If its turn fails, the planner's schedule stands for that tick.
+**Claude's review** comes after the planner, every tick, and its changes are applied: this is closed-loop control. Claude reads a short overview of the plant and looks up what it wants to know. If its turn fails, the planner's schedule stands for that tick, with any change Claude made before the failure.
 
 **The measures.** Some products are made to order and have a due time. The others are sold from stock, to customers who want them at once.
 
@@ -124,9 +124,9 @@ Over its 20 runs, `family_batch` alone made from $76,697 to $120,673. Of those r
 
 Of the planners alone, `family_batch` had the highest mean profit ($102,041 a run), ahead of `earliest_due` (-$115,214) and `first_come` (-$129,109).
 
-**No stock kept.** One row has one setting changed: no stock is kept for the stock families, which are the products sold from stock (`configs/large_no_stock.toml`, otherwise the same plant). With it, `family_batch` alone made $322,077 a run over 50 ticks, more than any other row of the plant's table (the next best is `family_batch` with Claude's review, $178,418). It turned away every stock customer: its fill rate was 0.0%. Claude's review was not run with this setting. On seed 0 it made $336,288, more than any other row of the plant's table (the next best is `family_batch` with Claude's review, $178,418).
+**No stock kept.** One row has one setting changed: no stock is kept for the stock families, which are the products sold from stock (`configs/large_no_stock.toml`, otherwise the same plant). With it, `family_batch` alone made $322,077 a run over 50 ticks, more than any other row of the plant's table (the next best is `family_batch` with Claude's review, $178,418). It turned away every stock customer: its fill rate was 0.0%. This report has no run of Claude's review with this setting. On seed 0 it made $336,288, more than any other row of the plant's table (the next best is `family_batch` with Claude's review, $178,418).
 
-Two of the emulated plant's rules favour that setting. Stock is paid for when it is made and counts for nothing when the run ends. And a customer turned away costs only that sale: the same orders arrive however well customers are served.
+The likely main reason is that no machine time goes to making stock, so more made-to-order orders ship on time: 95.4%, against 76.9% for `family_batch` alone. Two of the emulated plant's rules help too: stock left at the end of a run counts for nothing, and a customer turned away costs only that sale, never a later one. This is an explanation that fits the figures, not something the runs prove.
 
 ## 4. What Claude changed
 
@@ -137,7 +137,7 @@ Claude may change the planner's schedule only by moving a job, holding a job, re
 | small | 0 | 35 | 0 | 0 | 1 | 0 | 0 | 62.0% (31 of 50) |
 | large | 0 | 242 | 0 | 0 | 25 | 0 | 0 | 2.0% (1 of 50) |
 
-Moves include the ones Claude tried and undid: the try and the move back both count. Repairs are Claude's own, on top of the planner's. Refused changes are those the plant did not accept.
+Moves include the ones Claude tried and undid: the try and the move back both count. Repairs are Claude's own, on top of the planner's. Refused changes are those the plant did not accept. The last two columns count the turns Claude completed, not failed ones.
 
 Never used in these runs: holding a job, releasing a held job and changing how much stock is kept.
 
@@ -154,7 +154,7 @@ The planners are code: they call no AI model and cost nothing. Claude's review i
 | small | `claude-opus-5-5` | 0 | $1.22 | $0.024 | 155 | 10,255 | 0 |
 | large | `claude-opus-5-5` | 0 | $4.94 | $0.099 | 425 | 18,518 | 0 |
 
-Together: $6.15. The costs are worked out from the tokens the Claude API reported and its list prices. Claude makes one or more requests a tick, as it looks things up and makes changes; the largest prompt is the most it was sent in one request. What it is sent depends on the orders and machines that need attention, not on how many SKUs the plant has. A failed turn is a tick whose review failed, so that the planner's schedule stood.
+Together: $6.15. The costs are worked out from the tokens the Claude API reported and its list prices. Claude makes one or more requests a tick, as it looks things up and makes changes; the largest prompt is the most it was sent in one request. What it is sent depends on the orders and machines that need attention, not on how many SKUs the plant has. A failed turn is a tick whose review failed: the planner's schedule stood, with any change Claude made before the failure.
 
 ## 7. Limits
 

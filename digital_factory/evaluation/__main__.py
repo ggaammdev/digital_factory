@@ -28,6 +28,7 @@ from digital_factory.agent.control import DEFAULT_MODEL
 from digital_factory.evaluation import budget, harness
 from digital_factory.evaluation.harness import (
     DB_FILE,
+    DEFAULT_TICKS,
     PAID_REFUSAL,
     RUNS_DIR,
     MismatchedRun,
@@ -51,7 +52,6 @@ from digital_factory.plant.orders import OrderError
 from digital_factory.policies.planners import DEFAULT_PLANNER, PLANNERS
 
 AGENT = "agent"  # `run --who agent`: Claude's review, in closed-loop control
-DEFAULT_TICKS = 50
 ROW = "{:<40} {:>4} {:>7} {:>12} {:>9} {:>7} {:>7}"
 REVIEW_COLUMNS = " {:>7} {:>7} {:>6} {:>8}"  # what a row of a run on Claude adds
 REVIEW_HEADS = ("changes", "refused", "failed", "cost")

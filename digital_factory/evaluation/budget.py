@@ -27,6 +27,10 @@ stage 1's runs included, under a ceiling of $125.00:
   one that is going on too, the spend a run starts from doesn't change under
   it.
 
+The ledger counts in two stages. Stage 1 is the paid runs of the project's
+first version, on other plants; stage 2 is every one since. Stage 1's cost
+still counts under the ceiling, but no estimate uses it.
+
 What the ledger can't show is a request that failed, or whose reply broke off
 on the way: the final usage report never comes, though the API may bill it. A
 reply that breaks off has reported its input as it started, and the ledger
