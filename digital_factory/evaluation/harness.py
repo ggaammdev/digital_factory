@@ -21,10 +21,12 @@ can't be trusted.
 In closed-loop control a failed turn's tick is run with the planner's
 schedule, so it is counted in `failed_turns` and the run goes on. The run
 stops, and the plant with it, when three turns in a row fail, when the plant
-can do nothing more, or when the budget guard says so. In shadow mode those
-stop Claude alone: the planner runs the plant to the last tick, and the
-metrics are the planner's. What would stop a run after its last tick stops
-nothing, so the run is complete.
+can do nothing more, or when the budget guard says so; a paid run also stops
+once a write to `plant.db` has failed. In shadow mode those stop Claude alone:
+the planner runs the plant to the last tick, and the metrics are the
+planner's. What would stop a run after its last tick stops nothing, so the run
+is complete. So is one whose last turn the budget guard broke off: that turn
+is one of its `failed_turns`.
 
 A run whose `result.json` exists is done: it is skipped, never repeated and
 never paid for twice, complete or not, even if the config file has changed
@@ -33,8 +35,12 @@ skip first checks that the stored run is the one asked for (the same config,
 seed, decider and ticks, and as `paid`), and raises `MismatchedRun`, naming
 the folder, when it isn't.
 
-A folder without `result.json` holds an interrupted run: its files are moved
-into `interrupted-<n>/` and the run starts afresh.
+A paid run in which Claude answered no request, because the login had expired
+say, measured nothing: it raises `Unanswered`, and no `result.json` is written.
+
+A folder without `result.json` holds an interrupted run, or one that Claude
+never answered: its files are moved into `interrupted-<n>/` and the run starts
+afresh.
 
 A run longer than the config's orders (an order history ends at its last
 tick) fails at start, before anything is written or billed.
@@ -94,14 +100,20 @@ STAND_IN_REFUSAL = (
 )
 # How a paid run ended, in its ledger line, when it didn't get to its end.
 INTERRUPTED = "the run was interrupted"
-KILLED = "the run was killed: the request it was making isn't counted"
+KILLED = "the run was killed: a request it was making isn't counted"
 UNREPORTED = "the API didn't report all the tokens it used, so what the run costs can't be known"
+# Why a run whose history or decision log misses a row is incomplete.
+GAPS = "a history write failed, so the stored history has gaps and the metrics can't be trusted"
 
 logger = logging.getLogger(__name__)
 
 
 class MismatchedRun(Exception):
     """A run folder whose stored result is of another run than the one asked for."""
+
+
+class Unanswered(Exception):
+    """A paid run in which Claude answered no request, with the reason: it has no result."""
 
 
 @dataclass(frozen=True)
@@ -165,7 +177,8 @@ def run_planner_run(spec: RunSpec, planner: Planner, runs_dir: Path = RUNS_DIR) 
     """Run `planner` alone on the plant of `spec`, unless that run is done.
 
     The run is free. Raises `MismatchedRun` when the run's folder holds the
-    result of another run, and OrderError when the orders end too soon.
+    result of another run, OrderError when the orders end too soon, and
+    `budget.Refused` when the run's history can't be written.
     """
     spec.check()
     who = f"planner-{planner.name}"
@@ -251,6 +264,7 @@ class ReviewRun:
     ticks: int
     guard: budget.RunGuard | None  # None for a free run
     ledger: Path
+    history: History  # the plant's: its decision log is the agent's
     loop: ClosedLoop = field(default_factory=ClosedLoop)
     stop_reason: str | None = INTERRUPTED  # until it gets to its end; then None if complete
 
@@ -281,7 +295,20 @@ class ReviewRun:
         )
         if self.guard is None:
             return None
-        return self.unreported() or self.guard.stop_reason(self.agent.usage)
+        budget.update_open_run(self.ledger, self.ledger_entry(KILLED))
+        return self.unreported() or self.gaps() or self.guard.stop_reason(self.agent.usage)
+
+    def gaps(self) -> str | None:
+        """Why what the run stored is incomplete, or None if every write succeeded."""
+        return _history_gaps(self.history, self.agent.decisions)
+
+    def check_answered(self) -> None:
+        """Raise `Unanswered` if a paid run ended without a single answer from Claude."""
+        if self.guard is None or self.agent.usage or self.agent.unreported_requests:
+            return
+        error = self.loop.last_turn.events[-2].text  # every turn failed: an "error", a "fallback"
+        self.stop_reason = f"Claude answered no request, the last of which failed with: {error}"
+        raise Unanswered(f"{self.stop_reason}\nNo result is stored, so the run can be run again.")
 
     def unreported(self) -> str | None:
         """Why the cost of a paid run can't be known, or None if every reply reported its tokens."""
@@ -330,7 +357,8 @@ def run_agent(
     zero cost. With `paid` it rehearses a paid run: its tokens are priced as
     `model`'s, under the budget guard, with the ledger in `runs_dir`.
 
-    Raises `MismatchedRun` and OrderError as `run_planner_run` does.
+    Raises `MismatchedRun` and OrderError as `run_planner_run` does, and
+    `Unanswered` when a paid run ends without a single answer from Claude.
     """
     return _run_review(spec, Reviewer(model, planner, paid, llm), runs_dir)
 
@@ -363,15 +391,16 @@ def _run_review(spec: RunSpec, reviewer: Reviewer, runs_dir: Path) -> Outcome:
     code = _code_measured()
     plant, history, decisions = _new_plant(spec, folder)
     agent = _reviewing_agent(reviewer, plant, decisions)
-    run = ReviewRun(folder.name, agent, spec.ticks, guard, ledger)
+    run = ReviewRun(folder.name, agent, spec.ticks, guard, ledger, history)
     if guard is not None:
         agent.before_request = run.before_request
         budget.open_run(ledger, run.ledger_entry(KILLED))
     # Nothing is asked of Claude before this line, and whatever is asked after it is accounted for.
     try:
         reason = _drive(run, reviewer, decisions)
-        reasons = (reason, run.unreported(), _history_gaps(history, decisions))
-        # A run stopped for its unreported tokens has that reason twice.
+        run.check_answered()
+        reasons = (reason, run.unreported(), run.gaps())
+        # A run stopped for its unreported tokens, or its gaps, has that reason twice.
         run.stop_reason = "; ".join(dict.fromkeys(r for r in reasons if r)) or None
         # Stored before the ledger line is: a run that ends in between is never paid for again.
         result = _save(folder, _review_result(spec, reviewer, run, history.db_path), code)
@@ -464,13 +493,7 @@ def _finished(folder: Path, spec: RunSpec, who: str, paid: bool) -> dict[str, An
 
 def _history_gaps(history: History, decisions: DecisionLog) -> str | None:
     """Why what the run stored is incomplete, or None if every write to `plant.db` succeeded."""
-    failed = history.failed_writes + decisions.failed_writes
-    if failed == 0:
-        return None
-    return (
-        f"{plural(failed, 'history write')} failed, so the stored history has gaps "
-        "and the metrics can't be trusted"
-    )
+    return GAPS if history.failed_writes + decisions.failed_writes else None
 
 
 def _new_plant(spec: RunSpec, folder: Path) -> tuple[EmulatedPlant, History, DecisionLog]:
@@ -478,7 +501,9 @@ def _new_plant(spec: RunSpec, folder: Path) -> tuple[EmulatedPlant, History, Dec
     folder.
 
     The files of an interrupted earlier attempt are moved into
-    `interrupted-<n>/`, so nothing of it mixes into the new run.
+    `interrupted-<n>/`, so nothing of it mixes into the new run. Raises
+    `budget.Refused` if the plant couldn't write its first row: the metrics
+    can't be computed without it.
     """
     folder.mkdir(parents=True, exist_ok=True)
     leftovers = sorted(folder.glob(f"{DB_FILE}*"))
@@ -491,6 +516,10 @@ def _new_plant(spec: RunSpec, folder: Path) -> tuple[EmulatedPlant, History, Dec
             path.rename(folder / f"interrupted-{n}" / path.name)
     history = History(str(folder / DB_FILE))
     plant = EmulatedPlant(config=spec.config, seed=spec.seed, history=history)
+    if history.failed_writes:
+        raise budget.Refused(
+            f"the run wasn't started: its history, {history.db_path}, can't be written."
+        )
     return plant, history, DecisionLog(history.db_path)
 
 

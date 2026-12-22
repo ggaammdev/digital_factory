@@ -5,6 +5,7 @@ these run without credentials or network access.
 """
 
 import json
+import logging
 import re
 import tempfile
 import time
@@ -23,6 +24,7 @@ from pydantic import Field
 from digital_factory.agent.control import (
     COMPACTION_BETA,
     COMPACTION_TRIGGER_TOKENS,
+    MAX_REQUESTS_PER_TURN,
     REFUSAL_TEXT,
     FactoryAgent,
     autopilot_message_id,
@@ -205,6 +207,20 @@ class TestTurn(AgentTest):
         self.assertEqual(self.plant.clock, 0)
         self.assertEqual([who for _, who in self.rows()], [PLANS])
 
+    def test_a_turn_that_never_ends_fails_and_the_conversation_goes_on(self):
+        look = tool_calls(("get_overview", {}))
+        agent = self.make_agent(*[look] * MAX_REQUESTS_PER_TURN, AIMessage("Enough."))
+
+        with self.assertLogs("digital_factory.agent.control", "ERROR"):
+            *_, error = agent.stream_message("Review.")
+
+        self.assertEqual(error.kind, "error")
+        self.assertIn(f"within {MAX_REQUESTS_PER_TURN} requests", error.text)
+        self.assertEqual((len(self.llm.calls), self.plant.clock), (MAX_REQUESTS_PER_TURN, 0))
+        self.assertEqual(agent.send_message("Stop looking."), "Enough.")
+        # Every tool call it is sent has its result: the API refuses a conversation without.
+        self.assertEqual(len(self.results(-1)), MAX_REQUESTS_PER_TURN)
+
     def test_tools_called_at_once_run_in_order_and_a_failing_one_is_reported(self):
         job, apply = self.waiting_job(), self.plant.apply
 
@@ -350,7 +366,8 @@ class MockClaudeAPI:
     server-sent events, shaped as the API sends them; others get plain JSON.
     Every request body and its headers are recorded. `usage` is what a reply
     reports as it starts, `delta_usage` what it reports at its end; a reply
-    that isn't streamed reports both at once.
+    that isn't streamed reports both at once. `stops` are the stop reasons of
+    the first replies; the others stop as their blocks say.
     """
 
     usage = {"input_tokens": 10, "output_tokens": 5}
@@ -359,15 +376,18 @@ class MockClaudeAPI:
     def __init__(self, replies):
         self.replies = list(replies)
         self.requests = []
+        self.stops = []
 
     def client(self):
         return DefaultHttpxClient(transport=httpx2.MockTransport(self.handle))
 
     def handle(self, request):
         body = json.loads(request.content)
-        self.requests.append({"body": body, "headers": dict(request.headers)})
+        timeout = request.extensions["timeout"]
+        self.requests.append({"body": body, "headers": dict(request.headers), "timeout": timeout})
         content = self.replies.pop(0)
         stop = "tool_use" if any(b["type"] == "tool_use" for b in content) else "end_turn"
+        stop = self.stops.pop(0) if self.stops else stop
         message = {
             "id": f"msg_{len(self.requests)}",
             "type": "message",
@@ -424,6 +444,32 @@ class TestClaudeRequests(unittest.TestCase):
             self.assertEqual(later["system"], earlier["system"])
             self.assertEqual(later["tools"], earlier["tools"])
             self.assertEqual(later["messages"][: len(earlier["messages"])], earlier["messages"])
+        # Streamed or not, a silent connection is given up after 10 minutes.
+        self.assertEqual([request["timeout"]["read"] for request in api.requests], [600] * 3)
+
+    def test_nothing_of_a_reply_cut_off_or_refused_is_carried_out_or_sent_back(self):
+        logging.disable(logging.ERROR)  # a failed turn is logged as an error
+        self.addCleanup(logging.disable, logging.NOTSET)
+        cover = {"family": "F002", "ticks": 4}  # of 40, say
+        call = {"type": "tool_use", "id": "toolu_1", "name": "set_stock_cover", "input": cover}
+        for stop, kind, text in (
+            ("max_tokens", "error", "cut off: it reached the limit of 16,000 output tokens"),
+            ("model_context_window_exceeded", "error", "cut off: the conversation fills"),
+            ("refusal", "refusal", REFUSAL_TEXT),
+        ):
+            with self.subTest(stop):
+                api = MockClaudeAPI([[TEXT, call], [TEXT]])
+                api.stops = [stop]
+                agent = claude_agent(api)
+
+                events = list(agent.stream_message("Stock more of F002."))
+                agent.send_message("And now?")
+
+                self.assertEqual([e.kind for e in events], ["text", kind])
+                self.assertIn(text, events[-1].text)
+                self.assertEqual((agent.tools.turn.actions, len(agent.usage)), ([], 2))
+                sent = api.requests[1]["body"]["messages"]
+                self.assertEqual({message["role"] for message in sent}, {"user"})
 
     def test_a_streamed_compaction_block_is_reported_and_sent_back_whole(self):
         for block in (SUMMARY, {**SUMMARY, "signature": "sig_c", "tool_changes": []}):

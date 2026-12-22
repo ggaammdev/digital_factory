@@ -32,6 +32,7 @@ from digital_factory.evaluation.harness import (
     MismatchedRun,
     Outcome,
     RunSpec,
+    Unanswered,
     run_agent,
     run_agent_in_shadow,
     run_planner_run,
@@ -258,7 +259,7 @@ def run(args: argparse.Namespace) -> int:
                 print("Stopped: this run on Claude is incomplete.", file=sys.stderr)
                 status = 1
                 break
-    except (MismatchedRun, budget.Refused) as error:
+    except (MismatchedRun, Unanswered, budget.Refused) as error:
         print(f"Stopped: {error}", file=sys.stderr)
         status = 1
     if outcomes:
@@ -357,7 +358,11 @@ def main(argv: Sequence[str] | None = None) -> None:
     try:
         sys.exit(commands[args.command](args))
     except KeyboardInterrupt:
-        print("Interrupted. What a run on Claude had cost is in the ledger.", file=sys.stderr)
+        print(
+            "Interrupted. What a run on Claude had cost is in the ledger, except for a request "
+            "that a second Ctrl+C broke off, which the API may bill.",
+            file=sys.stderr,
+        )
         sys.exit(130)
 
 

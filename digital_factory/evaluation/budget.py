@@ -14,21 +14,24 @@ stage 1's runs included, under a ceiling of $125.00:
   estimate: the estimate only decides whether a run may start.
 - Before each request of the run, `RunGuard.check_request` refuses it once it
   could take the spend past the ceiling, so a turn of many requests can't
-  either.
+  either. What it could cost is the run's costliest request so far plus the
+  longest reply the agent allows (`full_reply_cost`).
 - Every paid run adds one line to the ledger, `runs/ledger.jsonl`, however
   it ends, with its tokens by type, its cost and `"stage": 2`. Stage 1's
   lines have no stage and count as stage 1.
 - While a paid run goes on, the line it would leave is in `open-run.json`
-  beside the ledger, brought up to date before each request. A run ends by
-  adding its line and deleting that file (`close_run`). If the process is
-  killed first, the file stays, and no paid run may start before `settle`
-  enters it in the ledger. As it refuses a second run beside one that is
-  going on too, the spend a run starts from doesn't change under it.
+  beside the ledger, brought up to date before each request and after each
+  tick. A run ends by adding its line and deleting that file (`close_run`). If
+  the process is killed first, the file stays, and no paid run may start
+  before `settle` enters it in the ledger. As it refuses a second run beside
+  one that is going on too, the spend a run starts from doesn't change under
+  it.
 
-What the ledger can't show is a request that failed, or was cut off: no usage
-report comes back, though the API may bill it. The client also sends a
-request again, up to twice, when it fails on the way. A line's `failed_turns`
-says how many turns failed.
+What the ledger can't show is a request that failed, or whose reply broke off
+on the way: the final usage report never comes, though the API may bill it. A
+reply that breaks off has reported its input as it started, and the ledger
+leaves that out too. The client also sends a request again, up to twice, when
+it fails on the way. A line's `failed_turns` says how many turns failed.
 
 Each request is priced on its own, at the prices below, in USD per million
 tokens. A request's usage is anything with the token counts of
@@ -42,6 +45,8 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
+
+from digital_factory.agent.control import MAX_OUTPUT_TOKENS
 
 CEILING = 125.00
 # The ledger of this repository, wherever the command is run from.
@@ -129,6 +134,11 @@ def request_cost(model: str, usage: Usage) -> float:
 def cost(model: str, usage: Iterable[Usage]) -> float:
     """The cost in USD of many requests, each priced on its own."""
     return sum(request_cost(model, step) for step in usage)
+
+
+def full_reply_cost(model: str) -> float:
+    """The cost in USD of the longest reply the agent allows, at the model's highest price."""
+    return MAX_OUTPUT_TOKENS * max(tier.output for tier in _tiers(model)) / MILLION
 
 
 # --- The ledger: one line per paid run ---------------------------------------------
@@ -293,17 +303,24 @@ class RunGuard:
         now = cost(self.model, usage)
         self.costliest_tick = max(self.costliest_tick, now - self.cost)
         self.cost = now
-        next_tick = max(self.estimate / self.ticks, self.costliest_tick)
+        next_tick = max(
+            self.estimate / self.ticks, self.costliest_tick, self._next_request_cost(usage)
+        )
         if self.spent_before + now + next_tick > CEILING:
             return f"another tick could take the spend past the ${CEILING:.2f} ceiling"
         return None
 
     def check_request(self, usage: Sequence[Usage]) -> None:
-        """Raise `Refused` if another request, as costly as the run's costliest so far, could
-        take the spend past the ceiling. Call it before every request, with all the usage so far."""
-        costs = [request_cost(self.model, step) for step in usage]
-        if self.spent_before + sum(costs) + max(costs, default=0.0) > CEILING:
+        """Raise `Refused` if another request could take the spend past the ceiling. Call it
+        before every request, with all the usage so far."""
+        if self.spent_before + cost(self.model, usage) + self._next_request_cost(usage) > CEILING:
             raise Refused(f"another request could take the spend past the ${CEILING:.2f} ceiling")
+
+    def _next_request_cost(self, usage: Sequence[Usage]) -> float:
+        """What another request could cost: as much as the run's costliest so far, for its input,
+        and the longest reply, which may be far longer than any before it."""
+        costliest = max((request_cost(self.model, step) for step in usage), default=0.0)
+        return costliest + full_reply_cost(self.model)
 
 
 def check(model: str, ticks: int, ledger: Path = LEDGER_PATH) -> RunGuard:

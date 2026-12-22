@@ -31,7 +31,7 @@ from digital_factory.plant.interface import Plant
 from digital_factory.plant.orders import OrderError, source
 from digital_factory.plant.summary import is_at_risk, is_late
 from digital_factory.policies.planners import DEFAULT_PLANNER, PLANNERS
-from digital_factory.ui.session import config_path, new_agent
+from digital_factory.ui.session import config_path, new_agent, no_tick_reason
 
 
 def print_step(event: AgentEvent) -> None:
@@ -161,8 +161,15 @@ def _prompt(agent: FactoryAgent, loop: ClosedLoop, session_id: str) -> None:
         elif ticks:
             run_autopilot(agent, loop, ticks)
         elif text:  # an empty line isn't a message: the API refuses one, and the turn would fail
-            reply = agent.send_message(text, loop.user_id, session_id, handover(loop))
-            print(f"Manager: {reply}")
+            _send(agent, loop, session_id, text)
+
+
+def _send(agent: FactoryAgent, loop: ClosedLoop, session_id: str, text: str) -> None:
+    """Send a person's message to Claude and print the reply, if the plant has a tick left."""
+    if reason := no_tick_reason(agent.tools.plant):
+        print(f"Not sent, since each message is a tick of the plant. {reason}")
+        return
+    print(f"Manager: {agent.send_message(text, loop.user_id, session_id, handover(loop))}")
 
 
 def _parser() -> argparse.ArgumentParser:

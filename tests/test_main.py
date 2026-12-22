@@ -7,6 +7,7 @@ import signal
 import sqlite3
 import tempfile
 from contextlib import chdir, closing, redirect_stdout
+from pathlib import Path
 from unittest.mock import patch
 
 from langchain_core.messages import AIMessage
@@ -146,3 +147,16 @@ class TestMain(AgentTest):
         self.assertEqual(DecisionLog("factory.db").read()[0]["who"], "planner:first_come")
         output = self.run_main(["--config", str(CONFIGS / "small.toml")], ["exit"])
         self.assertIn("Plant: small,", output)
+
+    def test_no_message_is_sent_once_the_order_history_has_ended(self):
+        Path("orders.csv").write_text("tick,sku,qty,due_in,price\n1,F001-001,5,9,90\n")
+        orders = '[orders]\nsource = "csv"\npath = "orders.csv"\n'
+        Path("short.toml").write_text(f'extends = "{CONFIGS / "small.toml"}"\n{orders}')
+
+        output = self.run_main(
+            ["--config", "short.toml"], ["Go on", "Go on", "exit"], *[AIMessage("Fine.")] * 2
+        )
+
+        self.assertEqual((output.count("Manager: Fine."), len(self.llm.calls)), (1, 1))
+        self.assertIn("Not sent, since each message is a tick", output)
+        self.assertIn("the order history ends at tick 1", output)

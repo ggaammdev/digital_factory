@@ -16,17 +16,22 @@ from unittest import mock
 from langchain_core.messages import AIMessage
 
 from digital_factory.agent.control import make_claude
+from digital_factory.decision_log import DecisionLog
+from digital_factory.evaluation import __main__ as cli
 from digital_factory.evaluation import budget
 from digital_factory.evaluation.__main__ import main, table_row
 from digital_factory.evaluation.harness import (
+    GAPS,
     MismatchedRun,
     RunSpec,
+    Unanswered,
     run_agent,
     run_agent_in_shadow,
     run_planner_run,
 )
 from digital_factory.plant.config import load
 from digital_factory.plant.emulated import EmulatedPlant
+from digital_factory.plant.history import History
 from digital_factory.policies.planners import PLANNERS
 from tests.test_agent import (
     OVERLOADED,
@@ -129,6 +134,11 @@ def reply(text="Fine.", output=40_000, calls=()):
 COST = (1_000 * 0.10 + 40_000 * 0.50) / 1e6  # of such a reply
 
 
+def failed_write(log, *_):
+    """Stands for a write to `plant.db` that fails."""
+    log.failed_writes += 1
+
+
 class ReviewTest(unittest.TestCase):
     """Runs of the scripted model. Building Claude's model in the harness fails the test."""
 
@@ -206,13 +216,10 @@ class ReviewRunTest(ReviewTest):
                 self.assertEqual(result["metrics"]["ticks"], ticks)  # in shadow mode, to the end
 
     def test_a_failed_write_makes_the_run_incomplete(self):
-        def fail(log, decision):
-            log.failed_writes += 1
-
-        with mock.patch("digital_factory.decision_log.DecisionLog.record", fail):
+        with mock.patch.object(DecisionLog, "record", failed_write):
             result = self.review(run_agent, *[AIMessage("Fine.")] * 2, ticks=2).result
-        self.assertFalse(result["complete"])
-        self.assertIn("4 history writes failed", result["stop_reason"])
+        self.assertEqual((result["complete"], result["stop_reason"]), (False, GAPS))
+        self.assertEqual(result["ticks_completed"], 2)
 
 
 class PaidRunTest(ReviewTest):
@@ -249,8 +256,14 @@ class PaidRunTest(ReviewTest):
             model, api_key="mock-key", http_client=api.client()
         )
         real = self.runs / "real" / "ledger.jsonl"  # stands for this repository's
-        with mock.patch.object(budget, "LEDGER_PATH", real):
+        with (
+            mock.patch.object(budget, "LEDGER_PATH", real),
+            mock.patch.object(budget, "update_open_run", wraps=budget.update_open_run) as note,
+        ):
             result = run_agent(RunSpec(SMALL, 0, 2), OPUS, PLANNER, self.runs, True).result
+        # The note of the run in progress: before each request, and after the first tick.
+        noted = [call.args[1].tokens["requests"] for call in note.call_args_list]
+        self.assertEqual(noted, [0, 1, 1])
         self.assertEqual([request["body"]["model"] for request in api.requests], [OPUS] * 2)
         (line,) = budget.read_ledger(real)
         self.assertAlmostEqual(line["cost"], 2 * (10 * 4.00 + 5 * 20.00) / 1e6)
@@ -298,8 +311,9 @@ class PaidRunTest(ReviewTest):
         for run, ticks in ((run_agent, 2), (run_agent_in_shadow, 4)):
             with self.subTest(run.__name__):
                 self.ledger.unlink(missing_ok=True)
-                self.spend(124.95)
-                # Two requests fit, at $0.02 each: a third could pass $125.00.
+                self.spend(124.91)
+                # Two requests fit, at $0.02 each: a third could pass $125.00, since its reply
+                # could cost $0.04 (16,000 tokens at Haiku's highest price) on top of $0.02.
                 result = self.review(run, reply(), *[look] * 9, paid=True).result
                 self.assertEqual(len(self.llm.calls), 2)
                 self.assertFalse(result["complete"])
@@ -313,6 +327,35 @@ class PaidRunTest(ReviewTest):
         self.assertEqual((result["ticks_completed"], result["complete"]), (1, False))
         self.assertIn("didn't report", result["stop_reason"])
         self.assertIsNone(budget.measured_cost_per_tick(HAIKU, self.ledger_lines()))
+
+    def test_a_failed_write_stops_a_paid_run_and_one_at_the_start_costs_nothing(self):
+        for run in REVIEWS:
+            with (
+                self.subTest(run.__name__),
+                mock.patch.object(History, "log_run_info", failed_write),
+                self.assertRaisesRegex(budget.Refused, "can't be written"),
+            ):
+                self.review(run, reply(), paid=True)
+            self.assertEqual((self.llm.calls, self.ledger_lines()), ([], []))
+            self.assertIsNone(budget.read_open_run(self.ledger))
+        for run in REVIEWS:
+            with (
+                self.subTest(run.__name__),
+                mock.patch.object(DecisionLog, "record", failed_write),
+            ):
+                result = self.review(run, *[reply()] * 4, paid=True).result
+                self.assertEqual((len(self.llm.calls), result["stop_reason"]), (1, GAPS))
+
+    def test_a_paid_run_that_claude_never_answered_is_not_done(self):
+        for run, name in REVIEWS.items():
+            with self.subTest(name):
+                self.ledger.unlink(missing_ok=True)
+                with self.assertRaisesRegex(Unanswered, "failed with: overloaded"):
+                    self.review(run, *[OVERLOADED] * 3, paid=True)
+                (line,) = self.ledger_lines()
+                self.assertEqual((line["cost"], line["complete"]), (0.0, False))
+                self.assertFalse((self.runs / name / "result.json").exists())
+                self.assertTrue(self.review(run, *[reply()] * 4, paid=True).result["complete"])
 
 
 class BudgetTest(unittest.TestCase):
@@ -329,6 +372,15 @@ class BudgetTest(unittest.TestCase):
             self.assertEqual(budget.settle(ledger)["cost"], 0.5)
             self.assertIsNone(budget.settle(ledger))
             self.assertAlmostEqual(budget.check(HAIKU, 12, ledger).spent_before, 0.5)
+
+    def test_the_next_request_may_bring_the_longest_reply(self):
+        guard = budget.RunGuard(OPUS, estimate=6.0, spent_before=124.67, ticks=50)
+        self.assertIsNone(guard.stop_reason([]))
+        guard.check_request([])  # 16,000 output tokens at $20 a million: $0.32
+        guard.spent_before = 124.69
+        self.assertIn("another tick", guard.stop_reason([]))
+        with self.assertRaisesRegex(budget.Refused, "another request"):
+            guard.check_request([])
 
     def test_the_spend_counts_every_stage_and_new_lines_are_stage_2(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -391,6 +443,17 @@ class CommandLineTest(unittest.TestCase):
                 self.assertEqual((code, out), (2, ""))
                 self.assertIn("--paid", error.getvalue())
             self.assertEqual(list(Path(runs).iterdir()), [])
+
+    def test_a_run_claude_never_answered_exits_with_1_and_says_why(self):
+        args, error = cli._parser().parse_args(["run", "--who", "agent"]), io.StringIO()
+        unanswered = mock.patch.object(cli, "run_agent", side_effect=Unanswered("Logged out."))
+        with (
+            unanswered,
+            contextlib.redirect_stderr(error),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(cli.run(args), 1)
+        self.assertEqual(error.getvalue(), "Stopped: Logged out.\n")
 
 
 class ReviewRowTest(ReviewTest):

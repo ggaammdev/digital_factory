@@ -20,7 +20,9 @@ A turn that fails before then, or that Claude refuses, ends there, and the
 clock stays where it was, so another turn may follow at the same tick. The
 tick is planned once all the same: the turn that follows reviews the schedule
 as the failed one left it, and its row in the decision log holds what both of
-them read and changed.
+them read and changed. A turn also fails when the API cuts a reply off
+(CUT_OFF), and when it reaches MAX_REQUESTS_PER_TURN. Of a reply that was cut
+off or refused nothing is carried out, and nothing is sent back to Claude.
 
 The loop runs in three modes, which the decision log records:
 
@@ -50,6 +52,7 @@ import os
 import uuid
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
+from itertools import takewhile
 from pathlib import Path
 from typing import Any
 
@@ -88,6 +91,21 @@ COMPACTION_TRIGGER_TOKENS = 150_000
 COMPACTION_BETA = "compact-2026-01-12"
 
 CACHE = {"type": "ephemeral"}
+
+# The longest reply, in output tokens, thinking included: the API cuts it off there.
+MAX_OUTPUT_TOKENS = 16_000
+# Seconds a request waits on a silent connection. The Anthropic SDK's default,
+# which LangChain switches off unless it is given one.
+REQUEST_TIMEOUT = 600.0
+# A turn takes a few requests. One that reaches this many isn't coming to an end.
+MAX_REQUESTS_PER_TURN = 50
+
+# Why the API cut a reply off, by the reply's stop reason. Its last tool call may be cut
+# short too, and LangChain completes such a call's JSON, so that it looks whole.
+CUT_OFF = {
+    "max_tokens": f"it reached the limit of {MAX_OUTPUT_TOKENS:,} output tokens",
+    "model_context_window_exceeded": "the conversation fills the model's context window",
+}
 
 # The system instruction's template sits next to this module. The plant's
 # rules, in words, take the place of RULES_PLACEHOLDER.
@@ -180,7 +198,8 @@ def make_claude(model: str, **overrides: Any) -> ClaudeChatModel:
     """Claude with prompt caching and server-side compaction turned on."""
     settings = dict(
         model=model,
-        max_tokens=16000,
+        max_tokens=MAX_OUTPUT_TOKENS,
+        timeout=REQUEST_TIMEOUT,
         effort="medium",
         betas=[COMPACTION_BETA],
         context_management={
@@ -291,6 +310,12 @@ def _started_by(messages: list[BaseMessage]) -> HumanMessage | None:
 def is_refusal(message: BaseMessage) -> bool:
     """Whether Claude declined the request in this reply."""
     return message.response_metadata.get("stop_reason") == "refusal"
+
+
+def _requests_made(messages: list[BaseMessage]) -> int:
+    """How many requests to Claude the last turn of a conversation has made: its replies."""
+    turn = takewhile(lambda message: not isinstance(message, HumanMessage), reversed(messages))
+    return sum(isinstance(message, AIMessage) for message in turn)
 
 
 def has_compaction(message: BaseMessage) -> bool:
@@ -525,9 +550,27 @@ class FactoryAgent:
         return [system, *state["messages"]]
 
     def _call_model(self, state: MessagesState) -> dict[str, Any]:
+        # What is raised here ends the turn with every tool call in the session
+        # answered: a call left without its result would fail each later request.
+        if _requests_made(state["messages"]) >= MAX_REQUESTS_PER_TURN:
+            raise RuntimeError(
+                f"Claude didn't finish the turn within {MAX_REQUESTS_PER_TURN} requests"
+            )
         if self.before_request is not None:
             self.before_request()
         reply = self.llm.invoke(self._model_input(state))
+        self._count_tokens(reply)
+        if why := CUT_OFF.get(reply.response_metadata.get("stop_reason")):
+            raise RuntimeError(f"Claude's reply was cut off: {why}")
+        if is_refusal(reply):
+            # Only that Claude refused is kept: a refusal can break off a reply
+            # that has called a tool. LangChain leaves an empty reply out of
+            # the next request.
+            reply = AIMessage("", id=reply.id, response_metadata=reply.response_metadata)
+        return {"messages": [reply]}
+
+    def _count_tokens(self, reply: BaseMessage) -> None:
+        """Add the tokens of a request that was answered to `usage`, and log them."""
         steps = request_usage(reply)
         summarized = has_compaction(reply)
         if not is_reported(reply) or (summarized and not any(s.compaction for s in steps)):
@@ -546,7 +589,6 @@ class FactoryAgent:
             )
         if summarized:
             logger.info("Earlier conversation was summarized (server-side compaction).")
-        return {"messages": [reply]}
 
     def _advance_clock(self, state: MessagesState) -> dict[str, Any]:
         # The turn is over: record the decision, then let the plant work the
