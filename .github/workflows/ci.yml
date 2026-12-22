@@ -36,10 +36,10 @@ jobs:
       - name: Import rules (import-linter)
         run: PYTHONPATH=. lint-imports
 
-      - name: random is imported only in digital_factory/plant/ and digital_factory/v1/plant/
+      - name: random is imported only in digital_factory/plant/
         run: |
-          if grep -rnE '^\s*(import random|from random)' digital_factory | grep -vE '^digital_factory/(v1/)?plant/'; then
-            echo "The random module may be imported only in digital_factory/plant/ and digital_factory/v1/plant/."
+          if grep -rnE '^\s*(import random|from random)' digital_factory | grep -vE '^digital_factory/plant/'; then
+            echo "The random module may be imported only in digital_factory/plant/."
             exit 1
           fi
 

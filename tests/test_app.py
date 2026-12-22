@@ -166,7 +166,9 @@ class TestChatApp(InTemporaryFolder):
         self.assertEqual((self.llm.calls, len(app.chat_message)), ([], 0))
 
     def test_a_config_that_cannot_be_used_is_a_message(self):
-        os.environ[CONFIG_VARIABLE] = str(CONFIGS / "simple.toml")
+        path = Path("bad.toml")  # in the test's own folder
+        path.write_text('name = "bad"\n')
+        os.environ[CONFIG_VARIABLE] = str(path)
         app = AppTest.from_file(APP, default_timeout=30).run()
 
         self.assertFalse(app.exception, app.exception)
