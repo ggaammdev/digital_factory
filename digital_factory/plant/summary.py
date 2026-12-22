@@ -50,6 +50,21 @@ def is_at_risk(order: OrderView, tick: int) -> bool:
     return not is_late(order, tick) and finish is not None and finish > order.due_at
 
 
+def queued_ticks(snapshot: Snapshot) -> dict[str, int]:
+    """Each machine's ticks of queued work (see the module's docstring), by machine: one pass
+    over the jobs."""
+    last_finish: dict[str, int] = {}  # machine -> the expected finish of its last job not held
+    for job in snapshot.jobs:
+        if job.expected_finish is not None:
+            last_finish[job.machine] = max(job.expected_finish, last_finish.get(job.machine, 0))
+    return {
+        machine.name: last_finish[machine.name] - snapshot.tick + 1
+        if machine.name in last_finish
+        else 0
+        for machine in snapshot.machines
+    }
+
+
 def summarize(
     snapshot: Snapshot, forecast: Mapping[int, Mapping[str, float]], config: PlantConfig
 ) -> dict[str, Any]:
@@ -129,21 +144,17 @@ def _add_orders(
 def _add_work(snapshot: Snapshot, totals: dict[str, Any], groups: dict[str, Any]) -> None:
     """Count the jobs queued and held and the machines broken, and each group's machines and
     ticks of queued work."""
-    last_finish: dict[str, int] = {}  # machine -> the expected finish of its last job not held
     for job in snapshot.jobs:
         totals["jobs_queued"] += job.state == "queued"
         totals["jobs_held"] += job.state == "held"
-        if job.expected_finish is not None:
-            last_finish[job.machine] = max(job.expected_finish, last_finish.get(job.machine, 0))
+    queued = queued_ticks(snapshot)
     work: dict[str, int] = {}  # group -> its machines' ticks of queued work, added up
     for machine in snapshot.machines:
         group = groups[machine.group]
         group["machines"] += 1
         group["machines_broken"] += machine.broken
         totals["machines_broken"] += machine.broken
-        finish = last_finish.get(machine.name)
-        ticks = 0 if finish is None else finish - snapshot.tick + 1
-        work[machine.group] = work.get(machine.group, 0) + ticks
+        work[machine.group] = work.get(machine.group, 0) + queued[machine.name]
     for name, ticks in work.items():
         groups[name]["queued_work_ticks"] = round(ticks / groups[name]["machines"], 1)
 
