@@ -1,0 +1,153 @@
+"""Closed-loop control, one tick at a time: the planner plans, Claude reviews, the plant works.
+
+On autopilot no person starts the turns. Each tick starts with a standing
+message in a new conversation, so what Claude is sent doesn't grow with the
+ticks that went before: of those it gets only its last notes, which the
+message carries.
+
+A turn can fail (the API is overloaded, say) or be refused. The planner has
+scheduled the tick by then, so its schedule stands, with whatever Claude
+changed before the failure, and the plant moves on. After FAILURE_LIMIT such
+ticks in a row the agent is taken to be failing for good and the run stops.
+
+`closed_loop_tick` runs one tick, `ClosedLoop` carries what a run keeps from
+one tick to the next, and `closed_loop_stop_reason` says when the run must
+stop. Whoever runs closed-loop control does it through them.
+
+Only Claude's turn may fail this way. The tick is planned before the turn and
+worked after it, both here and once each, so an exception of the planner or
+the plant reaches the caller as it is.
+"""
+
+import uuid
+from collections import deque
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass, field
+from textwrap import shorten
+
+from digital_factory.agent.control import AgentEvent, FactoryAgent, Turn, autopilot_message_id
+from digital_factory.plant.config import plural
+
+NOTES_KEPT = 5  # how many ticks' notes the next message carries
+NOTE_LIMIT = 500  # characters of a note the message carries; the decision log keeps it whole
+FAILED_TURN_NOTE = "The turn failed: "  # starts the note of a failed turn's decision row
+FAILURE_LIMIT = 3  # failed turns in a row that stop the run
+FAILURE_STOP_REASON = f"the agent failed {FAILURE_LIMIT} ticks in a row"
+
+
+@dataclass(frozen=True)
+class Note:
+    """What a tick left for the next ones: Claude's reply, or that its turn failed."""
+
+    tick: int  # the plant's tick
+    text: str
+
+
+@dataclass
+class ClosedLoop:
+    """One run of closed-loop control: what it counts, and what it carries from tick to tick.
+
+    The planner's settings aren't here: the agent's tools hold them, with
+    Claude's changes (`agent.tools.settings`).
+
+    `last_turn` is the last tick's turn, for a caller that shows it: its
+    conversation is dropped once the tick is over. Unlike the turns of
+    `FactoryAgent.turns`, a failed one ends with its "error" (or "refusal")
+    and "fallback" events.
+    """
+
+    user_id: str = "user_default"
+    reviewed_ticks: int = 0  # ticks whose turn Claude completed
+    failed_turns: int = 0  # ticks whose turn failed or was refused
+    failed_in_a_row: int = 0  # failed turns since the last completed one
+    notes: deque[Note] = field(default_factory=lambda: deque(maxlen=NOTES_KEPT))
+    last_turn: Turn | None = None
+
+
+def review_prompt(step: int, total: int, notes: Iterable[Note] = ()) -> str:
+    """The message that starts tick `step` of `total`: the autopilot's standing message, then
+    `notes`, oldest first, each on a line of its own and cut at NOTE_LIMIT characters."""
+    message = f"Autopilot ({step} of {total}): review this tick's schedule."
+    lines = [f"- Tick {note.tick}: {_one_line(note.text)}" for note in notes]
+    return "\n".join([message, "", "Your last notes, oldest first:", *lines]) if lines else message
+
+
+def _one_line(text: str) -> str:
+    # Hyphens join the parts of SKU and order names: never cut there.
+    return shorten(text, NOTE_LIMIT, placeholder=" ...", break_on_hyphens=False) or "(no note)"
+
+
+def closed_loop_tick(
+    agent: FactoryAgent, loop: ClosedLoop, step: int, total: int
+) -> Iterator[AgentEvent]:
+    """Tick `step` of `total` in closed-loop control, yielding the events of Claude's turn.
+
+    The planner plans the tick (unless the agent has no planner: then the
+    caller did), Claude reviews it in a new conversation that starts with
+    `review_prompt(step, total, loop.notes)`, and the plant ticks. If the turn
+    failed or was refused, it is recorded as far as it got, the plant works
+    the schedule as it stands, and a last event, of kind "fallback", says so.
+
+    The plant ticks after the turn's last event, so iterate to the end. An
+    exception of the planner or the plant is raised.
+    """
+    agent.plan_tick("closed-loop")
+    session_id, failure = str(uuid.uuid4()), None
+    prompt = review_prompt(step, total, loop.notes)
+    for event in agent.stream_message(prompt, loop.user_id, session_id, autopilot_message_id()):
+        if event.kind in ("error", "refusal"):
+            failure = event
+        yield event
+    if failure is None:
+        _count_review(agent, loop, session_id)
+        agent.tools.plant.tick()
+    else:
+        fallback = _count_failure(agent, loop, session_id, failure)
+        agent.tools.plant.tick()
+        yield fallback
+
+
+def _count_review(agent: FactoryAgent, loop: ClosedLoop, session_id: str) -> None:
+    """Count a turn Claude completed, and keep its reply as the tick's note."""
+    turn = _take_turn(agent, loop, session_id)
+    loop.reviewed_ticks += 1
+    loop.failed_in_a_row = 0
+    loop.notes.append(Note(agent.tools.turn.snapshot.tick, turn.events[-1].text))
+
+
+def _count_failure(
+    agent: FactoryAgent, loop: ClosedLoop, session_id: str, failure: AgentEvent
+) -> AgentEvent:
+    """Count and record a turn that ended in `failure`; returns the "fallback" event that says
+    what the plant works its tick with."""
+    changes = sum(action["applied"] for action in agent.tools.turn.actions)
+    made = f", with the {plural(changes, 'change')} made before the failure" if changes else ""
+    stood = f"The planner's schedule stood{made}."
+    agent.record_unfinished_turn(
+        f"{FAILED_TURN_NOTE}{failure.text}\n{stood}", loop.user_id, session_id
+    )
+    fallback = AgentEvent("fallback", text=stood)
+    turn = _take_turn(agent, loop, session_id)
+    # The session keeps a refusal, but not an error.
+    turn.events += [fallback] if failure.kind == "refusal" else [failure, fallback]
+    loop.failed_turns += 1
+    loop.failed_in_a_row += 1
+    loop.notes.append(Note(agent.tools.turn.snapshot.tick, f"(Your turn failed. {stood})"))
+    return fallback
+
+
+def _take_turn(agent: FactoryAgent, loop: ClosedLoop, session_id: str) -> Turn:
+    """The session's only turn, kept as `loop.last_turn`. Its conversation is dropped: no later
+    tick reads it, and a few hundred of them would take up a lot of memory."""
+    (turn,) = agent.turns(loop.user_id, session_id)
+    agent.end_session(loop.user_id, session_id)
+    loop.last_turn = turn
+    return turn
+
+
+def closed_loop_stop_reason(agent: FactoryAgent, loop: ClosedLoop) -> str | None:
+    """Why closed-loop control should stop after a tick, or None: Claude's turn failed
+    FAILURE_LIMIT ticks in a row, or the plant can't go on (`Plant.stalled_reason`)."""
+    if loop.failed_in_a_row >= FAILURE_LIMIT:
+        return FAILURE_STOP_REASON
+    return agent.tools.plant.stalled_reason()

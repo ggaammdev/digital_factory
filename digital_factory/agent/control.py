@@ -11,9 +11,10 @@ notes the state it leaves. The `agent` node asks Claude what to do next; if it
 answered with tool calls, the `tools` node runs them on the plant, one after
 another, and loops back. Once Claude answers in plain text its turn is over:
 `advance_clock` records the decision in the decision log, if the agent has
-one, and moves the plant on by one tick. The plant, reached through its
-interface (`Plant`), stays the single source of truth: the graph state only
-carries the conversation, checkpointed per session.
+one, and moves the plant on by one tick, unless the autopilot started the
+turn: it does that itself. The plant, reached through its interface (`Plant`),
+stays the single source of truth: the graph state only carries the
+conversation, checkpointed per session.
 
 A turn that fails before then, or that Claude refuses, ends there, and the
 clock stays where it was, so another turn may follow at the same tick. The
@@ -25,7 +26,9 @@ The loop runs in three modes, which the decision log records:
 
 - supervised: a person's message starts each turn;
 - closed-loop control (the autopilot): a standing message does, which carries
-  an id of its own (`autopilot_message_id`), and no person decides;
+  an id of its own (`autopilot_message_id`), and no person decides. The tick
+  belongs to `agent/autopilot.py`, which has it planned before the turn and
+  moves the plant on after it, whether or not the turn failed;
 - shadow: the plant the agent is given applies no action. The caller does the
   planner's part on the real plant, so the agent has no planner of its own and
   is handed each tick's plan (`FactoryAgent.begin_tick`).
@@ -210,6 +213,8 @@ class AgentEvent:
       "refusal"     Claude declined the request (`text`); the clock did not advance
       "compaction"  the earlier conversation was summarized to make room
       "error"       the turn failed (`text`); the clock did not advance
+      "fallback"    closed-loop control only, after an "error" or a "refusal": the planner's
+                    schedule stood (`text`), and the plant moved on (`agent/autopilot.py`)
     """
 
     kind: str
@@ -247,6 +252,11 @@ def autopilot_message_id() -> str:
 def is_autopilot(message: BaseMessage | None) -> bool:
     """Whether this message was sent by the autopilot rather than a person."""
     return isinstance(message, HumanMessage) and (message.id or "").startswith(AUTOPILOT_ID_PREFIX)
+
+
+def _started_by(messages: list[BaseMessage]) -> HumanMessage | None:
+    """The message that started the last turn of a conversation."""
+    return next((m for m in reversed(messages) if isinstance(m, HumanMessage)), None)
 
 
 def is_refusal(message: BaseMessage) -> bool:
@@ -402,6 +412,8 @@ class FactoryAgent:
         logger.info("FactoryAgent using %s via LangGraph.", self.model_name)
         self.llm = llm.bind_tools(self.lc_tools)
 
+        # The session memory: one conversation per thread.
+        self.checkpointer = InMemorySaver()
         self.graph = self._build_graph()
 
     def _build_graph(self) -> CompiledStateGraph:
@@ -413,8 +425,8 @@ class FactoryAgent:
         builder.add_edge(START, "begin_turn")
         builder.add_edge("begin_turn", "agent")
         # Claude asked for tool calls -> run them; otherwise its turn is over
-        # and the plant moves on by one tick, unless Claude refused: a refused
-        # turn ends like a failed one, with the clock where it was.
+        # and is recorded, unless Claude refused: a refused turn ends like a
+        # failed one, with the clock where it was.
         builder.add_conditional_edges(
             "agent",
             _after_reply,
@@ -422,20 +434,28 @@ class FactoryAgent:
         )
         builder.add_edge("tools", "agent")
         builder.add_edge("advance_clock", END)
-        # The checkpointer is the session memory: one conversation per thread.
-        return builder.compile(checkpointer=InMemorySaver())
+        return builder.compile(checkpointer=self.checkpointer)
 
     # --- The nodes ---
 
     def _begin_turn(self, state: MessagesState) -> dict[str, Any]:
-        # The first turn at a tick plans it. After a failed or refused turn the
-        # clock hasn't moved: planning again would queue more jobs and replace
-        # the planner's row, and a new record would lose what that turn changed
-        # when this one's row replaces its row.
-        if self.tools.plant.snapshot().tick != self._tick:
-            self.begin_tick(self._plan(self._mode(state["messages"][-1])))
+        self.plan_tick(self._mode(state["messages"][-1]))
         self._unrecorded = True
         return {}
+
+    def plan_tick(self, mode: str) -> None:
+        """The planner's part of the plant's tick, its row recorded in `mode`, unless the tick
+        is planned already.
+
+        A turn does this first. The autopilot does it before the turn, so that
+        an exception of the planner or the plant isn't taken for a failed turn.
+        """
+        # After a failed or refused turn the clock hasn't moved: planning again
+        # would queue more jobs and replace the planner's row, and a new record
+        # would lose what that turn changed when the next one's row replaces
+        # its row.
+        if self.tools.plant.snapshot().tick != self._tick:
+            self.begin_tick(self._plan(mode))
 
     def _plan(self, mode: str) -> Plan | None:
         """The planner's part of the tick, with the stock covers Claude's changes left in force;
@@ -487,9 +507,11 @@ class FactoryAgent:
 
     def _advance_clock(self, state: MessagesState) -> dict[str, Any]:
         # The turn is over: record the decision, then let the plant work the
-        # tick, one per completed turn.
-        self._record_decision(state["messages"], state["messages"][-1].text)
-        self.tools.plant.tick()
+        # tick, one per completed turn. The autopilot works its ticks itself.
+        messages = state["messages"]
+        self._record_decision(messages, messages[-1].text)
+        if not is_autopilot(_started_by(messages)):
+            self.tools.plant.tick()
         return {}
 
     # --- The decision log ---
@@ -511,7 +533,7 @@ class FactoryAgent:
         self._unrecorded = False
         if self.decisions is None:
             return
-        start = next((m for m in reversed(messages) if isinstance(m, HumanMessage)), None)
+        start = _started_by(messages)
         turn = self.tools.turn
         self.decisions.record(
             DecisionRecord(
@@ -578,7 +600,8 @@ class FactoryAgent:
         "tool_call" and "tool_result" pair for each tool it uses. `message_id`
         sets the id of the stored user message, so a caller can find the turn
         again in `history`; one from `autopilot_message_id` marks the turn as
-        the autopilot's.
+        the autopilot's, which leaves the plant's tick to its caller
+        (`closed_loop_tick`).
         """
         config = self._config(user_id, session_id)
         user_message = HumanMessage(message, id=message_id)
@@ -619,3 +642,10 @@ class FactoryAgent:
             elif turns:
                 turns[-1].events.extend(_stored_events(message))
         return turns
+
+    def end_session(
+        self, user_id: str = "user_default", session_id: str = "session_default"
+    ) -> None:
+        """Drop a session's conversation from memory: it has no `history` or `turns` any more."""
+        config = self._config(user_id, session_id)
+        self.checkpointer.delete_thread(config["configurable"]["thread_id"])
