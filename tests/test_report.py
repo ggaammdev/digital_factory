@@ -49,6 +49,7 @@ def result(config, who, seed, profit, on_time=80.0, fill=60.0):
         "stop_reason": None,
         "metrics": {
             "profit": profit,
+            "penalties": 100.0 * seed,
             "orders_placed": 10,
             "on_time_delivery_pct": on_time,
             "mean_lateness_ticks": None,
@@ -128,6 +129,8 @@ class ReportTest(unittest.TestCase):
         best = "`first_come` had the highest mean profit ($4,750 a run), ahead of `family_batch`"
         self.assertIn(best, text)
         self.assertIn("Of those runs, 1 made more than the $1,500", text)
+        usual = "$0 in penalties, against $50 a run over all its seeds, so a review had less than"
+        self.assertIn(usual, text)
         self.assertIn("| small | 0 | 7 | 0 | 0 | 0 | 0 | 0 | 26.0% (13 of 50) |", text)
         self.assertIn(f"| small | `{OPUS}` | 0 | $0.50 | $0.010 | 12 | 1,500 | 0 |", text)
         self.assertIn("git diff aaaaaaa bbbbbbb", text)
@@ -184,7 +187,10 @@ class ReportTest(unittest.TestCase):
         text = self.report()
         self.assertNotIn("The large_no_stock plant", text)
         self.assertIn("| `family_batch` alone, no stock kept | 0 | $40,000 |", text)
-        self.assertIn("50 ticks, more than any other row", text)
+        self.assertIn(
+            "`family_batch` alone made $40,000, against $10,000 with stock ($30,000 more)", text
+        )
+        self.assertIn("more than any other row", text)
         self.assertNotIn("The likely main reason", text)  # on-time delivery is the same
         self.assertIn("It turned away every stock customer: its fill rate was 0.0%.", text)
         self.assertIn("This report has no run of Claude's review with this setting.", text)
@@ -194,13 +200,14 @@ class ReportTest(unittest.TestCase):
         self.assertIn(reason, self.report())
         self.store(result("large_no_stock", "planner-family_batch", 0, 5000.0, fill=20.0))
         text = self.report()
+        self.assertIn("$5,000, against $10,000 with stock ($5,000 less). Its fill rate", text)
         self.assertNotIn("more than any other row", text)
         self.assertNotIn("turned away every", text)
         self.assertNotIn("rules help", text)
         for folder in self.runs.glob("large__*"):
             shutil.rmtree(folder)
         text = self.report()
-        self.assertIn("the only row of the plant's table", text)
+        self.assertIn("`family_batch` alone made $5,000. Its fill rate", text)
         self.assertNotIn("rules help", text)
 
     def test_with_no_run_on_claude(self):

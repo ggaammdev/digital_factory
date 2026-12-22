@@ -86,11 +86,12 @@ The rules are invented. The numbers below come from the plant's config, and are 
 | | `configs/small.toml` (default) | `configs/large.toml` |
 |---|---|---|
 | SKUs | 20 | 5,000 |
-| Product families | 4, of which 2 made to stock | 100, of which 30 made to stock |
-| Machines | 4 in 2 groups, 12 units a tick each | 20 in 5 groups, 20 units a tick each |
+| Product families | 4, of which 2 made to stock | 40, of which 10 made to stock |
+| SKUs made to stock | 10, which take half of the orders | 50, which take 60% of the orders |
+| Machines | 4 in 2 groups, 12 units a tick each | 20 in 5 groups, 15 units a tick each |
 | Orders | about 3 a tick | about 20 a tick |
-| Starting cash | $37,974 | $344,032 |
-| Running cost | $934 a tick | $4,926 a tick |
+| Starting cash | $37,974 | $244,641 |
+| Running cost | $934 a tick | $3,434 a tick |
 
 Two more are variants: `configs/small_limited.toml` is the small plant with write-back limits, and `configs/large_no_stock.toml` is the large plant with no stock kept, for one row of the evaluation report.
 
@@ -101,7 +102,7 @@ python scripts/make_plant_config.py --name medium --skus 200 --families 10 --sto
 python -m digital_factory.evaluation run --config configs/medium.toml --who family_batch
 ```
 
-This writes `configs/medium.toml`. The generator draws each family's cost, price and daily cycle, and sets the machines' speed so that the expected work fills a share of their capacity. That share is `--load` (default 0.85). Its other options are `--running-cost-share`, `--due-in LOW HIGH`, `--max-probability` (of a breakdown), `--seed` and `--out`. The same settings give the same file.
+This writes `configs/medium.toml`. The generator draws each family's cost, price and daily cycle, and sets the machines' speed so that the expected work fills a share of their capacity. That share is `--load` (default 0.85). Leave room in it for changeovers: the more families share a group's machines, the more time those take. `--stock-skus` and `--stock-order-share` set how many of the SKUs are made to stock and what share of the orders they take, for a plant that keeps a few fast sellers in stock. Its other options are `--running-cost-share`, `--due-in LOW HIGH`, `--max-probability` (of a breakdown), `--seed` and `--out`. The same settings give the same file.
 
 You can also write or edit a config by hand. A mistake in it is reported with the name of the key.
 
@@ -159,17 +160,17 @@ The large plant has 250 times the small one's SKUs. What Claude is sent doesn't 
 
 The decision log stores a summary of the plant's state, with a line per machine group and product family and none per SKU. A test keeps it under 20,000 characters on the large plant. A config holds a count of SKUs per family, never a line per SKU.
 
-In the [evaluation report](docs/evaluation.md), Claude's review cost $0.024 a tick on the small plant and $0.099 on the large one. The largest prompts were 10,255 and 18,518 tokens. What Claude is sent depends on the orders and machines that need attention.
+In the [evaluation report](docs/evaluation.md), Claude's review cost $0.024 a tick on the small plant and $0.046 on the large one. The largest prompts were 10,255 and 12,130 tokens. What Claude is sent depends on the orders and machines that need attention.
 
 ## Evaluation results
 
 From the [evaluation report](docs/evaluation.md), with runs of 50 ticks. Claude's review (Claude Opus 5.5) has one run on each plant: an example, not proof of a gain.
 
 - **Small plant, seed 0**: `family_batch` with Claude's review made $21,809, against $20,338 for `family_batch` alone on the same orders.
-- **Large plant, seed 0**: $178,418 with Claude's review, against $87,245 for `family_batch` alone.
-- **Planners alone, seeds 0 to 19**: `family_batch` had the highest mean profit of the three on both plants, $17,406 and $102,041.
-- **Large plant with no stock kept**: With this one setting changed, `family_batch` alone made more than the run with Claude's review: $336,288 on seed 0. It turned away every customer who buys from stock. Claude's review was not run with this setting.
-- **Limits**: Every run was on the emulated plant, whose rules are invented. The advice in Claude's instructions had been tried out on these same orders, so its results may look better than on others.
+- **Large plant, seed 0**: $254,736 with Claude's review, against $233,589 for `family_batch` alone. Late orders cost the planner more on this seed than usual, so there was more to win back.
+- **Planners alone, seeds 0 to 19**: `family_batch` had the highest mean profit of the three on both plants, $17,406 and $221,370.
+- **Large plant with no stock kept**: With this one setting changed, `family_batch` alone made less, $151,563 on average over the same 20 seeds, because it turned away every customer who buys from stock. Claude's review was not run with this setting.
+- **Limits**: Every run was on the emulated plant, whose rules are invented. The advice in Claude's instructions had been tried out on the small plant's orders, so its result there may look better than on others.
 
 ## From emulated plant to digital twin
 
@@ -302,8 +303,8 @@ Do steps 1 to 3 before the meeting. The times and costs are those of earlier run
 
 Good to know:
 
-- **To show scale**, start with `DIGITAL_FACTORY_CONFIG=configs/large.toml` in front of the command in step 1. There, 20 ticks take about 6 minutes and cost about $2.
-- **Cash falls at first**, steeply on the large plant, because the planner fills the empty stock and materials are paid before anything is sold.
+- **To show scale**, start with `DIGITAL_FACTORY_CONFIG=configs/large.toml` in front of the command in step 1. There, 20 ticks take about 3 minutes and cost about $1. Claude has more to do on it: in the stored run it changed something in 15 of the first 20 ticks.
+- **Cash falls at first**, because the planner fills the empty stock and materials are paid before anything is sold. It is usually back above its start by tick 20 on the large plant and by tick 30 on the small one.
 - **Don't reload the page**: the session is lost.
 - **For the same orders every time**, use the command line, such as `python -m digital_factory --seed 0 --autopilot 20`. The chat page has no seed setting. Claude's answers still vary.
 

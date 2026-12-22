@@ -9,11 +9,11 @@ A run has a seed, a number that fixes its luck: which orders arrive when, and th
 In short:
 
 - **Claude's review on the small plant:** `family_batch` with Claude's review made $21,809 on seed 0, against $20,338 for `family_batch` alone on the same orders ($1,471 more). That is one run: an example, not proof of a gain.
-- **Claude's review on the large plant:** `family_batch` with Claude's review made $178,418 on seed 0, against $87,245 for `family_batch` alone on the same orders ($91,173 more). That is one run: an example, not proof of a gain.
+- **Claude's review on the large plant:** `family_batch` with Claude's review made $254,736 on seed 0, against $233,589 for `family_batch` alone on the same orders ($21,146 more). That is one run: an example, not proof of a gain.
 - **The planners alone on the small plant:** `family_batch` had the highest mean profit ($17,406 a run), ahead of `first_come` ($14,402) and `earliest_due` ($13,750).
-- **The planners alone on the large plant:** `family_batch` had the highest mean profit ($102,041 a run), ahead of `earliest_due` (-$115,214) and `first_come` (-$129,109).
-- **The large plant with no stock kept for the products sold from stock:** `family_batch` alone made $322,077 a run over 50 ticks, more than any other row of the plant's table (the next best is `family_batch` with Claude's review, $178,418). It turned away every stock customer: its fill rate was 0.0%. This report has no run of Claude's review with this setting.
-- **Cost:** Claude's review cost $0.024 a tick on the small plant and $0.099 a tick on the large plant. The planners cost nothing.
+- **The planners alone on the large plant:** `family_batch` had the highest mean profit ($221,370 a run), ahead of `first_come` ($130,530) and `earliest_due` ($127,001).
+- **The large plant with no stock kept for the products sold from stock:** on average over runs of 50 ticks, `family_batch` alone made $151,563, against $221,370 with stock ($69,807 less). It turned away every stock customer: its fill rate was 0.0%. This report has no run of Claude's review with this setting.
+- **Cost:** Claude's review cost $0.024 a tick on the small plant and $0.046 a tick on the large plant. The planners cost nothing.
 
 ## 1. What was measured
 
@@ -25,10 +25,10 @@ In short:
 
 | Kind of run | Runs | Commit measured | Finished (UTC) |
 |---|---|---|---|
-| Planners alone | 140 | `f2c3e8787d0fe0e037c2b93ffac23581f974cce6` | 2026-12-22 17:42 to 2026-12-22 17:43 |
-| Claude's review | 2 | `4092705d717971d80d5d3764e32df9a50a5de1fe` | 2026-12-22 12:29 to 2026-12-22 12:50 |
+| Planners alone | 140 | `2c2fa6f5529d6ffca2018f19b4121dab6ad51377` | 2026-12-22 18:42 |
+| Claude's review | 2 | `2c2fa6f5529d6ffca2018f19b4121dab6ad51377`, `4092705d717971d80d5d3764e32df9a50a5de1fe` | 2026-12-22 12:29 to 2026-12-22 19:05 |
 
-A commit names an exact version of the code. This command shows what changed in the plant and the planners between the two, or nothing if they are the same: `git diff 4092705 f2c3e87 -- digital_factory/plant digital_factory/policies`
+A commit names an exact version of the code. This command shows what changed in the plant and the planners between the two, or nothing if they are the same: `git diff 4092705 2c2fa6f -- digital_factory/plant digital_factory/policies`
 
 Only complete runs of 50 ticks are reported, and of Claude's review only those on `claude-opus-5-5` and `family_batch`. No stored run is left out.
 
@@ -83,7 +83,7 @@ How `family_batch` with Claude's review did against each planner alone, on the s
 | `first_come` alone | 0-19 | 20 | $14,402 | $2,801 | $23,786 | 89.4% | 3.8 | 72.1% | 75.2% | 38.8 | 1.6 | 4 |
 | `earliest_due` alone | 0-19 | 20 | $13,750 | $6,700 | $24,883 | 89.2% | 2.3 | 82.3% | 74.4% | 40.9 | 1.4 | 3.7 |
 
-Over its 20 runs, `family_batch` alone made from $8,232 to $32,077. Of those runs, 4 made more than the $21,809 of `family_batch` with Claude's review.
+Over its 20 runs, `family_batch` alone made from $8,232 to $32,077. Of those runs, 4 made more than the $21,809 of `family_batch` with Claude's review. On seed 0, late orders cost `family_batch` alone $525 in penalties, against $1,550 a run over all its seeds, so a review had less than usual to win back there.
 
 Of the planners alone, `family_batch` had the highest mean profit ($17,406 a run), ahead of `first_come` ($14,402) and `earliest_due` ($13,750).
 
@@ -91,42 +91,40 @@ Of the planners alone, `family_batch` had the highest mean profit ($17,406 a run
 
 Claude's row is one run: an example, not proof of a gain.
 
-The plant has 20 machines in 5 machine groups, each group making its own product families. About 1,002 orders arrive in a run. Its SKUs (the separate products in its catalog), prices and costs are in `configs/large.toml`.
+The plant has 20 machines in 5 machine groups, each group making its own product families. About 1,003 orders arrive in a run. Its SKUs (the separate products in its catalog), prices and costs are in `configs/large.toml`.
 
 **On seed 0**, where every row faced the same orders:
 
 | Who decides | Seeds | Profit | On-time delivery | Mean lateness | Fill rate | Utilization | Changeovers | Downtime | Repairs |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| `family_batch` alone, no stock kept | 0 | $336,288 | 97.7% | 4.5 | 0.0% | 64.8% | 325.6 | 18 | 29 |
-| `family_batch` with Claude's review | 0 | $178,418 | 91.1% | 1.9 | 63.5% | 73.7% | 256.1 | 7 | 42 |
-| `family_batch` alone | 0 | $87,245 | 76.1% | 3.8 | 64.4% | 71.3% | 266.2 | 21 | 31 |
-| `first_come` alone | 0 | -$138,973 | 39.7% | 5.2 | 57.4% | 54.5% | 440.4 | 15 | 21 |
-| `earliest_due` alone | 0 | -$156,280 | 27.9% | 5.1 | 62.1% | 53.0% | 454.8 | 15 | 22 |
+| `family_batch` with Claude's review | 0 | $254,736 | 96.8% | 1.1 | 82.4% | 73.7% | 234.3 | 6 | 32 |
+| `family_batch` alone | 0 | $233,589 | 87.1% | 4.3 | 82.9% | 74.1% | 223.6 | 9 | 26 |
+| `family_batch` alone, no stock kept | 0 | $161,757 | 99.2% | 7.5 | 0.0% | 56.0% | 163.3 | 3 | 22 |
+| `first_come` alone | 0 | $140,385 | 78.3% | 5 | 54.8% | 58.0% | 411.2 | 9 | 20 |
+| `earliest_due` alone | 0 | $130,090 | 65.1% | 4 | 78.6% | 57.1% | 418.5 | 10 | 19 |
 
 How `family_batch` with Claude's review did against each planner alone, on the same orders:
 
-- Against `family_batch` alone, no stock kept: $157,870 less profit ($178,418 against $336,288); better on mean lateness (1.9 against 4.5), fill rate (63.5% against 0.0%), utilization (73.7% against 64.8%), changeovers (256.1 against 325.6) and downtime (7 against 18); worse on on-time delivery (91.1% against 97.7%) and repairs (42 against 29).
-- Against `family_batch` alone: $91,173 more profit ($178,418 against $87,245); better on on-time delivery (91.1% against 76.1%), mean lateness (1.9 against 3.8), utilization (73.7% against 71.3%), changeovers (256.1 against 266.2) and downtime (7 against 21); worse on fill rate (63.5% against 64.4%) and repairs (42 against 31).
-- Against `first_come` alone: $317,391 more profit ($178,418 against -$138,973); better on on-time delivery (91.1% against 39.7%), mean lateness (1.9 against 5.2), fill rate (63.5% against 57.4%), utilization (73.7% against 54.5%), changeovers (256.1 against 440.4) and downtime (7 against 15); worse on repairs (42 against 21).
-- Against `earliest_due` alone: $334,697 more profit ($178,418 against -$156,280); better on on-time delivery (91.1% against 27.9%), mean lateness (1.9 against 5.1), fill rate (63.5% against 62.1%), utilization (73.7% against 53.0%), changeovers (256.1 against 454.8) and downtime (7 against 15); worse on repairs (42 against 22).
+- Against `family_batch` alone: $21,146 more profit ($254,736 against $233,589); better on on-time delivery (96.8% against 87.1%), mean lateness (1.1 against 4.3) and downtime (6 against 9); worse on fill rate (82.4% against 82.9%), utilization (73.7% against 74.1%), changeovers (234.3 against 223.6) and repairs (32 against 26).
+- Against `family_batch` alone, no stock kept: $92,979 more profit ($254,736 against $161,757); better on mean lateness (1.1 against 7.5), fill rate (82.4% against 0.0%) and utilization (73.7% against 56.0%); worse on on-time delivery (96.8% against 99.2%), changeovers (234.3 against 163.3), downtime (6 against 3) and repairs (32 against 22).
+- Against `first_come` alone: $114,351 more profit ($254,736 against $140,385); better on on-time delivery (96.8% against 78.3%), mean lateness (1.1 against 5), fill rate (82.4% against 54.8%), utilization (73.7% against 58.0%), changeovers (234.3 against 411.2) and downtime (6 against 9); worse on repairs (32 against 20).
+- Against `earliest_due` alone: $124,645 more profit ($254,736 against $130,090); better on on-time delivery (96.8% against 65.1%), mean lateness (1.1 against 4), fill rate (82.4% against 78.6%), utilization (73.7% against 57.1%), changeovers (234.3 against 418.5) and downtime (6 against 10); worse on repairs (32 against 19).
 
 **Over all the seeds run:**
 
 | Who decides | Seeds | Runs | Mean profit | Lowest | Highest | On-time delivery | Mean lateness | Fill rate | Utilization | Changeovers | Downtime | Repairs |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| `family_batch` alone, no stock kept | 0-19 | 20 | $322,077 | $300,017 | $349,477 | 95.4% | 3.1 | 0.0% | 64.7% | 304.4 | 15.2 | 26.4 |
-| `family_batch` with Claude's review | 0 | 1 | $178,418 | $178,418 | $178,418 | 91.1% | 1.9 | 63.5% | 73.7% | 256.1 | 7 | 42 |
-| `family_batch` alone | 0-19 | 20 | $102,041 | $76,697 | $120,673 | 76.9% | 4.1 | 65.9% | 71.8% | 264.4 | 17.9 | 30.2 |
-| `earliest_due` alone | 0-19 | 20 | -$115,214 | -$158,491 | -$53,594 | 34.0% | 4.4 | 63.2% | 53.6% | 450 | 13.8 | 21.1 |
-| `first_come` alone | 0-19 | 20 | -$129,109 | -$187,424 | -$76,674 | 45.2% | 5.3 | 58.8% | 54.4% | 443.2 | 13.3 | 21.4 |
+| `family_batch` with Claude's review | 0 | 1 | $254,736 | $254,736 | $254,736 | 96.8% | 1.1 | 82.4% | 73.7% | 234.3 | 6 | 32 |
+| `family_batch` alone | 0-19 | 20 | $221,370 | $195,661 | $249,789 | 92.3% | 3.5 | 85.0% | 72.8% | 223.2 | 9.6 | 25.1 |
+| `family_batch` alone, no stock kept | 0-19 | 20 | $151,563 | $108,996 | $196,081 | 99.0% | 2.7 | 0.0% | 56.2% | 146.8 | 1.8 | 23.9 |
+| `first_come` alone | 0-19 | 20 | $130,530 | $113,874 | $142,975 | 83.8% | 4.6 | 58.7% | 57.8% | 410.2 | 9.8 | 18 |
+| `earliest_due` alone | 0-19 | 20 | $127,001 | $99,934 | $149,452 | 74.1% | 3.1 | 81.8% | 56.7% | 421.9 | 8.9 | 17.6 |
 
-Over its 20 runs, `family_batch` alone made from $76,697 to $120,673. Of those runs, none made more than the $178,418 of `family_batch` with Claude's review.
+Over its 20 runs, `family_batch` alone made from $195,661 to $249,789. Of those runs, none made more than the $254,736 of `family_batch` with Claude's review. On seed 0, late orders cost `family_batch` alone $17,073 in penalties, against $6,786 a run over all its seeds, so a review had more than usual to win back there.
 
-Of the planners alone, `family_batch` had the highest mean profit ($102,041 a run), ahead of `earliest_due` (-$115,214) and `first_come` (-$129,109).
+Of the planners alone, `family_batch` had the highest mean profit ($221,370 a run), ahead of `first_come` ($130,530) and `earliest_due` ($127,001).
 
-**No stock kept.** One row has one setting changed: no stock is kept for the stock families, which are the products sold from stock (`configs/large_no_stock.toml`, otherwise the same plant). With it, `family_batch` alone made $322,077 a run over 50 ticks, more than any other row of the plant's table (the next best is `family_batch` with Claude's review, $178,418). It turned away every stock customer: its fill rate was 0.0%. This report has no run of Claude's review with this setting. On seed 0 it made $336,288, more than any other row of the plant's table (the next best is `family_batch` with Claude's review, $178,418).
-
-The likely main reason is that no machine time goes to making stock, so more made-to-order orders ship on time: 95.4%, against 76.9% for `family_batch` alone. Two of the emulated plant's rules help too: stock left at the end of a run counts for nothing, and a customer turned away costs only that sale, never a later one. This is an explanation that fits the figures, not something the runs prove.
+**No stock kept.** One row has one setting changed: no stock is kept for the stock families, which are the products sold from stock (`configs/large_no_stock.toml`, otherwise the same plant). With it, on average over runs of 50 ticks, `family_batch` alone made $151,563, against $221,370 with stock ($69,807 less). It turned away every stock customer: its fill rate was 0.0%. This report has no run of Claude's review with this setting. On seed 0 it made $161,757, against $233,589 with stock ($71,833 less).
 
 ## 4. What Claude changed
 
@@ -135,7 +133,7 @@ Claude may change the planner's schedule only by moving a job, holding a job, re
 | Plant | Seed | Moves | Holds | Releases | Repairs | Stock settings | Refused | Ticks with no change |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | small | 0 | 35 | 0 | 0 | 1 | 0 | 0 | 62.0% (31 of 50) |
-| large | 0 | 242 | 0 | 0 | 25 | 0 | 0 | 2.0% (1 of 50) |
+| large | 0 | 79 | 0 | 0 | 13 | 0 | 0 | 16.0% (8 of 50) |
 
 Moves include the ones Claude tried and undid: the try and the move back both count. Repairs are Claude's own, on top of the planner's. Refused changes are those the plant did not accept. The last two columns count the turns Claude completed, not failed ones.
 
@@ -152,16 +150,16 @@ The planners are code: they call no AI model and cost nothing. Claude's review i
 | Plant | Model | Seed | Cost of the run | Cost a tick | Requests | Largest prompt (tokens) | Failed turns |
 |---|---|---:|---:|---:|---:|---:|---:|
 | small | `claude-opus-5-5` | 0 | $1.22 | $0.024 | 155 | 10,255 | 0 |
-| large | `claude-opus-5-5` | 0 | $4.94 | $0.099 | 425 | 18,518 | 0 |
+| large | `claude-opus-5-5` | 0 | $2.28 | $0.046 | 226 | 12,130 | 0 |
 
-Together: $6.15. The costs are worked out from the tokens the Claude API reported and its list prices. Claude makes one or more requests a tick, as it looks things up and makes changes; the largest prompt is the most it was sent in one request. What it is sent depends on the orders and machines that need attention, not on how many SKUs the plant has. A failed turn is a tick whose review failed: the planner's schedule stood, with any change Claude made before the failure.
+Together: $3.50. The costs are worked out from the tokens the Claude API reported and its list prices. Claude makes one or more requests a tick, as it looks things up and makes changes; the largest prompt is the most it was sent in one request. What it is sent depends on the orders and machines that need attention, not on how many SKUs the plant has. A failed turn is a tick whose review failed: the planner's schedule stood, with any change Claude made before the failure.
 
 ## 7. Limits
 
 - **Few runs on Claude.** Claude's review has 1 run on the small plant and 1 run on the large plant. That is too few to show a gain that would hold on other seeds.
 - **Claude's answers vary.** The same run done again can bring other changes, another profit and another cost. A planner's run repeats exactly.
-- **Claude's instructions had met these orders before.** Before the runs on Claude, the advice in its instructions was tried out with a stand-in: a reviewer that follows fixed rules, written in code. The seeds used for that include seed 0. So Claude's results here may look better than they would on seeds the advice was never tried on.
-- **Short runs.** A run stops after 50 ticks. What its schedule would earn later isn't counted, for better or worse.
+- **Claude's instructions had met the small plant's orders before.** Before the runs on Claude, the advice in its instructions was tried out with a stand-in: a reviewer that follows fixed rules, written in code. The seeds used for that on this plant include seed 0. So Claude's result there may look better than it would on seeds the advice was never tried on.
+- **Short runs.** A run stops after 50 ticks. What its schedule would earn later isn't counted, for better or worse. Every run also starts with an empty plant, so its queues are shorter and fewer orders are late than after a longer time.
 - **An emulated plant with invented rules.** Its orders, prices, costs and breakdowns are made up. No company's data is in it.
 - **Nothing here has been validated against a real plant.** The tests check that the software follows its own rules.
 - **One step per order.** An order is made on one machine, in one step. The plant has no products that pass through several machines.
@@ -185,7 +183,7 @@ python -m digital_factory.evaluation run --config configs/small.toml --who agent
 python -m digital_factory.evaluation run --config configs/large.toml --who agent --planner family_batch --model claude-opus-5-5 --seeds 0 --ticks 50 --paid
 ```
 
-Claude's numbers will differ from run to run. On another commit than `4092705d717971d80d5d3764e32df9a50a5de1fe` they may differ more, because Claude's instructions or tools may have changed.
+Claude's numbers will differ from run to run. On another commit than `2c2fa6f5529d6ffca2018f19b4121dab6ad51377`, `4092705d717971d80d5d3764e32df9a50a5de1fe` they may differ more, because Claude's instructions or tools may have changed.
 
 Then write this report:
 

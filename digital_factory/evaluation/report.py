@@ -34,10 +34,10 @@ REPORT_PATH = RUNS_DIR.parent / "docs" / "evaluation.md"
 COMMAND = "python -m digital_factory.evaluation"
 NO_STOCK = "_no_stock"  # how the name of a plant's config with no stock kept ends
 
-# The seeds on which the advice in Claude's instruction was tried, on one plant or the other, with
-# a reviewer written in code, before the runs on Claude. No result file holds this; it is never
-# printed.
-ADVICE_TRIED_ON = frozenset(range(14)) | frozenset(range(20, 180))
+# By plant config, the seeds on which the advice in Claude's instruction was tried, with a reviewer
+# written in code, before the runs on Claude. No result file holds this. The large plant has none:
+# the advice was tried on an earlier version of it, which had other orders.
+ADVICE_TRIED_ON = {"small": frozenset(range(14)) | frozenset(range(20, 180))}
 
 PLANNER_WORDS = {
     "first_come": "takes the machine with the least queued work and puts the job at the end of its "
@@ -452,7 +452,8 @@ def provenance(plants: Sequence[PlantRuns]) -> list[str]:
         if runs
     ]
     lines = table(("Kind of run", "Runs", "Commit measured", "Finished (UTC)"), rows, left=4)
-    pair = sorted({run.result["commit"] or "" for run in every})
+    by_time = sorted(every, key=lambda run: run.result["finished_at"])
+    pair = list(dict.fromkeys(run.result["commit"] or "" for run in by_time))  # the older first
     if len(pair) == 2 and all(pair):
         lines += [
             "A commit names an exact version of the code. This command shows what changed in the "
@@ -615,7 +616,8 @@ def against(ours: Group, theirs: Group) -> str:
 
 
 def spread(review: Group, plant: PlantRuns) -> list[str]:
-    """Where the review's profit lies among all the runs of its planner alone."""
+    """Where the review's profit lies among all the runs of its planner alone, and how much its
+    seeds gave it to fix."""
     alone = plant.alone(review.planner, review.no_stock)
     if alone is None or len(alone.runs) == 1:
         return []
@@ -623,9 +625,26 @@ def spread(review: Group, plant: PlantRuns) -> list[str]:
     return [
         f"Over its {len(alone.runs)} runs, {alone.label} made from {money(min(alone.profits))} to "
         f"{money(max(alone.profits))}. Of those runs, {above or 'none'} made more than the "
-        f"{money(review.profit)} of {review.label}.",
+        f"{money(review.profit)} of {review.label}.{to_fix(review, alone)}",
         "",
     ]
+
+
+def to_fix(review: Group, alone: Group) -> str:
+    """Whether lateness cost the planner alone more on the review's seeds than on all it ran on:
+    that is what a review can win back, so it says if those seeds favour Claude."""
+    same = alone.on(review.seeds)
+    if same is None or same.seeds == alone.seeds:
+        return ""
+    here, usual = (group.mean_of("penalties") or 0 for group in (same, alone))
+    if money(here) == money(usual):
+        return ""
+    than = "more" if here > usual else "less"
+    return (
+        f" On {seeds_named(review.seeds)}, late orders cost {alone.label} {money(here)} in "
+        f"penalties, against {money(usual)} a run over all its seeds, so a review had {than} than "
+        "usual to win back there."
+    )
 
 
 def ranking(planners: Sequence[Group]) -> str:
@@ -649,8 +668,8 @@ def no_stock(row: Group, plant: PlantRuns) -> list[str]:
     )
     for review in plant.reviews:
         if (ours := row.on(review.seeds)) is not None:
-            place = rank(ours, plant.same_orders(review))
-            text += f" On {seeds_named(ours.seeds)} it made {money(ours.profit)}, {place}."
+            made = against_stock(ours, plant.same_orders(review))
+            text += f" On {seeds_named(ours.seeds)} it made {made}."
     won = all(group is row or group.profit < row.profit for group in plant.groups)
     return [text, "", *(why_no_stock(row, plant) if won and len(plant.groups) > 1 else [])]
 
@@ -676,8 +695,8 @@ def why_no_stock(row: Group, plant: PlantRuns) -> list[str]:
 
 def no_stock_words(row: Group, plant: PlantRuns) -> str:
     """Whether the row made the most profit, whom it turned away, and whether Claude reviewed."""
-    text = f"{code(row.planner)} alone made {money(row.profit)} a run over "
-    text += f"{DEFAULT_TICKS} ticks, {rank(row, plant.groups)}. "
+    text = f"on average over runs of {DEFAULT_TICKS} ticks, {code(row.planner)} alone made "
+    text += f"{against_stock(row, plant.groups)}. "
     fill = row.mean_of("fill_rate_pct")
     text += "It turned away every stock customer: its" if fill == 0 else "Its"
     text += f" fill rate was {pct(fill)}."
@@ -686,15 +705,18 @@ def no_stock_words(row: Group, plant: PlantRuns) -> str:
     return text
 
 
-def rank(row: Group, rows: Sequence[Group]) -> str:
-    """How `row` did among `rows`, which come by mean profit."""
+def against_stock(row: Group, rows: Sequence[Group]) -> str:
+    """What `row`, with no stock kept, made against its planner with stock, and whether that is the
+    most of `rows`, which come by mean profit."""
+    text = money(row.profit)
     others = [group for group in rows if group.label != row.label]
-    if not others:
-        return "the only row of the plant's table"
-    best = f"{others[0].label}, {money(others[0].profit)}"
-    if row.profit > others[0].profit:
-        return f"more than any other row of the plant's table (the next best is {best})"
-    return f"not more than every other row of the plant's table (the best is {best})"
+    for g in others:
+        if (g.planner, g.reviewed, g.seeds) == (row.planner, False, row.seeds):
+            text += f", against {money(g.profit)} with stock ({gap_words(row.profit - g.profit)})"
+    if others and row.profit > others[0].profit:
+        best = f"{others[0].label}, {money(others[0].profit)}"
+        text += f": more than any other row of the plant's table (the next best is {best})"
+    return text
 
 
 # What Claude changed, shadow mode and cost --------------------------------
@@ -783,18 +805,21 @@ def limits(plants: Sequence[PlantRuns]) -> list[str]:
             "- **Claude's answers vary.** The same run done again can bring other changes, another "
             "profit and another cost. A planner's run repeats exactly.",
         ]
-    if tried := {run.seed for run in reviewed_runs(plants)} & ADVICE_TRIED_ON:
-        lines.append(
-            "- **Claude's instructions had met these orders before.** Before the runs on Claude, "
-            "the advice in its instructions was tried out with a stand-in: a reviewer that follows "
-            f"fixed rules, written in code. The seeds used for that include {seeds_named(tried)}. "
-            "So Claude's results here may look better than they would on seeds the advice was "
-            "never tried on."
-        )
+    for plant in plants:
+        seeds = {run.seed for run in reviewed_runs([plant])}
+        if tried := seeds & ADVICE_TRIED_ON.get(plant.name, frozenset()):
+            lines.append(
+                f"- **Claude's instructions had met the {plant.name} plant's orders before.** "
+                "Before the runs on Claude, the advice in its instructions was tried out with a "
+                "stand-in: a reviewer that follows fixed rules, written in code. The seeds used "
+                f"for that on this plant include {seeds_named(tried)}. So Claude's result there "
+                "may look better than it would on seeds the advice was never tried on."
+            )
     return [
         *lines,
         f"- **Short runs.** A run stops after {DEFAULT_TICKS} ticks. What its schedule would "
-        "earn later isn't counted, for better or worse.",
+        "earn later isn't counted, for better or worse. Every run also starts with an empty "
+        "plant, so its queues are shorter and fewer orders are late than after a longer time.",
         "- **An emulated plant with invented rules.** Its orders, prices, costs and breakdowns are "
         "made up. No company's data is in it.",
         "- **Nothing here has been validated against a real plant.** The tests check that the "
