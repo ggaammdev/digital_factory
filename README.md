@@ -1,149 +1,193 @@
 # Digital Factory
 
-**Digital Factory** is the autonomous control loop of a digital twin for a manufacturing plant. An AI agent observes the plant's state (stock, cash, machine health and the demand forecast), decides what to produce and when to repair, and applies those decisions itself, once per decision cycle.
+**Digital Factory** is the autonomous control loop of a digital twin for a manufacturing plant. Each tick, about an hour of plant time, a planner written in code schedules the customers' orders on the machines. Then Claude, an AI model, reviews the schedule and may change it, and the plant works the tick.
 
 Today the loop runs against an **emulated plant**: a simulated factory that stands in for a physical one. It becomes a digital twin when a real plant's data feeds it and its decisions are written back to that plant. [From emulated plant to digital twin](#from-emulated-plant-to-digital-twin) describes that path.
 
 ## Features
 
-- **Control logic**: Claude (Opus 5.5 by default) through LangChain, running as a LangGraph tool-calling loop. It acts as the plant's operational policy: what to produce, when to repair, which shift to run.
-- **Emulated plant**: A Python simulation of a factory (the state engine), with machines of limited capacity, sales limited by each hour's demand, unsold stock, and running costs every tick. It enforces the plant's hard constraints (cash, machine capacity, machine health): a decision the plant couldn't carry out is refused, not applied.
-- **Plant configs**: Each plant is a TOML file in `configs/`: its products, machines, costs, demand and, optionally, limits on the agent's actions. Its numbers drive the simulation and are written into what the agent is told (the system instruction and the tool descriptions). `configs/simple.toml` is one line making one product. The chat UI and the command line run a newer plant, with configs of its own (see [Usage](#usage)).
-- **The complex plant**: `configs/complex.toml`, of no particular industry: three machines, two products, changeovers and random breakdowns. See [The complex plant](#the-complex-plant).
-- **Demand profile**: Market demand and prices follow a daily cycle, with noise; the agent sees a forecast of the coming ticks (8 on the simple plant, 10 on the complex one). A seed fixes every random draw: the same seed gives the same demand, prices and breakdown draws, however often anyone reads the forecast, so the agent and every rule face the same market.
-- **Demand replay**: Instead of the daily cycle, demand and prices can be replayed from a CSV file, where a plant's own demand data would connect. A synthetic sample week is included. See [Replaying demand from a file](#replaying-demand-from-a-file).
-- **State feed and write-back path**: The agent reaches the plant only through 8 tools. Three read its state (status, financials, forecast), four send control signals (start or cancel a job, repair the machine, change shift), and one records a request it can't carry out.
-- **Closed-loop control (autopilot)**: Claude runs the factory on its own, one decision cycle per tick, for a set number of ticks, and leaves a one-sentence note each tick, which the decision log keeps. The run ends early and control returns to you if you stop it, or once the factory can do nothing more (nothing in stock, no job that can still finish, and too little cash to start a job or repair a machine; a broken-down machine's jobs can't finish until it is repaired).
-- **Fallback**: When a turn of the autopilot fails (the API is overloaded, say) or Claude refuses it, a benchmark rule stands in for the plant's existing control logic and runs that tick, so the plant keeps going: the rule decides on the plant as the failed turn left it, its actions are applied, and both the failed turn and the rule's decision go into the decision log. Claude's next message says how many ticks the rule ran. After three fallback ticks in a row the run stops. The rule is `match_forecast`. The evaluation harness records each run's fallback ticks.
-- **Write-back limits**: A config's optional `[limits]` table caps the agent's write-back path: units started and money spent per tick, and which kinds of action it may send. An action over a limit is refused before it reaches the plant, and the decision log records the refusal. The benchmark rules and the fallback are not limited. See [Write-back limits](#write-back-limits).
-- **Supervised mode (chat)**: A person directs the agent turn by turn: asks for specific actions, questions its decisions, or overrides them. This is the mode for demonstrations, testing and oversight.
-- **Benchmark policies**: Three fixed rules decide from the same state and forecast as the agent: `idle` never acts, `max_production` keeps every machine as full as the cash allows, and `match_forecast` starts what the forecast says will sell. They stand in for a plant's existing control logic: the agent is measured against them, and they serve as the driver in shadow mode and as the fallback.
-- **Shadow mode**: A benchmark rule runs the plant while the agent decides every tick on a copy of it. The agent's actions are recorded, never applied, and its decisions are compared with the rule's: how often both started the same units, how far apart they were, and the largest disagreements, with the agent's notes.
-- **Decision log**: Every decision, the agent's or a rule's, is a row in the plant's SQLite file: the tick, who decided, the mode (supervised, closed-loop, shadow or fallback), the message that started the turn, the state and forecast seen, the read tools called, each action with the plant's answer, and the note. It is a record to inspect and evaluate, not a saved conversation.
-- **Operational metrics**: Profit, met demand, line utilization, throughput, average stock, repairs, downtime and changeovers, for the whole plant and per product and machine, computed from a run's history and decision log.
-- **Evaluation harness**: Runs the agent and the benchmark policies on the same plant config and seeds, stores each run with its metrics and cost, and skips a run already stored. Runs on Claude are billed: they need `--paid`, and a budget guard keeps a ledger of their spend and refuses to pass a $50 ceiling. Its `report` command writes the [evaluation report](docs/evaluation.md) from the stored runs alone. See [Evaluation results](#evaluation-results) and [the harness's commands](#evaluation-harness).
-- **Persistent Memory**: Factory state, job history and the decision log are written to a local SQLite database (`factory.db`), with the run's seed, plant config and start time. Conversations are not stored there. A `factory.db` written by an older version is kept: it is renamed to `factory.db.bak-<version>` and a new file is started.
-- **Session Memory**: Each session's conversation is checkpointed by LangGraph, so the agent remembers earlier turns (in memory, for the life of the process).
-- **Long Sessions**: Every request resends the whole conversation, so the agent uses prompt caching (the repeated part is read from Anthropic's cache at a fraction of the price) and server-side compaction (once a request reaches 150,000 input tokens, Claude summarizes the earlier conversation and continues from the summary). Token and cache figures for each request are logged.
+- **Emulated plant**: A Python simulation of a factory whose work follows the customers' orders. It has machine groups, queues, changeovers, wear and breakdowns, and it refuses an action it couldn't carry out. See [its rules](#the-emulated-plants-rules).
+- **Plant configs**: Each plant is a TOML file, and a generator writes one from a handful of settings. A plant with 20 SKUs and one with 5,000 are included. See [Plant configs](#plant-configs).
+- **Planner**: Code that schedules every order, each tick, by a dispatch rule. There are three, and another could take their place behind the same interface. See [The planner](#the-planner).
+- **Claude's review**: Every tick, Claude (Opus 5.5 by default, through LangChain and LangGraph) reads the plant's state and may change the planner's schedule in five ways. See [Claude's review](#claudes-review).
+- **Closed-loop control (autopilot)**: Claude reviews one tick after another on its own, for a set number of ticks, and leaves a short note on each.
+- **Fallback**: When Claude's turn fails on autopilot, the planner's schedule stands for that tick and the plant goes on.
+- **Supervised mode (chat)**: A person directs the review turn by turn: asks questions, asks for changes, or overrules Claude.
+- **Write-back limits**: A config can cap the changes Claude makes in a tick. See [Write-back limits](#write-back-limits).
+- **Benchmark planners**: The same planners running the plant alone. Claude's review is measured against them on the same orders.
+- **Shadow mode**: A planner runs the plant alone while Claude reviews every tick on a copy of it. What Claude would change is recorded and never applied.
+- **Order replay**: Orders can come from a CSV file instead of a random draw. A company's own order history would connect here. See [Replaying an order history](#replaying-an-order-history).
+- **Decision log and tick records**: Every tick leaves a row from the planner and one from Claude: the state seen, each action with the plant's answer, and a note. A stored run can be exported as one JSON line per tick.
+- **Operational metrics**: Profit, on-time delivery, lateness, fill rate, utilization, changeovers, downtime, repairs and average stock, for the whole plant, each machine group and each machine.
+- **Evaluation harness**: Runs planners and Claude's review on the same plants and seeds, stores each run, skips one already stored, and writes the [evaluation report](docs/evaluation.md). Runs on Claude need `--paid` and stay under a $125.00 ceiling.
+- **Memory**: The plant's history and the decision log go to a SQLite file, `factory.db`. Conversations stay in memory, for the life of the process.
+- **Long sessions**: The repeated part of each request is read from Anthropic's prompt cache at a fraction of the price. Once a request passes 150,000 input tokens, Claude summarizes the earlier conversation and goes on from the summary.
 
 ## The control loop
 
-```
-START -> agent -> tools -> agent -> ... -> advance_clock -> END
-```
+One tick has four steps:
 
-The `agent` node sends the conversation to Claude together with the 8 factory tools. If Claude answers with tool calls, the `tools` node runs them against the emulated plant and hands the results back; when Claude answers with plain text, the turn ends and that text is the reply.
+1. **The planner schedules.** It repairs machines, turns new orders into jobs, puts each job in a machine's queue, and queues jobs for stock.
+2. **Claude reviews.** It reads an overview, looks up what it wants to know, and makes its changes. It ends its turn with a reply.
+3. **The decisions are recorded** in the decision log: the planner's and Claude's.
+4. **The plant works the tick.** Machines work through their queues, finished orders ship, costs are paid, and the next tick's orders arrive.
 
-Before the turn ends, the `advance_clock` node moves the simulation on by one tick (about one hour). So every turn is one decision cycle, and every message you send is one tick of factory time: a job started now finishes five messages later, and its units then sell as demand allows. A turn that fails, or that Claude refuses, ends without moving the clock; on autopilot the fallback rule then runs that tick.
+In supervised mode a person's message starts each tick, so every message is about an hour of plant time. All messages of a session are one conversation. If a turn fails, the clock doesn't move, and the next message goes on with the same tick.
 
-In closed-loop control (the autopilot), each tick is a turn started by a standing message such as "Autopilot (3 of 10): manage the factory for this tick." The system instruction tells Claude what such a turn asks for: check the status and the forecast, act (or wait), and leave a one-sentence note of what it did and why. Each note goes into the decision log, with the state the agent saw and what it did. The autopilot's turns go into the same conversation as yours, so you can ask about them afterwards.
+On autopilot a standing message starts each tick, in a new conversation that carries only Claude's notes on the last five ticks. If a turn fails or Claude refuses it, the planner's schedule stands, with any change Claude had already made, and the plant moves on. The run ends when its ticks are over, when you stop it (the current tick is finished first), after three failed turns in a row, or when the plant has nothing to sell and no cash to go on.
 
-A stop never cuts a turn short. It takes effect once the current tick is over, because a turn stopped between a tool call and its result would leave the conversation in a state the API rejects.
+### The planner
+
+Each tick a planner takes three steps:
+
+1. It repairs broken machines, and worn ones that aren't running a job, as far as the cash goes.
+2. It makes one job for each SKU with new orders.
+3. For each SKU made to stock, it compares the units in stock and in jobs with the family's cover, a number of ticks of expected demand (6 on the small and the large plant). If they fall short, it queues a job for the shortfall, or for the family's largest order if that is more. A SKU that sells very rarely gets none.
+
+The planners differ in their dispatch rule, which says where a new job goes:
+
+| Planner | Where a new job goes |
+|---|---|
+| `first_come` | To the machine of its group with the least queued work, at the end of the queue |
+| `earliest_due` | To the same machine, ahead of the first waiting job that is due later |
+| `family_batch` (default) | Where it saves a changeover: right after a job of its family due within 12 ticks of it, or on an idle machine that made its family last. That machine may have up to 10 ticks more queued work than the least busy one of its group. If there is none, as `earliest_due` |
+
+A planner never moves a job once it is queued. That is left to the review.
+
+### Claude's review
+
+Claude reaches the plant only through 10 tools. Four are its state feed: an overview of what needs attention, a search of the open orders, one machine with its queue, and one product family. Five are its write-back path, the only changes it can make:
+
+- move a waiting job, to any place in the queue of any machine of its group,
+- hold a job, so that its machine skips it,
+- release a held job,
+- repair a machine, also a busy one that is nearly worn out, which the planner leaves alone,
+- change a family's stock cover, from 0 to 48 ticks.
+
+Claude never creates or cancels a job. The last tool records a request it can't carry out.
 
 ## The emulated plant's rules
 
-A plant is defined by a TOML file. `configs/simple.toml` is the plant below, the evaluation harness's default; its numbers reach both the simulation and what the agent is told: the system instruction and the tool descriptions are written from the config.
+The rules are invented. The numbers below come from the plant's config, and are the same in both included plants. They drive the simulation, and Claude is told them.
 
-| | |
-|---|---|
-| Starting cash | $5,000 |
-| Materials | $50 per unit, paid when a job starts |
-| Production | A job's units are finished 5 ticks after it starts (the cycle time). The line holds at most 30 units in production at once (its capacity). |
-| Sales | Each tick, buyers take up to that tick's demand (about 1 to 7 units) from stock at that tick's price (about $125 to $175). Demand and price rise and fall together over a 24-tick day. Demand the stock can't meet is lost. |
-| Running costs | $300 per tick for wages, power and rent, busy or idle; cash can go below zero |
-| Storage | $2 per unsold unit per tick |
-| Machine | Each unit started wears it by 1 health point (1.6 on the night shift). A repair costs $200 and restores it to 100%. |
+- **Products**: SKUs belong to product families. A family's SKUs share their cost, price and machine group. A family is made to order or made to stock. The first 20% of its SKUs take 80% of its orders.
+- **Orders**: Each order is for one SKU. Orders arrive at random, at a rate that rises and falls over 24 ticks. A seed fixes them, so everyone who runs a seed faces the same orders.
+  - An order for a product made to stock wants its units at once. What the stock can't fill is a lost sale.
+  - An order for a product made to order is due 12 to 30 ticks later. One in ten is a rush order: due in 3 to 6 ticks, at 1.25 times the price. It ships at once if the stock covers all of it, and otherwise waits for a job.
+- **Jobs**: A job makes one SKU on one machine, in one step, for open orders or for stock. Any machine of the family's group can make it. Each machine has a queue and works on one job at a time. The materials are paid when the job starts; if the cash is short, the machine waits.
+- **Changeovers**: A job of another family than the machine's last one first takes one tick of the machine's time.
+- **Late and at risk**: An open order is late once its due tick has passed. It is at risk when it is expected to finish after its due tick. A late order loses 5% of its price for every tick it is late, and is cancelled, unpaid, once it is 12 ticks late.
+- **Costs**: Running the plant costs the same every tick, busy or idle. Each unit in stock costs $0.20 a tick. Cash can go below zero.
+- **Wear and breakdowns**: Each unit made takes 0.2 health points off its machine. Below 60 health a machine may break down, with a chance that rises to 15% a tick at 0. A broken machine makes nothing until it is repaired. A repair costs $300, takes effect at once and restores 100 health.
+- **Forecast**: Each family's expected demand for each of the next 10 ticks, off by up to 15%.
 
-These numbers make the sensible strategy a modest one. In runs of the fixed-rule benchmark policies on seeds 0 to 19 (72 ticks, or three days, each), producing to match the forecast demand earned $946 on average (from $189 to $1,792, every run in profit), under 3% of its sales. Producing as much as possible lost $5,751 on average to unsold stock, and an idle factory loses $7,200 a day. The [evaluation report](docs/evaluation.md) lists these figures, and the evaluation harness reproduces them:
+## Plant configs
 
-```bash
-python -m digital_factory.v1.evaluation run --config configs/simple.toml --who rules --seeds 0-19 --ticks 72
-```
+| | `configs/small.toml` (default) | `configs/large.toml` |
+|---|---|---|
+| SKUs | 20 | 5,000 |
+| Product families | 4, of which 2 made to stock | 100, of which 30 made to stock |
+| Machines | 4 in 2 groups, 12 units a tick each | 20 in 5 groups, 20 units a tick each |
+| Orders | about 3 a tick | about 20 a tick |
+| Starting cash | $37,974 | $344,032 |
+| Running cost | $934 a tick | $4,926 a tick |
 
-### The complex plant
+Two more are variants: `configs/small_limited.toml` is the small plant with write-back limits, and `configs/large_no_stock.toml` is the large plant with no stock kept, for one row of the evaluation report.
 
-`configs/complex.toml` is a harder plant, of no particular industry: three machines, two products and random breakdowns.
-
-| | |
-|---|---|
-| Starting cash | $8,000 |
-| Product A | $40 of materials per unit, finished 4 ticks after its job starts, $2 storage per unsold unit per tick. Demand about 1 to 9 units per tick, at about $91 to $129. |
-| Product B | $120 of materials per unit, finished 7 ticks after its job starts, $5 storage per unsold unit per tick. Demand about 0 to 4 units per tick, at about $280 to $380. |
-| Market | Both follow a 24-tick day, half a day apart: B sells best when A sells least. The agent sees a 10-tick forecast. |
-| Machines | M2 makes only A and holds 12 units in production; M3 makes only B and holds 12. M1 makes both and holds 16, but a job of the other product than its last job takes 2 ticks longer (a changeover). |
-| Running costs | $500 per tick, busy or idle |
-| Wear and breakdowns | Each unit started wears its machine by 1 health point (1.5 on M3), more on the night shift. Below 60 health a machine may break down at the start of a tick, the likelier the lower its health, up to a 25% chance at 0. A broken-down machine's jobs are paused until it is repaired, which costs $250 for M1, $200 for M2 and $300 for M3 and restores it to 100%. |
-
-The benchmark policies send each product's units to the machines that make it, first those that need no changeover, so M1 changes over only when a product doesn't fit elsewhere, and they repair a broken-down machine at once. On seeds 0 to 19 (72 ticks each), producing to match the forecast demand earned $4,251 on average (from $1,331 to $5,598, every run in profit), 6.4% of its sales, and met 76% of the demand. It loses sales to breakdowns, to the delay of M1's changeovers, and to forecast errors, since it keeps no stock in reserve. Producing as much as possible lost $7,189 on average to unsold stock of A, and an idle factory loses $12,000 a day. To reproduce the figures:
+**To add a plant**, generate its config from the shape you want, then run a planner on it, which is free:
 
 ```bash
-python -m digital_factory.v1.evaluation run --config configs/complex.toml --who rules --seeds 0-19 --ticks 72
+python scripts/make_plant_config.py --name medium --skus 200 --families 10 --stock-families 3 --groups 3 --machines 8 --orders-per-tick 8
+python -m digital_factory.evaluation run --config configs/medium.toml --who family_batch
 ```
+
+This writes `configs/medium.toml`. The generator draws each family's cost, price and daily cycle, and sets the machines' speed so that the expected work fills a share of their capacity. That share is `--load` (default 0.85). Its other options are `--running-cost-share`, `--due-in LOW HIGH`, `--max-probability` (of a breakdown), `--seed` and `--out`. The same settings give the same file.
+
+You can also write or edit a config by hand. A mistake in it is reported with the name of the key.
+
+A config can start with `extends = "<file>"`, a path relative to it. It then takes every top-level key of that file, except those it sets itself, which replace them whole. Only one level is allowed. Give each config its own `name`, because the evaluation harness names a run's folder after it.
 
 ### Write-back limits
 
-A config's optional `[limits]` table caps the agent's write-back path, as a first step towards limited write-back. Each limit is optional:
+A config's optional `[limits]` table caps the changes Claude makes in a tick. Each limit is optional. These are the ones in `configs/small_limited.toml`:
 
 ```toml
 [limits]
-max_units_started_per_tick = 8  # units started per tick, across all jobs
-max_spend_per_tick = 1000.0  # $ per tick for job materials and repairs
-allowed_actions = ["start_job", "repair_machine"]  # the kinds of action the agent may send
+max_changes_per_tick = 3  # accepted changes, of any kind
+max_spend_per_tick = 500.0  # $ for repairs, where they are allowed
+allowed_actions = ["move_job", "hold_job", "release_job", "set_stock_cover"]  # no repairs
 ```
 
-The agent's tools check each action against the limits before it reaches the plant. Only actions the plant accepted count toward a tick's limits, and an action that would pass one is refused whole: the plant is unchanged, and the agent reads a message that starts with "Refused by the write-back limits" and names the limit. The decision log records it as refused. The system instruction tells the agent the limits. They bind only the agent: the benchmark rules, the driver in shadow mode and the fallback stand for the plant's existing control logic and are not limited.
+Each change is checked before it reaches the plant. One that would pass a limit is refused whole: nothing changes, Claude is told which limit it was, and the decision log records the refusal. Claude is told the limits beforehand. They bind only Claude, not the planner, which stands for a plant's existing control logic.
 
-`configs/limited.toml` is the complex plant with the limits above. A config can start with `extends = "<file>"`, a path relative to it: it then takes every top-level key of that file, and each key it sets itself (a whole table, or all of a list of tables) replaces that file's. Only one level is allowed. Give it its own `name`, since the evaluation harness names a run's folder after it.
+### Replaying an order history
 
-## Replaying demand from a file
-
-Instead of the synthetic daily cycle, a plant can replay demand and prices from a CSV file. This is where a plant's own demand data would connect. Set the config's `[demand]` table to:
+A config can take its orders from a CSV file. This one replays the included sample on the small plant; save it as `configs/small_replay.toml`:
 
 ```toml
-[demand]
+extends = "small.toml"
+name = "small_replay"
+
+[orders]
 source = "csv"
-path = "demand/sample_week.csv"  # relative to the config file
-forecast_noise = { demand = 1, price = 5.0 }
+path = "orders/sample_week.csv"  # relative to this file
 ```
 
-The file has the columns `tick,product,demand,price` and one row per product for every tick from 1 to its last. Each tick's demand and price are exactly the file's. The forecast is the file's coming rows, each off by up to `forecast_noise` either way (units and dollars), drawn from the plant's seed. Each product still needs its `[products.demand]` table: its `base_price` is the typical price that the financials report. A plant can't run past the file's last tick, and a run longer than the file fails at start, with a message that says so.
+The file has one row per order:
 
-`configs/demand/sample_week.csv` is a synthetic week, 168 ticks for the simple plant's `unit`: its daily cycle, half the demand on the last two days, and a spike of demand at ticks 79 to 81. The data is made up; no company's records are in it. `scripts/make_sample_demand.py` wrote it from a fixed seed, and running the script again reproduces it byte for byte:
-
-```bash
-python scripts/make_sample_demand.py
+```csv
+tick,sku,qty,due_in,price
+2,F001-001,24,30,91.36
 ```
+
+- `due_in` is the number of ticks until the order is due, and must be 0 for a SKU made to stock.
+- `price` is for one unit. An order for a product made to order counts as a rush order when its price is above the family's.
+- SKUs are named after their family, `F001-001` and on, so a company's own SKU numbers have to be mapped to these first.
+- The forecast is the file's own coming orders, off by up to the config's `forecast_noise`.
+- The plant can't run past the file's last tick. A longer run is refused before it starts.
+
+`configs/orders/sample_week.csv` is a synthetic week for the small plant: 508 orders over 168 ticks. No company's records are in it. `python scripts/make_sample_orders.py` writes it again, byte for byte.
+
+## Scale
+
+The large plant has 250 times the small one's SKUs. What Claude is sent doesn't grow with them, and a tick still takes seconds to compute:
+
+- **Instructions**: On the large plant, the system instruction and the descriptions of the 10 tools stay under 16,000 characters together. A test checks this.
+- **Tool answers**: The answers to Claude's reads and changes are kept under 6,000 characters each. A longer list is cut, and says how many more there are and how to narrow the search.
+- **Conversation**: On autopilot each tick is a new one, so it doesn't grow with the ticks either.
+- **Time**: A test checks that three ticks of the large plant, planned and stored, take under 15 seconds without Claude.
+
+The decision log stores a summary of the plant's state, with a line per machine group and product family and none per SKU. A test keeps it under 20,000 characters on the large plant. A config holds a count of SKUs per family, never a line per SKU.
+
+In the [evaluation report](docs/evaluation.md), Claude's review cost $0.024 a tick on the small plant and $0.099 on the large one. The largest prompts were 10,255 and 18,518 tokens. What Claude is sent depends on the orders and machines that need attention.
 
 ## Evaluation results
 
-The [evaluation report](docs/evaluation.md) measures the agent against the benchmark policies on both plants, 72 ticks a run. In short, with the report's figures rounded:
+From the [evaluation report](docs/evaluation.md), with runs of 50 ticks. Claude's review (Claude Opus 5.5) has one run on each plant: an example, not proof of a gain.
 
-- On seeds 0-2, the agent (Claude Opus 5.5) in closed-loop control averaged $2,096 profit on the simple plant and $7,605 on the complex plant, against $924 and $4,686 for the best rule, `match_forecast`, on the same seeds. It made more profit than every rule on each seed.
-- `max_production` met more demand than the agent on the simple plant (92.5% against 83.7%) but lost money.
-- In shadow mode beside `match_forecast` on the complex plant, the agent started the same units as the rule on 0 to 3% of ticks. Its jobs are never applied, so they never fill its copy of the plant; outcomes are compared in the closed-loop runs.
-- The 9 runs on Claude Opus 5.5 cost $23.66, about $0.02 to $0.06 a decision.
-- Three seeds give a rough comparison, not a statistically strong one, and every run was on the emulated plant, whose rules are invented.
-
-`python -m digital_factory.v1.evaluation report` writes the report from the stored runs alone; [Evaluation harness](#evaluation-harness) has the commands that make them.
+- **Small plant, seed 0**: `family_batch` with Claude's review made $21,809, against $20,338 for `family_batch` alone on the same orders.
+- **Large plant, seed 0**: $178,418 with Claude's review, against $87,245 for `family_batch` alone.
+- **Planners alone, seeds 0 to 19**: `family_batch` had the highest mean profit of the three on both plants, $17,406 and $102,041.
+- **Large plant with no stock kept**: With this one setting changed, `family_batch` alone made more than the run with Claude's review: $336,288 on seed 0. It turned away every customer who buys from stock. Claude's review was not run with this setting.
+- **Limits**: Every run was on the emulated plant, whose rules are invented. The advice in Claude's instructions had been tried out on these same orders, so its results may look better than on others.
 
 ## From emulated plant to digital twin
 
 In the strict sense, a digital twin exchanges data with a physical system in both directions: the plant's state flows in and the twin's decisions flow back. This project has the control loop, and a simulation where the plant will be. The path from here:
 
-| Stage | The plant | The agent's decisions |
+| Stage | The plant | Claude's decisions |
 |---|---|---|
-| 1. Emulated plant (today) | Simulated by the state engine | Applied to the simulation |
+| 1. Emulated plant (today) | Simulated | Applied to the simulation |
 | 2. Shadow mode | A real plant's data, read-only | Logged and compared with what the plant actually did; nothing is written back |
 | 3. Limited write-back | A real plant | Applied to part of the plant, within write-back limits, with a fallback to its existing control logic |
 | 4. Full closed loop | A real plant | Applied continuously |
 
-The project is at stage 1, and the mechanics of stages 2 and 3 already run against the emulated plant:
+The project is at the first stage. The mechanics of the next two already run against the emulated plant: shadow mode, where a planner stands in for a plant's existing control logic, and the write-back limits and the fallback.
 
-- Shadow mode runs against the emulated plant, with a benchmark rule standing in for a plant's existing control logic: the rule runs the plant, and the agent's decisions are recorded beside the rule's and compared. Running it on a real plant's data, read-only, is the next step.
-- Stage 3's safeguards exist too: the write-back limits cap what the agent may send each tick, and the fallback hands a tick to a rule when the agent's turn fails. So far they act only on the emulated plant.
-- The emulated plant's rules are invented. Stage 2 starts by rebuilding it from a real plant's demand, equipment specifications, layout and operating policy. The agent and its tool interface are the part that carries over.
+- **The next step is to replay a company's order history in shadow mode**, on a plant config written from its families, machines and costs. It needs an export of past orders and the figures for the config. Nothing is connected to the plant or written back to it.
+- The emulated plant's rules would have to be rebuilt to match the real plant's equipment and operating policy. The control loop, the planners and Claude's tools are the parts that carry over.
 - Nothing here has been validated against a real plant. The tests verify that the system follows its own rules.
-- The emulated plant stays useful after stage 1, as the safe test environment for the write-back path and for what-if analysis.
+- The emulated plant stays useful later, as the safe test environment for the write-back path.
 
 ## Setup
 
@@ -164,121 +208,130 @@ The project is at stage 1, and the mechanics of stages 2 and 3 already run again
     pip install -r requirements.txt
     ```
 
-4.  **Set up your Claude credentials**:
+4.  **Set up your Claude credentials**, which only the paid commands below need:
     Sign in with the Anthropic CLI (`ant auth login`), or export an API key from the [Claude Console](https://platform.claude.com/):
     ```bash
     export ANTHROPIC_API_KEY="your_api_key_here"
     ```
 
-5.  **(Optional) Choose a different Claude model**:
+5.  **(Optional) Choose a different Claude model** for the chat UI and the command line:
     ```bash
     export DIGITAL_FACTORY_MODEL="claude-sonnet-5-5"
     ```
 
 ## Usage
 
-The chat UI and the command line run a newer emulated plant than the one the rest of this page describes: customers order many SKUs, a planner in code schedules every order onto the machines' queues, and Claude reviews that schedule each tick and may change it. The plant is `configs/small.toml`, with 20 SKUs, unless `DIGITAL_FACTORY_CONFIG` names another config: `configs/small_limited.toml` adds write-back limits, and `configs/large.toml` has 5,000 SKUs. The other configs in `configs/` are the older plant's and don't work here.
+The chat UI and the command line call Claude on every tick. That is **billed to your Claude account**, and the evaluation harness's ceiling doesn't cover it. Both run `configs/small.toml` unless `DIGITAL_FACTORY_CONFIG` names another config, and both write the plant's history and the decision log to `factory.db` in the working directory. A later session overwrites an earlier one's ticks there. A file written by an older version is kept, renamed to `factory.db.bak-<version>`.
 
-Both call Claude on every turn, so they are billed to your Claude account, like any use of the API. The budget guard covers only the evaluation harness's paid runs.
-
-### Chat UI
+### Chat UI (paid)
 
 ```bash
 streamlit run app.py
+DIGITAL_FACTORY_CONFIG=configs/large.toml streamlit run app.py   # another plant
 ```
 
-This opens a chat page in your browser, in supervised mode: ask "What needs attention?", or tell Claude what to change. Each message is one tick of the plant. Claude's replies stream in as they are written, and each tool call it makes (reading the overview, moving a job, repairing a machine) appears as a step you can expand to see its input and result. The sidebar shows the plant after every turn: tick, cash, open, late and at-risk orders, the session's on-time delivery and fill rate so far, each machine's health and queue, the orders that need attention, and the queue of a machine you pick. Its small print shows the plant, its seed, the planner and the model.
+This opens a chat page in your browser. Ask "What needs attention?", or tell Claude what to change. Each message is one tick. Claude's reply appears as it is written, and each tool call is a step you can open to see its input and result.
 
-To switch to closed-loop control, set **Ticks to run** under **Autopilot** in the sidebar (up to 50) and click **Start autopilot**. The ticks run one after another and show up in the chat as they happen; **Stop** ends the run once the current tick is over. Every tick is a billed Claude turn, much like a message you send. When a turn fails, the chat says so and the planner's schedule stands for that tick; three such ticks in a row stop the run.
+The sidebar has the autopilot: set **Ticks to run** (up to 50) and click **Start autopilot**. Below it, the sidebar shows the plant: cash, open, late and at-risk orders, on-time delivery and fill rate so far, each machine's health and queue, and the orders that need attention.
 
-Each browser tab gets its own emulated plant and conversation; **New session** in the sidebar starts over, with a new seed. The plant's history and the decision log go to `factory.db` in the working directory.
+Each browser tab has its own plant and conversation. **New session**, or reloading the page, starts over with a new random seed.
 
-### Command line
+### Command line (paid)
 
 ```bash
 python -m digital_factory
 ```
 
-Its options:
+- `--config PATH`: the plant config.
+- `--seed N`: the plant's seed (default: a random one, printed at the start).
+- `--planner NAME`: the planner whose schedule Claude reviews: `family_batch` (default), `earliest_due` or `first_come`.
+- `--autopilot TICKS`: run this many ticks on autopilot before the prompt.
 
-- `--config PATH`: the plant config (default: the file `DIGITAL_FACTORY_CONFIG` names, or `configs/small.toml`).
-- `--seed N`: the plant's seed, printed at the start: the same seed gives the same orders (default: a new random one).
-- `--planner NAME`: the planner whose schedule Claude reviews: `family_batch` (the default), `earliest_due` or `first_come`.
-- `--autopilot TICKS`: start with this many ticks of closed-loop control, then the prompt.
-
-At the prompt, `autopilot N` runs N ticks of closed-loop control, `status` prints an overview of the plant without calling Claude, and `exit` or `quit` ends the session. Any other line is a message to Claude, such as "What needs attention?" or "What did you do on autopilot?", and one tick of the plant. When a turn of the autopilot fails, the planner's schedule stands for that tick; three such ticks in a row stop the run. Ctrl+C stops the autopilot after the current tick (press it again to stop at once). The plant's history and the decision log go to `factory.db` in the working directory.
+At the prompt, `autopilot N` runs N ticks of closed-loop control, `status` prints an overview without calling Claude, and `exit` or `quit` ends the session. Any other line is a message to Claude, and one tick. Ctrl+C stops the autopilot after the current tick; press it again to stop at once.
 
 ### Evaluation harness
 
-```bash
-python -m digital_factory.v1.evaluation run|shadow|report|budget [options]
-```
-
-Each command lists its options with `--help`. `run` and `shadow` share `--config PATH` (default `configs/simple.toml`), `--seeds` (ranges and lists such as `0-19` or `0-2,7`; default `0`), `--ticks` (default 72), `--model` (default `claude-opus-5-5`) and `--paid`. Each run is stored in its own folder, `runs/<config>__<who>__seed<k>/`, with the plant's history and decision log (`plant.db`) and its result and metrics (`result.json`), and a run whose `result.json` exists is skipped. The commands print a row per run.
-
-Free, the benchmark policies: `--who rules` runs all three, or name one rule.
+Free, the planners alone:
 
 ```bash
-python -m digital_factory.v1.evaluation run --config configs/simple.toml --who rules --seeds 0-19 --ticks 72
+python -m digital_factory.evaluation run --config configs/small.toml --who planners --seeds 0-19 --ticks 50
 ```
 
-**Paid**: these call Claude and are billed. They refuse to start without `--paid`. The budget guard checks each run against its $50.00 ceiling before the run starts, from the spend ledger `runs/ledger.jsonl` and an estimate of the run, and stops a run after a tick once another tick could take the spend past it.
+**Paid**, Claude's review, in closed-loop control and in shadow mode. Without `--paid` these refuse to start.
 
 ```bash
-# The agent in closed-loop control, with match_forecast as the fallback
-python -m digital_factory.v1.evaluation run --config configs/complex.toml --who agent --seeds 0-2 --ticks 72 --model claude-opus-5-5 --paid
-# The agent in shadow mode while the --driver rule (default match_forecast) runs the plant
-python -m digital_factory.v1.evaluation shadow --config configs/complex.toml --driver match_forecast --seeds 0-2 --ticks 72 --model claude-opus-5-5 --paid
+python -m digital_factory.evaluation run --config configs/small.toml --who agent --seeds 0 --ticks 50 --paid
+python -m digital_factory.evaluation shadow --config configs/small.toml --seeds 0 --ticks 50 --paid
 ```
 
-Free, the report and the budget:
+- `--who` (only `run`, required): `planners` for all three, one planner's name, or `agent` for Claude's review.
+- `--config PATH`: the plant config (default `configs/small.toml`).
+- `--seeds`: such as `0-19` or `0-2,7` (default `0`).
+- `--ticks`: ticks per run (default 50).
+- `--planner NAME`: the planner whose schedule Claude reviews (default `family_batch`).
+- `--model`: the Claude model (default `claude-opus-5-5`). Only models whose price the budget guard knows can run: this one and `claude-haiku-5-5`.
+- `--paid`: allow runs on Claude.
+- `--runs-dir FOLDER`: where runs are stored (default `runs/`).
+
+Each run gets a folder, `runs/<config>__<who>__seed<k>/`, with the plant's history and decision log (`plant.db`) and its result and metrics (`result.json`). A run that has a `result.json` is skipped; delete its folder to run it again. The budget guard checks the $125.00 ceiling, which covers all paid runs together, before a run starts and while it goes on. It keeps the spend in `runs/ledger.jsonl`.
+
+Free, what to do with stored runs:
 
 ```bash
-python -m digital_factory.v1.evaluation report   # writes docs/evaluation.md from the runs in runs/
-python -m digital_factory.v1.evaluation budget   # what paid runs have spent, what remains, and each model's estimate
+python -m digital_factory.evaluation records --run runs/small__planner-family_batch__seed0 --out records.jsonl
+python -m digital_factory.evaluation report
+python -m digital_factory.evaluation budget
 ```
 
-`report` reads only the runs' `result.json` files (`--runs FOLDER` and `--out PATH` choose others), so the same runs give the same report.
+- `records` exports a run's tick records, one JSON line per tick. Without `--out` it prints them.
+- `report` writes the evaluation report from the runs in `runs/`, over the one in `docs/`. `--runs FOLDER` and `--out FILE` choose other paths.
+- `budget` prints what paid runs have spent, what remains, and an estimate per model. The "stages" it prints are groups of past paid runs, not the stages on the way to a digital twin. `--settle` enters a paid run that was killed in the ledger, and `--runs-dir FOLDER` names another runs folder.
+
+## Showing the app to a company
+
+Do steps 1 to 3 before the meeting. The times and costs are those of earlier runs on Claude Opus 5.5, so expect yours to differ.
+
+1. **Start the app** without Streamlit's Deploy button: `streamlit run app.py --client.toolbarMode viewer`.
+2. **Check that Claude answers**: run the autopilot for two ticks, then click **New session** to start over.
+3. **Run 20 ticks before you show anything**: set **Ticks to run** to 20 and click **Start autopilot**. A new plant has only one or two open orders and almost never a problem to show. On the small plant this takes about 1.5 minutes and costs about $0.50. You can't send a message until it ends or you press **Stop**, which waits for the current tick.
+4. **Say what it is**: an emulated plant with invented rules, not connected to a real one.
+5. **Show the sidebar**: the orders that need attention, the machines' health, and one machine's queue. Often nothing is late or at risk, because Claude has already dealt with it. Step 6 shows that.
+6. **Open a tick in the chat where Claude changed something**: look for a step such as "Move job J53 to M01, position 0". Show what the planner did, Claude's tool calls, and its note. In the stored run on the small plant, Claude changed something in 6 of the first 20 ticks. If you find none, run ten more.
+7. **Talk to Claude**: ask "What needs attention?" or "What did you do on autopilot?" (it knows its notes on the last five ticks). Then overrule it: pick a job from the end of a machine's queue and write, for example, "Move job J12 to the front of its queue". Each message is one tick and is billed.
+8. **Close with the results and the next step.** The [evaluation report](docs/evaluation.md) has one run on Claude for each plant: an example, not proof of a gain. The next step for a company is read-only: replaying its order history in shadow mode, on a plant config written for it.
+
+Good to know:
+
+- **To show scale**, start with `DIGITAL_FACTORY_CONFIG=configs/large.toml` in front of the command in step 1. There, 20 ticks take about 6 minutes and cost about $2.
+- **Cash falls at first**, steeply on the large plant, because the planner fills the empty stock and materials are paid before anything is sold.
+- **Don't reload the page**: the session is lost.
+- **For the same orders every time**, use the command line, such as `python -m digital_factory --seed 0 --autopilot 20`. The chat page has no seed setting. Claude's answers still vary.
 
 ## Components
 
-The code is in the `digital_factory` package, in layers. Each imports only from those below it: `ui`, `evaluation`, `agent`, `policies`, `decision_log`, then `plant`, which imports none of them, so the emulated plant can be replaced by a real plant's data feed.
+The code is in the `digital_factory` package, in layers. Each imports only from those below it, and `plant` imports none of the others, so the emulated plant can be replaced by a real plant's data feed. From top to bottom:
 
-- `digital_factory/__main__.py`: The entry point of `python -m digital_factory`, the command line.
-- `digital_factory/plant/interface.py`: The plant interface the agent, the rules and the UI use: snapshots, forecasts, actions and their results.
-- `digital_factory/plant/config.py`: The plant's config: its products, machines, costs, demand source and write-back limits, read from a TOML file in `configs/`.
-- `digital_factory/plant/demand.py`: Where demand comes from: the synthetic daily cycle, or a CSV file replayed tick by tick.
-- `digital_factory/plant/rules_text.py`: The plant's rules in words, written from its config, for the system instruction.
-- `digital_factory/plant/emulated.py`: The emulated plant: the factory simulation and its rules, time-stepped and fixed by a seed.
-- `digital_factory/plant/history.py`: The plant's history: its state, sales and jobs per tick, per product and per machine, and the run's seed, in a SQLite file.
-- `digital_factory/decision_log.py`: The decision log: one row per decision, in the plant's SQLite file.
-- `digital_factory/policies/base.py`: What a benchmark rule is (a decision from a snapshot, the forecast and the config), and one tick of a rule running a plant.
-- `digital_factory/policies/rules.py`: The benchmark rules `idle`, `max_production` and `match_forecast`.
-- `digital_factory/agent/control.py`: The control logic: a LangGraph graph that drives Claude and the factory tools.
-- `digital_factory/agent/tools.py`: The agent's state feed and write-back path: the interface between the agent and the plant, which enforces the write-back limits.
-- `digital_factory/agent/autopilot.py`: Closed-loop control, one tick at a time, with the fallback to a benchmark rule.
-- `digital_factory/agent/usage.py`: The tokens of each request to Claude, as the API reports them, for the budget guard.
-- `digital_factory/agent/system_instruction.txt`: The agent's system prompt: its role, with the plant's rules filled in where it says `{rules}`.
-- `digital_factory/evaluation/__main__.py`: The commands of `python -m digital_factory.v1.evaluation`: `run`, `shadow`, `report` and `budget`.
-- `digital_factory/evaluation/harness.py`: The evaluation harness: one stored run of a rule or of the agent, in closed-loop control or shadow mode.
-- `digital_factory/evaluation/runner.py`: A benchmark rule running a plant for a number of ticks.
-- `digital_factory/evaluation/shadow.py`: Shadow mode: the agent decides on a copy of the plant while a rule runs it, and the comparison of their decisions.
-- `digital_factory/evaluation/metrics.py`: A run's operational metrics, from its plant's SQLite file.
-- `digital_factory/evaluation/budget.py`: The budget guard: prices, the spend ledger and the $50.00 ceiling for paid runs.
-- `digital_factory/evaluation/report.py`: The evaluation report, written from the stored runs alone.
-- `digital_factory/ui/chat.py`: The chat UI (Streamlit), for supervised mode and the autopilot.
-- `digital_factory/ui/cli.py`: The command-line interface, run with `python -m digital_factory`.
+- `ui/`: `chat.py`, the Streamlit chat page; `cli.py`, the command line; `session.py`, how both start a session.
+- `evaluation/`
+  - `__main__.py`: the commands of `python -m digital_factory.evaluation`.
+  - `harness.py`: one stored run, of a planner or of Claude's review; `runner.py`: a planner running a plant.
+  - `shadow.py`: shadow mode, and how Claude changed the planner's schedule.
+  - `metrics.py`: the operational metrics; `records.py`: the tick records; `report.py`: the evaluation report.
+  - `budget.py`: the budget guard: prices, the spend ledger and the ceiling.
+- `agent/`
+  - `control.py`: the control logic, a LangGraph loop around Claude's review.
+  - `tools.py`: Claude's tools, which enforce the write-back limits; `answers.py`: the text of their answers, within the size limit.
+  - `autopilot.py`: closed-loop control, one tick at a time, with the fallback.
+  - `usage.py`: the tokens of each request; `system_instruction.txt`: what Claude is told, with the plant's rules filled in.
+- `policies/`: `base.py`, what a planner is, and its part of a tick; `planners.py`, the three dispatch planners.
+- `decision_log.py`: the decision log, in the plant's SQLite file.
+- `plant/`
+  - `interface.py`: the plant as the planners and Claude's tools see it: snapshots, actions and their results.
+  - `emulated.py`: the emulated plant; `orders.py`: synthetic orders and order replay; `history.py`: the plant's history in SQLite.
+  - `config.py`: plant configs; `generate.py`: the generator.
+  - `rules_text.py`: the plant's rules in words, for Claude; `summary.py`: the summary of the plant's state.
 
-Around it:
-
-- `app.py`: A small launcher for the chat UI, for `streamlit run app.py`.
-- `configs/simple.toml`: The simple plant's config, the evaluation harness's default.
-- `configs/complex.toml`: The complex plant's config: three machines, two products and random breakdowns.
-- `configs/limited.toml`: The complex plant with write-back limits on the agent's actions.
-- `configs/demand/sample_week.csv`: A synthetic week of demand to replay, written by `scripts/make_sample_demand.py`.
-- `docs/evaluation.md`: The evaluation report, written by `python -m digital_factory.v1.evaluation report`.
-- `docs/dev.md`: Developer notes: setup, the checks CI runs, the layout and the architecture rules.
-- `tests/`: The tests, listed under [Tests](#tests).
+Around it: `app.py` starts the chat page, `configs/` holds the plants, and `scripts/` the generator's command and the one that writes the sample orders. [`docs/dev.md`](docs/dev.md) has the developer notes: the checks CI runs, the full layout and the architecture rules.
 
 ## Tests
 
@@ -288,23 +341,22 @@ None of the tests need an API key or network access: Claude is replaced by a scr
 python -m unittest discover -s tests -t .
 ```
 
-The tests are in `tests/`:
-
-- `tests/test_simulation.py`: The emulated plant, through its interface and the tools; seeds; and a check that what the agent is told states the config's numbers.
-- `tests/test_history.py`: The plant's history and its schema version.
-- `tests/test_config.py`: Plant configs in TOML, and the rules the agent is told.
-- `tests/test_demand.py`: Demand replayed from a file, and the script that writes the sample week.
-- `tests/test_machines.py`: A plant with several machines and products.
-- `tests/test_breakdowns.py`: Random breakdowns.
-- `tests/test_complex_plant.py`: The complex plant, run by the agent and by the rules.
-- `tests/test_limits.py`: Write-back limits, and configs that extend another.
-- `tests/test_decision_log.py`: The decision log: what the agent's turns leave in it, and its file.
-- `tests/test_policies.py`: The benchmark rules and their runner.
-- `tests/test_metrics.py`: The operational metrics, on a small hand-built history.
-- `tests/test_agent.py`: The agent loop, offline, and what each request to a mocked Claude API carries.
-- `tests/test_autopilot.py`: Closed-loop control with the fallback rule.
-- `tests/test_shadow.py`: Shadow mode, and the comparison of the agent's decisions with the rule's.
-- `tests/test_evaluation.py`: The evaluation harness and the budget guard's token accounting.
-- `tests/test_report.py`: The evaluation report, from a small synthetic folder of runs.
-- `tests/test_app.py`: The chat UI, run headless.
-- `tests/test_main.py`: The command line and its autopilot.
+- `tests/test_config.py`: plant configs, their errors and the generator.
+- `tests/test_orders.py`: synthetic orders, their forecast and order replay.
+- `tests/test_plant.py`: the emulated plant's rules, on a tiny plant worked out by hand.
+- `tests/test_large_plant.py`: the time a tick of the large plant takes.
+- `tests/test_history.py`: the plant's history and its schema version.
+- `tests/test_summary.py`: the summary of the plant's state, and its size.
+- `tests/test_decision_log.py`: the decision log.
+- `tests/test_planners.py`: the three planners.
+- `tests/test_tools.py`: Claude's tools: what they answer, what they change, and their size.
+- `tests/test_limits.py`: the write-back limits.
+- `tests/test_agent.py`: the agent loop, and what a request to a mocked Claude API carries.
+- `tests/test_autopilot.py`: closed-loop control and the fallback.
+- `tests/test_shadow.py`: shadow mode.
+- `tests/test_metrics.py`: the operational metrics.
+- `tests/test_records.py`: the tick records.
+- `tests/test_evaluation.py`: the evaluation harness and the budget guard.
+- `tests/test_report.py`: the evaluation report.
+- `tests/test_main.py`: the command line.
+- `tests/test_app.py`: the chat page, run headless.
