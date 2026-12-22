@@ -123,6 +123,7 @@ class DecisionLog:
 
     def __init__(self, db_path: str) -> None:
         self.db_path = db_path
+        self.failed_writes = 0  # decisions that couldn't be stored, each logged
         prepare_file(db_path)
         with connection(db_path) as conn:
             conn.execute(TABLE)
@@ -132,7 +133,8 @@ class DecisionLog:
 
         A decision already stored with the same tick and decider is replaced:
         every run restarts the clock at 0, as the history replaces its ticks.
-        A failed write is logged and doesn't stop the plant.
+        A failed write is logged and counted in `failed_writes`, and doesn't
+        stop the plant.
         """
         if decision.mode not in MODES:
             raise ValueError(f"Unknown mode {decision.mode!r}: expected one of {MODES}.")
@@ -157,6 +159,7 @@ class DecisionLog:
                     row,
                 )
         except sqlite3.Error as e:
+            self.failed_writes += 1
             logger.error("Failed to record a decision: %s", e)
 
     def read(self) -> list[dict[str, Any]]:

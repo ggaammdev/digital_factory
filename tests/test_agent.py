@@ -28,7 +28,7 @@ from digital_factory.agent.control import (
     autopilot_message_id,
     make_claude,
 )
-from digital_factory.agent.usage import RequestUsage
+from digital_factory.agent.usage import USAGE_AT_START, RequestUsage, is_reported
 from digital_factory.decision_log import DecisionLog
 from digital_factory.plant.config import load
 from digital_factory.plant.emulated import EmulatedPlant
@@ -464,6 +464,11 @@ class TestClaudeRequests(unittest.TestCase):
                         RequestUsage(1_000, 2_000, 120_000, 400, cache_write_1h=500),
                     ],
                 )
+                self.assertEqual(agent.unreported_requests, 0)
+        # A stream that broke off reported its start alone, and a stand-in reports nothing.
+        started = {USAGE_AT_START: {"input_tokens": 1_000, "output_tokens": 1}}
+        self.assertFalse(is_reported(AIMessage("Cut", response_metadata=started)))
+        self.assertFalse(is_reported(AIMessage("Fine.")))
 
     def test_on_the_large_plant_the_instruction_and_the_tools_stay_under_16000_characters(self):
         api = MockClaudeAPI([[TEXT]])

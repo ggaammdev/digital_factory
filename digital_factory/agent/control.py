@@ -48,7 +48,7 @@ sessions affordable and working:
 import logging
 import os
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -72,7 +72,7 @@ from langgraph.graph.state import CompiledStateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 
 from digital_factory.agent.tools import PlantTools
-from digital_factory.agent.usage import USAGE_AT_START, RequestUsage, request_usage
+from digital_factory.agent.usage import USAGE_AT_START, RequestUsage, is_reported, request_usage
 from digital_factory.decision_log import DecisionLog, DecisionRecord
 from digital_factory.plant.interface import Plant
 from digital_factory.policies.base import Plan, Planner, PlannerSettings, planner_tick
@@ -197,6 +197,16 @@ def make_claude(model: str, **overrides: Any) -> ClaudeChatModel:
     )
     settings.update(overrides)
     return ClaudeChatModel(**settings)
+
+
+def is_stand_in(llm: object) -> bool:
+    """Whether `llm` is a chat model that isn't Claude's, such as the tests' scripted one.
+
+    False for Claude's model class, and for anything that isn't a chat model
+    itself: what is wrapped around a model (`bind`, `with_fallbacks`) hides
+    which one it calls.
+    """
+    return isinstance(llm, BaseChatModel) and not isinstance(llm, ChatAnthropic)
 
 
 # --- A turn, as events ---
@@ -371,7 +381,13 @@ class FactoryAgent:
     `decisions`, if given, gets a row from the planner and one from Claude at
     each tick. `llm` is the chat model; without one, a Claude model is made:
     `model`, or else the DIGITAL_FACTORY_MODEL environment variable's or
-    DEFAULT_MODEL. `usage` holds the tokens of every request so far.
+    DEFAULT_MODEL. `usage` holds the tokens of every request so far, and
+    `unreported_requests` counts those whose tokens the API didn't report in
+    full. A request that fails is in neither: its tokens can't be known.
+
+    `before_request`, if set, is called before each request to Claude. What it
+    raises ends the turn as a failed one, with the request unsent: the budget
+    guard of a paid run stops a turn this way.
     """
 
     def __init__(
@@ -393,6 +409,8 @@ class FactoryAgent:
         self._unrecorded = False
         # The tokens of each request to Claude, and of each compaction, in order.
         self.usage: list[RequestUsage] = []
+        self.unreported_requests = 0
+        self.before_request: Callable[[], None] | None = None
 
         # The PlantTools functions become LangChain tools: the argument schema
         # comes from each function's signature and docstring, the description
@@ -488,8 +506,14 @@ class FactoryAgent:
         return [system, *state["messages"]]
 
     def _call_model(self, state: MessagesState) -> dict[str, Any]:
+        if self.before_request is not None:
+            self.before_request()
         reply = self.llm.invoke(self._model_input(state))
-        for step in request_usage(reply):
+        steps = request_usage(reply)
+        summarized = has_compaction(reply)
+        if not is_reported(reply) or (summarized and not any(s.compaction for s in steps)):
+            self.unreported_requests += 1
+        for step in steps:
             self.usage.append(step)
             logger.info(
                 "Claude %s: %d input tokens (%d uncached, %d written to cache, %d from cache), "
@@ -501,7 +525,7 @@ class FactoryAgent:
                 step.cache_read,
                 step.output,
             )
-        if has_compaction(reply):
+        if summarized:
             logger.info("Earlier conversation was summarized (server-side compaction).")
         return {"messages": [reply]}
 

@@ -1,23 +1,49 @@
-"""Tests for the evaluation harness and the budget guard: a stored planner run, its skip and the
-refusal of a folder holding another run, the budget over a temporary ledger, and the command line.
-Nothing here calls Claude or touches the real ledger."""
+"""Tests for the evaluation harness and the budget guard: stored runs of a planner and of a review
+by the scripted model of test_agent, their skip and the refusal of a folder holding another run,
+paid runs rehearsed on that model with a ledger of their own, and the command line. Nothing here
+calls Claude or touches the real runs folder and its ledger."""
 
 import contextlib
 import io
 import json
+import logging
 import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from unittest import mock
 
+from langchain_core.messages import AIMessage
+
+from digital_factory.agent.control import make_claude
 from digital_factory.evaluation import budget
-from digital_factory.evaluation.__main__ import main
-from digital_factory.evaluation.harness import MismatchedRun, RunSpec, run_planner_run
+from digital_factory.evaluation.__main__ import main, table_row
+from digital_factory.evaluation.harness import (
+    MismatchedRun,
+    RunSpec,
+    run_agent,
+    run_agent_in_shadow,
+    run_planner_run,
+)
 from digital_factory.plant.config import load
+from digital_factory.plant.emulated import EmulatedPlant
 from digital_factory.policies.planners import PLANNERS
+from tests.test_agent import (
+    OVERLOADED,
+    PLANNER,
+    TEXT,
+    MockClaudeAPI,
+    ScriptedChatModel,
+    tool_calls,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 SMALL = load(ROOT / "configs" / "small.toml")
+HAIKU, OPUS = "claude-haiku-5-5", "claude-opus-5-5"
+REVIEWS = {  # what runs a review, and its folder's name on seed 0
+    run_agent: f"small__agent-{HAIKU}-with-family_batch__seed0",
+    run_agent_in_shadow: f"small__shadow-{HAIKU}-vs-family_batch__seed0",
+}
 FIELDS = {
     "config",
     "seed",
@@ -38,8 +64,12 @@ FIELDS = {
 }
 
 
+REVIEW_FIELDS = FIELDS | {"failed_turns", "compaction", "driver", "comparison"}
+
+
 def ledger_line(model, cost, ticks=50, complete=True, stage=2):
-    line = {"run": "r", "model": model, "ticks": ticks, "complete": complete, "cost": cost}
+    line = {"run": "r", "model": model, "ticks": ticks, "ticks_completed": ticks}
+    line |= {"complete": complete, "cost": cost}
     return line if stage is None else {**line, "stage": stage}
 
 
@@ -88,7 +118,218 @@ class HarnessTest(unittest.TestCase):
         self.assertTrue((folder / "result.json").exists())
 
 
+def reply(text="Fine.", output=40_000, calls=()):
+    """A scripted reply with the API's usage report: on Haiku, 40,000 output tokens cost $0.02."""
+    usage = {"input_tokens": 1_000, "output_tokens": output}
+    message = tool_calls(*calls, text=text) if calls else AIMessage(text)
+    message.response_metadata = {"usage": usage}
+    return message
+
+
+COST = (1_000 * 0.10 + 40_000 * 0.50) / 1e6  # of such a reply
+
+
+class ReviewTest(unittest.TestCase):
+    """Runs of the scripted model. Building Claude's model in the harness fails the test."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.runs = Path(folder.name)
+        self.ledger = self.runs / "ledger.jsonl"
+        forbidden = mock.patch(
+            "digital_factory.evaluation.harness.make_claude", side_effect=AssertionError("paid")
+        )
+        self.make_claude = forbidden.start()
+        self.addCleanup(forbidden.stop)
+        logging.disable(logging.ERROR)  # a failed turn is logged as an error
+        self.addCleanup(logging.disable, logging.NOTSET)
+
+    def review(self, run, *replies, ticks=4, paid=False):
+        self.llm = ScriptedChatModel(replies=list(replies))
+        spec = RunSpec(SMALL, seed=0, ticks=ticks)
+        return run(spec, HAIKU, PLANNER, self.runs, paid, self.llm)
+
+    def spend(self, cost):
+        budget.record(self.ledger, budget.LedgerEntry("r", OPUS, 9, 9, False, "x", {}, cost, False))
+
+    def ledger_lines(self):
+        return budget.read_ledger(self.ledger)
+
+
+class ReviewRunTest(ReviewTest):
+    def test_a_scripted_review_is_stored_free_and_skipped(self):
+        alone = run_planner_run(RunSpec(SMALL, 0, 4), PLANNER, self.runs).result
+        cover = tool_calls(("set_stock_cover", {"family": "F002", "ticks": 9}))
+        for run, name in REVIEWS.items():
+            with self.subTest(name):
+                script = [cover, *[AIMessage("Fine.")] * 4]
+                first = self.review(run, *script)
+
+                stored = json.loads((self.runs / name / "result.json").read_text())
+                self.assertEqual(first.result, stored)
+                self.assertEqual(set(stored), REVIEW_FIELDS)
+                self.assertEqual((stored["model"], stored["planner"]), (HAIKU, "family_batch"))
+                self.assertEqual((stored["ticks_completed"], stored["failed_turns"]), (4, 0))
+                self.assertEqual((stored["complete"], stored["stop_reason"]), (True, None))
+                self.assertEqual((stored["paid"], stored["cost"]), (False, 0.0))
+                self.assertEqual(stored["metrics"]["ticks"], 4)
+                comparison = stored["comparison"]
+                self.assertEqual(comparison["changes"]["set_stock_cover"], 1)
+                self.assertEqual((comparison["ticks"], comparison["unchanged_pct"]), (4, 75.0))
+                shadow = run is run_agent_in_shadow
+                self.assertEqual(stored["driver"], "family_batch" if shadow else None)
+                if shadow:
+                    self.assertEqual(stored["metrics"], alone["metrics"])
+                else:
+                    self.assertEqual(stored["metrics"]["claude_changes"]["set_stock_cover"], 1)
+
+                again = self.review(run)  # nothing to answer with
+                self.assertTrue(again.skipped)
+                self.assertEqual((again.result, self.llm.calls), (stored, []))
+                with self.assertRaisesRegex(MismatchedRun, "paid False"):
+                    self.review(run, paid=True)  # a stand-in's run doesn't pass for a paid one
+                self.assertFalse(self.ledger.exists())
+
+    def test_failed_turns_are_counted_and_three_in_a_row_end_the_run(self):
+        result = self.review(run_agent, AIMessage("Fine."), OVERLOADED, AIMessage("Fine.")).result
+        # The fourth tick's turn fails too: no reply is left.
+        self.assertEqual((result["ticks_completed"], result["failed_turns"]), (2, 2))
+        self.assertEqual((result["complete"], result["stop_reason"]), (True, None))
+
+        with tempfile.TemporaryDirectory() as runs:
+            self.runs = Path(runs)
+            for run, ticks in ((run_agent, 4), (run_agent_in_shadow, 6)):
+                result = self.review(run, AIMessage("Fine."), ticks=6).result
+                self.assertEqual(result["stop_reason"], "the agent failed 3 ticks in a row")
+                self.assertEqual((result["complete"], result["failed_turns"]), (False, 3))
+                self.assertEqual(result["metrics"]["ticks"], ticks)  # in shadow mode, to the end
+
+    def test_a_failed_write_makes_the_run_incomplete(self):
+        def fail(log, decision):
+            log.failed_writes += 1
+
+        with mock.patch("digital_factory.decision_log.DecisionLog.record", fail):
+            result = self.review(run_agent, *[AIMessage("Fine.")] * 2, ticks=2).result
+        self.assertFalse(result["complete"])
+        self.assertIn("4 history writes failed", result["stop_reason"])
+
+
+class PaidRunTest(ReviewTest):
+    def test_claude_is_never_reached_outside_the_budget_guard(self):
+        spec, claude = RunSpec(SMALL, 0, 4), make_claude(OPUS, api_key="mock-key")
+        self.spend(124.99)
+        for run in REVIEWS:
+            for paid, llm, why in (
+                (False, None, "--paid"),
+                (False, claude, "stand-in"),
+                (True, claude, "stand-in"),
+                (False, claude.bind(stop=["x"]), "stand-in"),
+            ):
+                with self.subTest(why), self.assertRaisesRegex(budget.Refused, why):
+                    run(spec, OPUS, PLANNER, self.runs, paid, llm)
+            # A paid run on Claude counts the real ledger, whatever its runs folder is.
+            with (
+                mock.patch.object(budget, "LEDGER_PATH", self.ledger),
+                self.assertRaisesRegex(budget.Refused, r"\$124.99 of the \$125.00"),
+            ):
+                run(spec, OPUS, PLANNER, self.runs / "other", True)
+            # And a rehearsal never writes to it.
+            with (
+                mock.patch.object(budget, "LEDGER_PATH", self.ledger),
+                self.assertRaisesRegex(budget.Refused, "real ledger"),
+            ):
+                self.review(run, paid=True)
+        self.make_claude.assert_not_called()
+        self.assertEqual(list(self.runs.iterdir()), [self.ledger])
+
+    def test_a_paid_run_enters_what_the_api_reports_in_the_real_ledger(self):
+        api = MockClaudeAPI([[TEXT], [TEXT]])  # Claude's model class; nothing leaves this process
+        self.make_claude.side_effect = lambda model: make_claude(
+            model, api_key="mock-key", http_client=api.client()
+        )
+        real = self.runs / "real" / "ledger.jsonl"  # stands for this repository's
+        with mock.patch.object(budget, "LEDGER_PATH", real):
+            result = run_agent(RunSpec(SMALL, 0, 2), OPUS, PLANNER, self.runs, True).result
+        self.assertEqual([request["body"]["model"] for request in api.requests], [OPUS] * 2)
+        (line,) = budget.read_ledger(real)
+        self.assertAlmostEqual(line["cost"], 2 * (10 * 4.00 + 5 * 20.00) / 1e6)
+        self.assertEqual((result["cost"], result["tokens"]), (line["cost"], line["tokens"]))
+        self.assertEqual((result["paid"], result["complete"], line["complete"]), (True, True, True))
+        self.assertFalse(self.ledger.exists())
+
+    def test_a_paid_run_that_breaks_off_is_in_the_ledger_and_starts_afresh(self):
+        work = EmulatedPlant.tick
+
+        def tick(plant):
+            if plant.clock == 1:
+                raise KeyboardInterrupt
+            work(plant)
+
+        for run, name in REVIEWS.items():
+            with self.subTest(name):
+                self.ledger.unlink(missing_ok=True)
+                with (
+                    mock.patch.object(EmulatedPlant, "tick", tick),
+                    self.assertRaises(KeyboardInterrupt),
+                ):
+                    self.review(run, *[reply()] * 4, paid=True)
+                (line,) = self.ledger_lines()
+                self.assertEqual((line["run"], line["model"], line["stage"]), (name, HAIKU, 2))
+                self.assertEqual((line["ticks"], line["ticks_completed"]), (4, 2))
+                self.assertEqual(line["stop_reason"], "the run was interrupted")
+                self.assertFalse(line["complete"])
+                self.assertAlmostEqual(line["cost"], 2 * COST)
+                self.assertFalse(budget.open_run_path(self.ledger).exists())
+                self.assertFalse((self.runs / name / "result.json").exists())
+
+                result = self.review(run, *[reply()] * 4, paid=True).result
+                self.assertTrue((self.runs / name / "interrupted-1" / "plant.db").exists())
+                self.assertTrue(result["complete"])
+                self.assertAlmostEqual(result["cost"], 4 * COST)
+                tokens = result["tokens"]
+                self.assertEqual((tokens["requests"], tokens["largest_prompt"]), (4, 1_000))
+                self.assertAlmostEqual(self.ledger_lines()[1]["cost"], result["cost"])
+                self.assertTrue(self.review(run, paid=True).skipped)
+                self.assertEqual(len(self.ledger_lines()), 2)
+
+    def test_the_guard_stops_a_run_in_the_middle_of_a_turn(self):
+        look = reply("", calls=[("get_overview", {})])
+        for run, ticks in ((run_agent, 2), (run_agent_in_shadow, 4)):
+            with self.subTest(run.__name__):
+                self.ledger.unlink(missing_ok=True)
+                self.spend(124.95)
+                # Two requests fit, at $0.02 each: a third could pass $125.00.
+                result = self.review(run, reply(), *[look] * 9, paid=True).result
+                self.assertEqual(len(self.llm.calls), 2)
+                self.assertFalse(result["complete"])
+                self.assertIn("past the $125.00 ceiling", result["stop_reason"])
+                self.assertEqual((result["ticks_completed"], result["failed_turns"]), (1, 1))
+                self.assertEqual(result["metrics"]["ticks"], ticks)
+                self.assertLess(budget.spent(self.ledger_lines()), budget.CEILING)
+
+    def test_a_run_whose_tokens_are_not_reported_stops(self):
+        result = self.review(run_agent, *[AIMessage("Fine.")] * 4, paid=True).result
+        self.assertEqual((result["ticks_completed"], result["complete"]), (1, False))
+        self.assertIn("didn't report", result["stop_reason"])
+        self.assertIsNone(budget.measured_cost_per_tick(HAIKU, self.ledger_lines()))
+
+
 class BudgetTest(unittest.TestCase):
+    def test_a_killed_run_holds_up_the_next_until_it_is_settled(self):
+        with tempfile.TemporaryDirectory() as folder:
+            ledger = Path(folder) / "ledger.jsonl"
+            entry = budget.LedgerEntry("r", HAIKU, 12, 0, False, "killed", {}, 0.0, False)
+            budget.open_run(ledger, entry)
+            budget.update_open_run(ledger, replace(entry, cost=0.5))  # and then it is killed
+            with self.assertRaisesRegex(budget.Refused, "--settle"):
+                budget.check(HAIKU, 12, ledger)
+            with self.assertRaisesRegex(budget.Refused, "--settle"):
+                budget.open_run(ledger, entry)
+            self.assertEqual(budget.settle(ledger)["cost"], 0.5)
+            self.assertIsNone(budget.settle(ledger))
+            self.assertAlmostEqual(budget.check(HAIKU, 12, ledger).spent_before, 0.5)
+
     def test_the_spend_counts_every_stage_and_new_lines_are_stage_2(self):
         with tempfile.TemporaryDirectory() as folder:
             ledger = Path(folder) / "ledger.jsonl"
@@ -140,6 +381,25 @@ class CommandLineTest(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertIn("$1.50 of $125.00 spent", out)
             self.assertIn("claude-opus-5-5: $6.00", out)
+
+    def test_a_run_on_claude_without_paid_exits_with_2_and_does_nothing(self):
+        with tempfile.TemporaryDirectory() as runs:
+            for command in (("run", "--who", "agent"), ("shadow",)):
+                error = io.StringIO()
+                with contextlib.redirect_stderr(error):
+                    code, out = self.command(*command, "--runs-dir", runs)
+                self.assertEqual((code, out), (2, ""))
+                self.assertIn("--paid", error.getvalue())
+            self.assertEqual(list(Path(runs).iterdir()), [])
+
+
+class ReviewRowTest(ReviewTest):
+    def test_a_review_s_row_shows_its_changes_failures_and_cost(self):
+        cover = reply(calls=[("set_stock_cover", {"family": "F002", "ticks": 9})])
+        outcome = self.review(run_agent, cover, reply(), OVERLOADED, ticks=2, paid=True)
+        cells = table_row(outcome).split()
+        self.assertEqual(cells[:3], [f"agent-{HAIKU}-with-family_batch", "0", "1/2"])
+        self.assertEqual(cells[-4:], ["1", "0", "1", "$0.04"])
 
 
 if __name__ == "__main__":

@@ -75,6 +75,17 @@ def request_usage(reply: BaseMessage) -> list[RequestUsage]:
     return [_from_langchain(metadata)] if metadata else []
 
 
+def is_reported(reply: BaseMessage) -> bool:
+    """Whether `request_usage` gives all the tokens the API counted for `reply`.
+
+    False when no report came with it, and when a streamed reply has only the
+    report of its start: its output isn't in that one.
+    """
+    metadata = reply.response_metadata
+    final = bool(metadata.get("usage")) or USAGE_AT_START not in metadata
+    return final and any(step.prompt for step in request_usage(reply))
+
+
 def _from_raw(usage: Mapping[str, Any], compaction: bool = False) -> RequestUsage:
     by_lifetime = usage.get("cache_creation") or {}
     write_5m = by_lifetime.get("ephemeral_5m_input_tokens") or 0

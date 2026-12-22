@@ -12,9 +12,23 @@ stage 1's runs included, under a ceiling of $125.00:
 - During the run, `RunGuard.stop_reason` stops it after a tick once another
   tick could take the spend past the ceiling. A run may cost more than its
   estimate: the estimate only decides whether a run may start.
+- Before each request of the run, `RunGuard.check_request` refuses it once it
+  could take the spend past the ceiling, so a turn of many requests can't
+  either.
 - Every paid run adds one line to the ledger, `runs/ledger.jsonl`, however
   it ends, with its tokens by type, its cost and `"stage": 2`. Stage 1's
   lines have no stage and count as stage 1.
+- While a paid run goes on, the line it would leave is in `open-run.json`
+  beside the ledger, brought up to date before each request. A run ends by
+  adding its line and deleting that file (`close_run`). If the process is
+  killed first, the file stays, and no paid run may start before `settle`
+  enters it in the ledger. As it refuses a second run beside one that is
+  going on too, the spend a run starts from doesn't change under it.
+
+What the ledger can't show is a request that failed, or was cut off: no usage
+report comes back, though the API may bill it. The client also sends a
+request again, up to twice, when it fails on the way. A line's `failed_turns`
+says how many turns failed.
 
 Each request is priced on its own, at the prices below, in USD per million
 tokens. A request's usage is anything with the token counts of
@@ -22,6 +36,7 @@ tokens. A request's usage is anything with the token counts of
 """
 
 import json
+import os
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
@@ -29,7 +44,9 @@ from pathlib import Path
 from typing import Any, Protocol
 
 CEILING = 125.00
-LEDGER_PATH = Path("runs") / "ledger.jsonl"
+# The ledger of this repository, wherever the command is run from.
+LEDGER_PATH = Path(__file__).resolve().parents[2] / "runs" / "ledger.jsonl"
+OPEN_RUN_FILE = "open-run.json"  # beside the ledger: the paid run in progress
 STAGE = 2  # the stage every new ledger line belongs to
 FIRST_STAGE = 1  # the stage of a ledger line that names none
 
@@ -133,7 +150,8 @@ class LedgerEntry:
     stop_reason: str | None
     tokens: dict[str, int]
     cost: float
-    compaction: bool  # the conversation was summarized: the count may be low
+    compaction: bool  # the conversation was summarized
+    failed_turns: int = 0  # turns that failed or were refused: a failed request isn't counted
     stage: int = STAGE
     time: str = field(default_factory=_now)
 
@@ -151,6 +169,63 @@ def record(path: Path, entry: LedgerEntry) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a") as f:
         f.write(json.dumps(asdict(entry)) + "\n")
+
+
+def open_run_path(ledger: Path = LEDGER_PATH) -> Path:
+    """The file that holds the paid run in progress, beside the ledger."""
+    return ledger.with_name(OPEN_RUN_FILE)
+
+
+def open_run(ledger: Path, entry: LedgerEntry) -> None:
+    """Note a paid run that is about to start, as `entry`: the line it leaves if it is killed.
+
+    Raises `Refused` when another one is noted, so two never run at once.
+    """
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with open_run_path(ledger).open("x") as f:
+            f.write(json.dumps(asdict(entry)) + "\n")
+    except FileExistsError:
+        raise Refused(_open_run_refusal(ledger)) from None
+
+
+def update_open_run(ledger: Path, entry: LedgerEntry) -> None:
+    """Replace the note of the paid run in progress, whole or not at all."""
+    path = open_run_path(ledger)
+    partial = path.with_name(f"{path.name}.partial")
+    partial.write_text(json.dumps(asdict(entry)) + "\n")
+    os.replace(partial, path)
+
+
+def close_run(ledger: Path, entry: LedgerEntry) -> None:
+    """End a paid run: add its line to the ledger, then delete its note."""
+    record(ledger, entry)
+    open_run_path(ledger).unlink(missing_ok=True)
+
+
+def read_open_run(ledger: Path = LEDGER_PATH) -> dict[str, Any] | None:
+    """The paid run in progress, or one that was killed, as last noted; None if there is none."""
+    path = open_run_path(ledger)
+    return json.loads(path.read_text()) if path.exists() else None
+
+
+def settle(ledger: Path = LEDGER_PATH) -> dict[str, Any] | None:
+    """Enter a killed paid run in the ledger as it was last noted, and return its line; None if
+    there is none. Only for a run whose process is gone."""
+    entry = read_open_run(ledger)
+    if entry is not None:
+        with ledger.open("a") as f:
+            f.write(json.dumps(entry) + "\n")
+        open_run_path(ledger).unlink()
+    return entry
+
+
+def _open_run_refusal(ledger: Path) -> str:
+    return (
+        "another paid run is going on, or was killed before its cost reached the ledger: "
+        f"{open_run_path(ledger)} holds it. If no paid run is going on, enter it in the ledger "
+        "with the budget command's --settle, then try again."
+    )
 
 
 def stage_of(entry: Mapping[str, Any]) -> int:
@@ -173,14 +248,18 @@ def spent_by_stage(entries: Iterable[Mapping[str, Any]]) -> dict[int, tuple[floa
 
 
 def measured_cost_per_tick(model: str, entries: Iterable[Mapping[str, Any]]) -> float | None:
-    """The largest cost per tick of a complete stage-2 run on `model`; None before one exists."""
+    """The largest cost per tick of a complete stage-2 run on `model`; None before one exists.
+
+    Per tick Claude reviewed: a failed turn's cost may be missing, and would
+    make the ticks look cheaper than they are.
+    """
     per_tick = [
-        entry["cost"] / entry["ticks"]
+        entry["cost"] / entry["ticks_completed"]
         for entry in entries
         if stage_of(entry) == STAGE
         and entry["model"] == model
         and entry["complete"]
-        and entry["ticks"] > 0
+        and entry["ticks_completed"] > 0
     ]
     return max(per_tick) if per_tick else None
 
@@ -219,14 +298,24 @@ class RunGuard:
             return f"another tick could take the spend past the ${CEILING:.2f} ceiling"
         return None
 
+    def check_request(self, usage: Sequence[Usage]) -> None:
+        """Raise `Refused` if another request, as costly as the run's costliest so far, could
+        take the spend past the ceiling. Call it before every request, with all the usage so far."""
+        costs = [request_cost(self.model, step) for step in usage]
+        if self.spent_before + sum(costs) + max(costs, default=0.0) > CEILING:
+            raise Refused(f"another request could take the spend past the ${CEILING:.2f} ceiling")
+
 
 def check(model: str, ticks: int, ledger: Path = LEDGER_PATH) -> RunGuard:
     """The guard for a paid run of `ticks` ticks on `model`, if the budget allows the run.
 
-    Raises `Refused` when the model has no price, or when the spend so far
-    plus the run's estimate would pass the ceiling.
+    Raises `Refused` when the model has no price, when another paid run is
+    going on or was killed (`open-run.json`), or when the spend so far plus
+    the run's estimate would pass the ceiling.
     """
     _tiers(model)
+    if open_run_path(ledger).exists():
+        raise Refused(_open_run_refusal(ledger))
     entries = read_ledger(ledger)
     so_far, run_estimate = spent(entries), estimate(model, ticks, entries)
     if so_far + run_estimate > CEILING:

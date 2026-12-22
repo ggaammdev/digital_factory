@@ -11,7 +11,8 @@ is recorded and never applied. Here a planner stands in for that logic.
   ticks. The planner leaves its row in the decision log and Claude its own,
   in mode `shadow`, with no action applied.
 - `compare` reads such a run's decision log and gives how often, how much and
-  in which ways Claude would have changed the planner's schedule.
+  in which ways Claude would have changed the planner's schedule. It counts
+  the changes Claude made in closed-loop control the same way.
 
 What Claude's changes would have brought isn't measured: the metrics of a
 shadow run are the planner's. The outcome of its review comes from its runs
@@ -40,7 +41,8 @@ from digital_factory.policies.base import Plan, Planner, PlannerSettings, planne
 
 MOST_CHANGED = 5  # how many of the ticks with the most changes `compare` lists
 
-SHADOW_ROWS_QUERY = "SELECT tick, actions, note FROM decisions WHERE mode = 'shadow' ORDER BY tick"
+# Claude's rows: a run's file has them in one mode, shadow or closed-loop.
+REVIEWS_QUERY = "SELECT tick, actions, note FROM decisions WHERE who LIKE 'agent:%' ORDER BY tick"
 
 
 class ShadowPlant:
@@ -173,12 +175,12 @@ def _stop_reason(agent: FactoryAgent, loop: ClosedLoop, stop: StopRule | None) -
     return stop(loop) if reason is None and stop is not None else reason
 
 
-# --- How Claude would have changed the planner's schedule ---
+# --- How Claude changed the planner's schedule, or would have ---
 
 
 @dataclass(frozen=True)
 class TickChanges:
-    """One tick Claude reviewed in shadow mode."""
+    """One tick Claude reviewed."""
 
     tick: int
     changes: int  # its accepted changes
@@ -187,13 +189,15 @@ class TickChanges:
 
 @dataclass(frozen=True)
 class Comparison:
-    """How Claude would have changed the planner's schedule over the ticks it reviewed.
+    """How Claude changed the planner's schedule over the ticks it reviewed, or in shadow mode
+    how it would have.
 
-    A change counts when it was accepted, as it would have been with the
-    changes applied. The refused ones are counted apart, in `refused`: a tick
+    A change counts when it was accepted: in shadow mode, by the copy of the
+    plant Claude acts on. The refused ones are counted apart, in `refused`: a tick
     with nothing but refused changes is one where Claude changed nothing. A
     turn that failed is no decision, so its tick is left out of every figure,
-    with the changes it made before it failed.
+    with the changes it made before it failed. In closed-loop control those
+    reached the plant, and `Metrics.claude_changes` counts them.
     """
 
     ticks: int  # the ticks compared: those of the turns Claude completed
@@ -209,13 +213,14 @@ class Comparison:
 
 
 def compare(db_path: str) -> Comparison:
-    """Compare Claude's review with the planner's schedule, from a shadow run's plant file.
+    """Compare Claude's review with the planner's schedule, from the plant file of a run in
+    shadow mode or in closed-loop control.
 
-    Reads the decision log's rows in mode `shadow`; one whose note starts
-    with FAILED_TURN_NOTE is a failed turn's. The file is only read.
+    Reads Claude's rows of the decision log; one whose note starts with
+    FAILED_TURN_NOTE is a failed turn's. The file is only read.
     """
     with read_only(db_path) as conn:
-        rows = conn.execute(SHADOW_ROWS_QUERY).fetchall()
+        rows = conn.execute(REVIEWS_QUERY).fetchall()
     kinds: Counter[str] = Counter()
     reviewed: list[TickChanges] = []
     refused = 0

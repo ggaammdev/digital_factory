@@ -1,26 +1,42 @@
-"""python -m digital_factory.evaluation: runs of the benchmark planners, and the budget.
+"""python -m digital_factory.evaluation: runs of the benchmark planners and of Claude's review,
+their tick records, and the budget.
 
 run --config configs/small.toml --who planners|<planner> --seeds 0-19 --ticks 50
     [--runs-dir runs]
-budget [--runs-dir runs]
+run --who agent [--planner P] [--model M] --paid [--config ...] [--seeds ...] [--ticks ...]
+shadow [--planner P] [--model M] --paid [--config ...] [--seeds ...] [--ticks ...]
+records --run runs/<folder> [--out FILE]
+budget [--settle] [--runs-dir runs]
+
+The two with --paid call the Claude API, which is billed. Without --paid they
+exit with 2 and do nothing.
 """
 
 import argparse
 import logging
+import signal
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from functools import partial
+from itertools import product
 from pathlib import Path
 from statistics import mean
 from typing import Any
 
-from digital_factory.evaluation import budget
+from digital_factory.agent.control import DEFAULT_MODEL
+from digital_factory.evaluation import budget, harness
 from digital_factory.evaluation.harness import (
+    DB_FILE,
+    PAID_REFUSAL,
     RUNS_DIR,
     MismatchedRun,
     Outcome,
     RunSpec,
+    run_agent,
+    run_agent_in_shadow,
     run_planner_run,
 )
+from digital_factory.evaluation.records import json_lines, tick_records
 from digital_factory.plant.config import (
     DEFAULT_CONFIG_PATH,
     ConfigError,
@@ -29,11 +45,14 @@ from digital_factory.plant.config import (
     plural,
 )
 from digital_factory.plant.orders import OrderError
-from digital_factory.policies.planners import PLANNERS
+from digital_factory.policies.planners import DEFAULT_PLANNER, PLANNERS
 
+AGENT = "agent"  # `run --who agent`: Claude's review, in closed-loop control
 DEFAULT_TICKS = 50
-ROW = "{:<28} {:>4} {:>7} {:>12} {:>9} {:>7} {:>7}  {}"
-SUMMARY = "{:<28} {:>4} {:>12} {:>12} {:>12} {:>9} {:>7} {:>7}"
+ROW = "{:<40} {:>4} {:>7} {:>12} {:>9} {:>7} {:>7}"
+REVIEW_COLUMNS = " {:>7} {:>7} {:>6} {:>8}"  # what a row of a run on Claude adds
+REVIEW_HEADS = ("changes", "refused", "failed", "cost")
+SUMMARY = "{:<40} {:>4} {:>12} {:>12} {:>12} {:>9} {:>7} {:>7}"
 # The percentages a row shows and a summary averages over a planner's runs, with their heads.
 PERCENTAGES = (
     ("on_time_delivery_pct", "on-time %"),
@@ -65,31 +84,68 @@ def plant_config(path: str) -> PlantConfig:
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m digital_factory.evaluation",
-        description="Run the benchmark planners on the emulated plant, and show the budget.",
+        description="Run the benchmark planners and Claude's review on the emulated plant, export "
+        "a run's tick records, and show the budget.",
     )
     commands = parser.add_subparsers(dest="command", required=True)
-    run = commands.add_parser("run", help="run planners over seeds and print a table")
+    run = commands.add_parser("run", help="run deciders over seeds and print a table")
     run.add_argument(
         "--who",
         required=True,
-        choices=["planners", *PLANNERS],
-        help="'planners' for every benchmark planner, or one planner's name",
+        choices=["planners", AGENT, *PLANNERS],
+        help=f"'planners' for every benchmark planner, one planner's name, or '{AGENT}' for "
+        "Claude's review in closed-loop control (billed)",
     )
-    run.add_argument(
+    _add_run_arguments(run)
+    shadow = commands.add_parser(
+        "shadow", help="run Claude's review in shadow mode, beside a planner (billed)"
+    )
+    _add_run_arguments(shadow)
+    records = commands.add_parser("records", help="export a run's tick records as JSON lines")
+    records.add_argument(
+        "--run", type=Path, required=True, metavar="FOLDER", help="the run's folder"
+    )
+    records.add_argument(
+        "--out", type=Path, metavar="FILE", help="the file to write (default: standard output)"
+    )
+    show = commands.add_parser("budget", help="print what paid runs have spent and the estimates")
+    show.add_argument(
+        "--settle",
+        action="store_true",
+        help="first enter a paid run that was killed in the ledger; not while one is going on",
+    )
+    _add_runs_dir(show)
+    return parser
+
+
+def _add_run_arguments(command: argparse.ArgumentParser) -> None:
+    """The arguments `run` and `shadow` share."""
+    command.add_argument(
         "--config",
         type=plant_config,
         default=str(DEFAULT_CONFIG_PATH),
         metavar="PATH",
         help="the plant's config file (default: configs/small.toml)",
     )
-    run.add_argument("--seeds", type=parse_seeds, default=[0], help="for example 0-19 or 0,1,2")
-    run.add_argument(
+    command.add_argument("--seeds", type=parse_seeds, default=[0], help="for example 0-19 or 0,1,2")
+    command.add_argument(
         "--ticks", type=int, default=DEFAULT_TICKS, help=f"ticks per run (default: {DEFAULT_TICKS})"
     )
-    _add_runs_dir(run)
-    show = commands.add_parser("budget", help="print what paid runs have spent and the estimates")
-    _add_runs_dir(show)
-    return parser
+    command.add_argument(
+        "--planner",
+        choices=list(PLANNERS),
+        default=DEFAULT_PLANNER,
+        help=f"the planner whose schedule Claude reviews (default: {DEFAULT_PLANNER})",
+    )
+    command.add_argument(
+        "--model", default=DEFAULT_MODEL, help=f"the Claude model (default: {DEFAULT_MODEL})"
+    )
+    command.add_argument(
+        "--paid",
+        action="store_true",
+        help=f"allow runs on Claude, which are billed, up to the ${budget.CEILING:.2f} ceiling",
+    )
+    _add_runs_dir(command)
 
 
 def _add_runs_dir(command: argparse.ArgumentParser) -> None:
@@ -98,7 +154,8 @@ def _add_runs_dir(command: argparse.ArgumentParser) -> None:
         type=Path,
         default=RUNS_DIR,
         metavar="FOLDER",
-        help=f"the folder of run folders and the spend ledger (default: {RUNS_DIR})",
+        help="the folder of run folders (default: this repository's runs folder). What runs on "
+        "Claude cost is always entered in this repository's ledger",
     )
 
 
@@ -106,7 +163,15 @@ def _value(number: float | None, fmt: str) -> str:
     return "-" if number is None else format(number, fmt)
 
 
-def _row(outcome: Outcome) -> str:
+def header(reviews: bool) -> str:
+    """The table's heads; with those of a run on Claude if `reviews`."""
+    row = ROW.format("who", "seed", "ticks", "profit", *HEADS)
+    return row + REVIEW_COLUMNS.format(*REVIEW_HEADS) if reviews else row
+
+
+def table_row(outcome: Outcome) -> str:
+    """A run's row. For a run on Claude it adds its changes that were accepted (in shadow mode,
+    not applied) and refused, over the turns it completed, its failed turns and its cost."""
     result, metrics = outcome.result, outcome.result["metrics"]
     note = "done before: skipped" if outcome.skipped else ""
     if result["stop_reason"]:
@@ -117,9 +182,15 @@ def _row(outcome: Outcome) -> str:
         f"{result['ticks_completed']}/{result['ticks']}",
         _value(metrics["profit"], ",.2f"),
         *(_value(metrics[key], ".1f") for key, _ in PERCENTAGES),
-        note,
     )
-    return row.rstrip()
+    if result["model"] is not None:
+        row += REVIEW_COLUMNS.format(
+            sum(result["comparison"]["changes"].values()),
+            result["comparison"]["refused"],
+            result["failed_turns"],
+            f"${result['cost']:.2f}",
+        )
+    return f"{row}  {note}".rstrip()
 
 
 def _mean(results: Sequence[dict[str, Any]], key: str) -> float | None:
@@ -148,19 +219,46 @@ def _summary(outcomes: Sequence[Outcome]) -> None:
         )
 
 
+def _calls_claude(args: argparse.Namespace) -> bool:
+    return args.command == "shadow" or (args.command == "run" and args.who == AGENT)
+
+
+def _deciders(args: argparse.Namespace) -> list[Callable[[RunSpec], Outcome]]:
+    """What runs each spec, one function per decider asked for."""
+    if _calls_claude(args):
+        review = run_agent_in_shadow if args.command == "shadow" else run_agent
+        planner = PLANNERS[args.planner]
+        return [
+            partial(
+                review, model=args.model, planner=planner, runs_dir=args.runs_dir, paid=args.paid
+            )
+        ]
+    names = list(PLANNERS) if args.who == "planners" else [args.who]
+    return [
+        partial(run_planner_run, planner=PLANNERS[name], runs_dir=args.runs_dir) for name in names
+    ]
+
+
 def run(args: argparse.Namespace) -> int:
-    """The `run` command: each planner on each seed, a row per run, then a summary per planner."""
-    planners = list(PLANNERS) if args.who == "planners" else [args.who]
-    print(ROW.format("who", "seed", "ticks", "profit", *HEADS, "").rstrip())
+    """The `run` and `shadow` commands: each decider on each seed, a row per run, then a summary
+    per decider.
+
+    A run on Claude that ends incomplete is the last one started: whatever
+    stopped it could stop the next one too, at a cost.
+    """
+    print(header(_calls_claude(args)), flush=True)
+    specs = [RunSpec(args.config, seed, args.ticks) for seed in args.seeds]
     outcomes: list[Outcome] = []
     status = 0
     try:
-        for name in planners:
-            for seed in args.seeds:
-                spec = RunSpec(args.config, seed, args.ticks)
-                outcomes.append(run_planner_run(spec, PLANNERS[name], args.runs_dir))
-                print(_row(outcomes[-1]), flush=True)
-    except MismatchedRun as error:
+        for decide, spec in product(_deciders(args), specs):
+            outcomes.append(decide(spec))
+            print(table_row(outcomes[-1]), flush=True)
+            if _broke_off(outcomes[-1]):
+                print("Stopped: this run on Claude is incomplete.", file=sys.stderr)
+                status = 1
+                break
+    except (MismatchedRun, budget.Refused) as error:
         print(f"Stopped: {error}", file=sys.stderr)
         status = 1
     if outcomes:
@@ -168,9 +266,43 @@ def run(args: argparse.Namespace) -> int:
     return status
 
 
+def _broke_off(outcome: Outcome) -> bool:
+    """Whether a run on Claude just ended incomplete."""
+    result = outcome.result
+    return result["model"] is not None and not outcome.skipped and not result["complete"]
+
+
+def export_records(args: argparse.Namespace) -> int:
+    """The `records` command: a run's tick records, one JSON line per tick."""
+    try:
+        records = tick_records(str(args.run / DB_FILE))
+    except (FileNotFoundError, ValueError) as error:
+        print(error, file=sys.stderr)
+        return 1
+    if args.out is None:
+        sys.stdout.write(json_lines(records))
+    else:
+        args.out.write_text(json_lines(records))
+        print(f"Wrote {plural(len(records), 'tick record')} to {args.out}.")
+    return 0
+
+
+def _show_open_run(ledger: Path, settle: bool) -> None:
+    """Say what a paid run that isn't in the ledger had spent, after entering it if asked to."""
+    if settle and (entry := budget.settle(ledger)) is not None:
+        print(f"Entered in the ledger: {entry['run']}, ${entry['cost']:.2f}.")
+    elif (entry := budget.read_open_run(ledger)) is not None:
+        print(
+            f"Not counted below: {entry['run']}, ${entry['cost']:.2f} so far. It is going on, or "
+            "was killed; if it was killed, enter it in the ledger with --settle."
+        )
+
+
 def show_budget(args: argparse.Namespace) -> int:
     """The `budget` command: what paid runs have spent, by stage, and the estimates."""
-    entries = budget.read_ledger(args.runs_dir / budget.LEDGER_PATH.name)
+    ledger = args.runs_dir / budget.LEDGER_PATH.name
+    _show_open_run(ledger, args.settle)
+    entries = budget.read_ledger(ledger)
     spent = budget.spent(entries)
     print(
         f"${spent:.2f} of ${budget.CEILING:.2f} spent, over {plural(len(entries), 'paid run')}; "
@@ -200,14 +332,33 @@ def _check_run_args(args: argparse.Namespace) -> None:
         _parser().error(str(error))
 
 
+def _prepare_paid_runs() -> None:
+    """Show each tick's progress, and have a request to terminate or a closed terminal end the
+    command as Ctrl+C does, so that the run it breaks off still enters its cost in the ledger."""
+    logging.getLogger(harness.__name__).setLevel(logging.INFO)
+    for name in ("SIGTERM", "SIGHUP"):  # Windows has no SIGHUP
+        number = getattr(signal, name, None)
+        if number is not None and signal.getsignal(number) == signal.SIG_DFL:
+            signal.signal(number, signal.default_int_handler)
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     args = _parser().parse_args(argv)
-    if args.command == "run":
+    if _calls_claude(args) and not args.paid:
+        print(f"Refused: {PAID_REFUSAL}", file=sys.stderr)
+        sys.exit(2)
+    if args.command in ("run", "shadow"):
         _check_run_args(args)
     # The plant's progress messages would bury the table.
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s: %(message)s")
-    commands = {"run": run, "budget": show_budget}
-    sys.exit(commands[args.command](args))
+    if _calls_claude(args):
+        _prepare_paid_runs()
+    commands = {"run": run, "shadow": run, "records": export_records, "budget": show_budget}
+    try:
+        sys.exit(commands[args.command](args))
+    except KeyboardInterrupt:
+        print("Interrupted. What a run on Claude had cost is in the ledger.", file=sys.stderr)
+        sys.exit(130)
 
 
 if __name__ == "__main__":
