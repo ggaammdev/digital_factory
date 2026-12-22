@@ -31,9 +31,10 @@ REPORT_PATH = RUNS_DIR.parent / "docs" / "evaluation.md"
 COMMAND = "python -m digital_factory.evaluation"
 NO_STOCK = "_no_stock"  # how the name of a plant's config with no stock kept ends
 
-# The seeds on which the advice in Claude's instruction was tried, with a reviewer written in
-# code, before the runs on Claude. No result file holds this; it is never printed.
-ADVICE_TRIED_ON = frozenset(range(14))
+# The seeds on which the advice in Claude's instruction was tried, on one plant or the other, with
+# a reviewer written in code, before the runs on Claude. No result file holds this; it is never
+# printed.
+ADVICE_TRIED_ON = frozenset(range(14)) | frozenset(range(20, 180))
 
 PLANNER_WORDS = {
     "first_come": "puts a new job at the end of the queue: first come, first served.",
@@ -528,7 +529,8 @@ GLOSSARY = [
     "shipped by their due time. One still open past its due time, or cancelled for being too late, "
     "counts as not on time.",
     "- **Mean lateness**: how many ticks late the orders that shipped late were, on average. Late "
-    "orders that never shipped are not in it.",
+    "orders that never shipped are not in it, and a run that shipped none late is left out of its "
+    "row's mean.",
     "- **Fill rate**: of the units that customers ordered from stock, the share delivered. Those "
     "customers don't wait, so the rest are lost sales.",
     "- **Utilization**: units made, as a share of what the machines could have made running "

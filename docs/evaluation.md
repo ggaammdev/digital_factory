@@ -44,7 +44,7 @@ Every run is complete.
 
 - **Profit**: the price of all that was shipped, less penalties for late orders and the costs of materials, running the plant, holding stock and repairs. Stock and unfinished jobs left at the end count for nothing.
 - **On-time delivery**: of the made-to-order orders that fell due during the run, the share shipped by their due time. One still open past its due time, or cancelled for being too late, counts as not on time.
-- **Mean lateness**: how many ticks late the orders that shipped late were, on average. Late orders that never shipped are not in it.
+- **Mean lateness**: how many ticks late the orders that shipped late were, on average. Late orders that never shipped are not in it, and a run that shipped none late is left out of its row's mean.
 - **Fill rate**: of the units that customers ordered from stock, the share delivered. Those customers don't wait, so the rest are lost sales.
 - **Utilization**: units made, as a share of what the machines could have made running without a break.
 - **Changeovers**: time lost resetting machines from one product family (a group of similar products) to another, in machine-ticks: one machine for one tick.
