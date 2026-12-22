@@ -19,18 +19,24 @@ What the answers say, beyond the plant's own numbers:
   changes: the family's `late_penalty` of its worth for each tick it is late
   when it finishes, or all of its worth when that is more than `cancel_after`
   ticks, less what it would lose if it finished now. It isn't given for an
-  order with no expected finish. The orders that lose the most come first.
-- A stock family is below cover when some of its SKUs have less in stock than
-  the planner's cover target for them. Once it has planned the tick, each such
-  SKU has a job, so they are found among the queued jobs, without a pass over
-  the family's SKUs. What such a SKU loses is the price of the units expected
-  to be ordered after its stock runs out and before its first job finishes.
+  order with no expected finish: the overview says how many are in held jobs.
+  The orders that lose the most come first.
+- A SKU made to stock is short, or below cover, when it has less in stock than
+  the planner's cover target for it. Once the planner has planned the tick,
+  each such SKU has a job, so the overview finds them among the queued jobs,
+  without a pass over the SKUs. After a cover is raised some have none until
+  the next plan: `get_family` counts those too, in one pass over its SKUs.
+- What a short SKU loses is the sales expected after its stock runs out and
+  before its first job finishes, at their price less their materials, which
+  are never bought for a unit that isn't made. While that job is held there is
+  no finish: the answers give what each tick without stock loses.
 - A position counts the jobs waiting in a machine's queue after the running
   one, held jobs included, as `move_job` does: 0 is next to start.
 - What a change does (`job_effect`, `repair_effect`, `cover_effect`) is read
   from the plant's state before and after it. The losses are compared over the
   orders and SKUs with an expected finish in both, so a hold doesn't look like
-  a gain because the orders it stops have none.
+  a gain because the orders it stops have none. The changeovers are those the
+  queues need as they stand, held jobs left out.
 """
 
 import math
@@ -120,7 +126,15 @@ class _Shortage:
 
     job: JobView
     out: bool  # whether it has no stock at all
-    loses: float  # $ of orders expected between the stock's end and the job's
+    per_tick: float  # $ of sales, less their materials, that a tick without stock loses
+    # $ lost between the stock's end and the job's; for a held job, over the forecast's
+    # ticks, which only ranks it among the others.
+    loses: float
+
+    @property
+    def held(self) -> bool:
+        """Whether no job of the SKU has an expected finish: every one of them is held."""
+        return self.job.expected_finish is None
 
 
 @dataclass(frozen=True)
@@ -170,9 +184,40 @@ class State:
         return queued_ticks(self.snapshot)
 
     @cached_property
+    def changeovers(self) -> dict[str, int]:
+        """The waiting jobs that change their machine over, by id, with the units of output it
+        takes: jobs of another family than the last one before them that isn't held."""
+        ticks = {machine.name: machine.changeover_ticks for machine in self.config.machines}
+        found = {}
+        for machine in self.snapshot.machines:
+            family = machine.last_family
+            for job in self.queues[machine.name]:
+                if job.state == "held":
+                    continue
+                if job.state == "queued" and family not in (None, job.family):
+                    found[job.id] = ticks[machine.name] * machine.rate
+                family = job.family
+        return found
+
+    @cached_property
     def demand(self) -> dict[str, float]:
         """Each stock family's expected units ordered per tick."""
         return stock_demand(self.forecast, self.config)
+
+    def expected(self, sku: str) -> float:
+        """The units of a SKU made to stock expected to be ordered a tick."""
+        return self.demand[self.config.family_of(sku).name] * self.config.sku_share(sku)
+
+    def is_short(self, sku: str) -> bool:
+        """Whether a SKU made to stock has less in stock than its cover target."""
+        target = self.cover(self.config.family_of(sku).name) * self.expected(sku)
+        return stock_job_size(target, self.snapshot.stock.get(sku, 0), lot=1) > 0
+
+    def sales_per_tick(self, sku: str) -> float:
+        """What a tick without stock of a SKU made to stock loses, in $: the price of the units
+        expected to be ordered, less their materials."""
+        family = self.config.family_of(sku)
+        return self.expected(sku) * (family.price - family.unit_cost)
 
     @cached_property
     def shortages(self) -> dict[str, list[_Shortage]]:
@@ -193,17 +238,15 @@ class State:
 
     def _shortage(self, job: JobView) -> _Shortage | None:
         """How the SKU of a job for stock is short of its cover target; None when it isn't."""
-        family = self.config.family(job.family)
-        demand = self.demand[job.family] * self.config.sku_share(job.sku)
-        stock = self.snapshot.stock.get(job.sku, 0)
-        target = self.cover(job.family) * demand
-        if not stock_job_size(target, stock, lot=1):
+        if not self.is_short(job.sku):
             return None
-        out_at = run_out_tick(self.snapshot, job.sku, demand)
-        ticks = 0
-        if out_at is not None and job.expected_finish is not None:
-            ticks = max(0, job.expected_finish - out_at)
-        return _Shortage(job, stock == 0, demand * ticks * family.price)
+        out_at = run_out_tick(self.snapshot, job.sku, self.expected(job.sku))
+        until = job.expected_finish
+        if until is None:
+            until = self.snapshot.tick + len(self.forecast)
+        ticks = 0 if out_at is None else max(0, until - out_at)
+        per_tick = self.sales_per_tick(job.sku)
+        return _Shortage(job, not self.snapshot.stock.get(job.sku), per_tick, ticks * per_tick)
 
     @cached_property
     def order_losses(self) -> dict[str, float]:
@@ -222,7 +265,7 @@ class State:
             shortage.job.sku: shortage.loses
             for shortages in self.shortages.values()
             for shortage in shortages
-            if shortage.job.expected_finish is not None
+            if not shortage.held
         }
 
     def machine(self, name: str) -> MachineView:
@@ -268,6 +311,11 @@ def _late_share(family: FamilyConfig, late: int) -> float:
 def _worth(order: OrderView) -> float:
     """What an order pays when it ships on time, in $."""
     return order.qty * order.price
+
+
+def _job_worth(state: State, job: JobView) -> float:
+    """What a job's orders pay when they ship on time, in $."""
+    return sum(_worth(state.orders[order]) for order in job.orders)
 
 
 def _whole_dollars(amount: float) -> str:
@@ -326,8 +374,7 @@ def _stock_left(state: State, sku: str) -> str:
     left = state.snapshot.stock.get(sku, 0)
     if not left:
         return "for stock (none left)"
-    family = state.config.family_of(sku).name
-    out_at = run_out_tick(state.snapshot, sku, state.demand[family] * state.config.sku_share(sku))
+    out_at = run_out_tick(state.snapshot, sku, state.expected(sku))
     lasts = "" if out_at is None else f", lasts to {out_at}"
     return f"for stock ({left} left{lasts})"
 
@@ -360,7 +407,8 @@ def _totals(state: State, totals: dict[str, Any]) -> list[str]:
         f"Open orders: {totals['open_orders']}, of them {totals['late_orders']} late, "
         f"{totals['at_risk_orders']} at risk, {totals['rush_orders']} rush, "
         f"{totals['unassigned_orders']} in no job. If nothing changes, lateness costs "
-        f"{_whole_dollars(sum(map(state.loses, snapshot.orders)))} from now on.",
+        f"{_whole_dollars(sum(map(state.loses, snapshot.orders)))} from now on."
+        f"{_not_counted(state)}",
         f"Jobs: {running} running, {totals['jobs_queued']} queued, {totals['jobs_held']} held. "
         f"Machines: {len(snapshot.machines)}, {totals['machines_broken']} broken.",
     ]
@@ -372,6 +420,16 @@ def _totals(state: State, totals: dict[str, Any]) -> list[str]:
             f"cancelled, {plural(last.get('units_lost', 0), 'unit')} lost for want of stock."
         )
     return lines
+
+
+def _not_counted(state: State) -> str:
+    """The orders in held jobs, which have no expected finish and so no loss; '' for none."""
+    held = [job for job in state.snapshot.jobs if job.state == "held" and job.orders]
+    if not held:
+        return ""
+    orders = sum(len(job.orders) for job in held)
+    worth = _whole_dollars(sum(_job_worth(state, job) for job in held))
+    return f" Not counted: {plural(orders, 'order')} worth {worth} in held jobs."
 
 
 def _group_lines(state: State, groups: dict[str, Any]) -> list[str]:
@@ -460,19 +518,21 @@ def _exceptions(state: State, new: frozenset[str], rows: int) -> list[str]:
     rush = [order for order in orders if order.rush and order.id not in listed]
     search = "find_orders with status {} and a family, SKU or machine finds them."
     broken = [m for m in state.snapshot.machines if m.broken and state.queues[m.name]]
+    broken.sort(key=lambda m: -sum(_job_worth(state, job) for job in state.queues[m.name]))
     held = [job for job in state.snapshot.jobs if job.state == "held"]
+    held.sort(key=lambda job: -_job_worth(state, job))
     lists = (
         ("Late orders", _order_rows(state, late, new), search.format("late")),
         ("Orders at risk", _order_rows(state, at_risk, new), search.format("at_risk")),
         ("Broken machines with queued work", _broken_rows(state, broken), "marked BROKEN above."),
         (
             "Held jobs (their orders have no expected finish)",
-            [_job_row(state, job) for job in held],
-            search.format("held"),
+            [_held_row(state, job) for job in held],
+            "their orders are worth no more than these; get_machine marks a machine's held jobs.",
         ),
         ("Other rush orders", _order_rows(state, rush, new), search.format("rush")),
         (
-            "Stock families below cover",
+            "Stock families with jobs for SKUs below cover ('loses': sales, less materials)",
             _stock_rows(state),
             "they lose no more than these; get_family shows one.",
         ),
@@ -481,9 +541,9 @@ def _exceptions(state: State, new: frozenset[str], rows: int) -> list[str]:
     for title, found, narrow in lists:
         if found:
             lines += [f"{title}: {len(found)}", *cut(found, rows, narrow)]
-    nothing = [title.partition(" (")[0].lower() for title, found, _ in lists if not found]
+    nothing = [title.partition(" (")[0] for title, found, _ in lists if not found]
     if nothing:
-        lines.append(f"None at present: {', '.join(nothing)}.")
+        lines.append(f"None at present: {', '.join(t[0].lower() + t[1:] for t in nothing)}.")
     return lines
 
 
@@ -507,24 +567,44 @@ def _broken_rows(state: State, machines: Iterable[MachineView]) -> list[str]:
     return rows
 
 
+def _held_row(state: State, job: JobView) -> str:
+    """A held job's line, with what its orders are worth."""
+    worth = f", worth {_whole_dollars(_job_worth(state, job))}" if job.orders else ""
+    return f"{_job_row(state, job)}{worth}"
+
+
 def _stock_rows(state: State) -> list[str]:
-    """A line per stock family below cover, with the job of its SKU that loses the most; the
-    families that lose the most first."""
+    """A line per stock family with a job for a SKU below cover, with the job of its SKU that
+    loses the most; the families that lose the most first."""
 
     def loses(family: str) -> float:
         return sum(shortage.loses for shortage in state.shortages[family])
 
     return [
         f"{family} ({state.config.family(family).group}): "
-        f"{_shortage_counts(state.shortages[family])}, loses about "
-        f"{_whole_dollars(loses(family))}; worst {_job_row(state, state.shortages[family][0].job)}"
+        f"{_shortage_losses(state.shortages[family])}; "
+        f"worst {_job_row(state, state.shortages[family][0].job)}"
         for family in sorted(state.shortages, key=lambda family: -loses(family))
     ]
 
 
-def _shortage_counts(shortages: Sequence[_Shortage]) -> str:
-    out = sum(shortage.out for shortage in shortages)
-    return f"{plural(len(shortages), 'SKU')} short, {out} with no stock"
+def _shortage_losses(shortages: Sequence[_Shortage]) -> str:
+    """How many of a stock family's SKUs are short and what they lose: until their jobs finish,
+    and for those whose job is held, each tick without stock."""
+    text = _short_counts(len(shortages), sum(shortage.out for shortage in shortages))
+    held = [shortage for shortage in shortages if shortage.held]
+    if len(held) < len(shortages):
+        lost = sum(shortage.loses for shortage in shortages if not shortage.held)
+        text += f", loses about {_whole_dollars(lost)}"
+    if held:
+        a_tick = _whole_dollars(sum(shortage.per_tick for shortage in held))
+        whose = "its job is held" if len(shortages) == 1 else f"the job of {len(held)} is held"
+        text += f"; {whose}, which loses about {a_tick} a tick once out of stock"
+    return text
+
+
+def _short_counts(short: int, out: int) -> str:
+    return f"{plural(short, 'SKU')} short, {out} with no stock"
 
 
 # --- find_orders ---
@@ -667,21 +747,17 @@ def _others(state: State, view: MachineView) -> str:
 
 
 def _queue_rows(state: State, view: MachineView) -> list[str]:
-    """A line per job of a machine, in queue order, that says where it changes over: to a job of
-    another family than the last one before it that isn't held."""
-    rows, before = [], None
+    """A line per job of a machine, in queue order, that says where it changes over."""
+    rows = []
     for job in state.queues[view.name]:
         position = state.positions[job.id]
         if position is None:
             place = "paused" if view.broken else "running"
         else:
             place = f"pos {position}{' held' if job.state == 'held' else ''}"
-            before = before or view.last_family
         parts = [f"{place}: {job.id}", *_job_details(state, job)]
-        if job.state != "held":
-            if before not in (None, job.family):
-                parts.append("changeover")
-            before = job.family
+        if job.id in state.changeovers:
+            parts.append("changeover")
         rows.append(", ".join(parts))
     return rows
 
@@ -726,29 +802,73 @@ def _open(state: State, family: FamilyConfig) -> list[str]:
 def _cover_lines(state: State, family: FamilyConfig) -> list[str]:
     """A stock family's cover: which SKUs the planner stocks at it, and which are short now."""
     cover = state.cover(family.name)
-    shortages = state.shortages.get(family.name, [])
     return [
         f"Cover: {plural(cover, 'tick')} of expected demand (the plant's own setting is "
         f"{family.stock_cover}). When a SKU's stock and jobs fall below that, the planner "
-        f"queues a job of at least {plural(family.qty[1], 'unit')}. {_stocked(state, family)}",
-        f"Below cover now: {_shortage_counts(shortages)}. Its orders are filled from stock when "
+        f"queues a job for it. {_stocked(state, family)} {_lot(state, family)}",
+        f"Below cover now: {_short_now(state, family)}. Its orders are filled from stock when "
         "they arrive and what is missing is lost, so none stays open.",
     ]
 
 
+def _short_now(state: State, family: FamilyConfig) -> str:
+    """How many of a stock family's SKUs are below cover, those with no job yet included, as
+    after a cover is raised: one pass over the family's SKUs."""
+    in_jobs = {job.sku for job in state.snapshot.jobs}
+    short = [sku for sku in state.config.skus(family.name) if state.is_short(sku)]
+    counts = _short_counts(len(short), sum(sku not in state.snapshot.stock for sku in short))
+    waiting = sum(sku not in in_jobs for sku in short)
+    return f"{counts}, {waiting} with no job until the next plan" if waiting else counts
+
+
 def _stocked(state: State, family: FamilyConfig) -> str:
-    """How many of a stock family's SKUs the planner stocks at the cover in force, and from
-    what cover on it stocks the others."""
-    cover, more = state.cover(family.name), []
+    """How many of a stock family's SKUs the planner stocks at the cover in force, from what
+    cover on it stocks the others, and the sales lost until then."""
+    cover, more, lost = state.cover(family.name), [], 0.0
     for count, expected in _tiers(state, family):
         if count and expected > 0 and not stock_job_size(cover * expected, 0, lot=1):
             needed = math.ceil(MIN_STOCK_TARGET / expected)
             above = f" (at most {MAX_STOCK_COVER} is allowed)" if needed > MAX_STOCK_COVER else ""
             more.append(f"; {count} more from a cover of about {plural(needed, 'tick')}{above}")
-    return (
+            lost += count * expected
+    text = (
         f"At this cover it stocks {_skus_stocked(state, family)} of the "
         f"{plural(family.skus, 'SKU')}, the best sellers first{''.join(more)}."
     )
+    if not more:
+        return text
+    return (
+        f"{text} Those it doesn't stock are expected to be ordered {_rate(lost)} a tick in all: "
+        "sales that are lost once any stock left of them is gone."
+    )
+
+
+def _lot(state: State, family: FamilyConfig) -> str:
+    """How long the least the planner makes of a SKU at once lasts, for a stock family's best
+    sellers and for its other SKUs."""
+    lasts = [
+        f"{_ticks_lasting(family.qty[1] / expected)} for {which}"
+        for (count, expected), which in zip(
+            _tiers(state, family), ("a best seller", "another SKU"), strict=True
+        )
+        if count and expected > 0
+    ]
+    if not lasts:
+        return "No orders of it are expected."
+    return (
+        f"A job makes at least {plural(family.qty[1], 'unit')} of a SKU, which at the expected "
+        f"demand last about {' and '.join(lasts)}."
+    )
+
+
+def _ticks_lasting(ticks: float) -> str:
+    """A length of time in ticks, to a tenth under 10 ticks: '3.1 ticks', '83 ticks'."""
+    return plural(round(ticks, 1) if ticks < 10 else round(ticks), "tick")
+
+
+def _rate(units: float) -> str:
+    """A number of units a tick in words, to two digits when it is under 1."""
+    return plural(float(f"{units:.2g}") if units < 1 else round(units, 1), "unit")
 
 
 def _skus_stocked(state: State, family: FamilyConfig) -> int:
@@ -765,9 +885,8 @@ def _tiers(state: State, family: FamilyConfig) -> list[tuple[int, float]]:
     """A stock family's best sellers and its other SKUs: how many, and the units each of them is
     expected to be ordered a tick. A family's SKUs have at most these two shares of its orders,
     so one SKU of each stands for all of them."""
-    demand = state.demand[family.name]
     return [
-        (count, demand * state.config.sku_share(sku_name(family.name, index)))
+        (count, state.expected(sku_name(family.name, index)))
         for count, index in ((family.top_skus, 1), (family.skus - family.top_skus, family.skus))
     ]
 
@@ -777,7 +896,7 @@ def _tiers(state: State, family: FamilyConfig) -> list[tuple[int, float]]:
 
 def job_effect(before: State, after: State, name: str) -> str:
     """What moving, holding or releasing a job did: where it is and when it finishes, now and
-    before, what a hold keeps waiting, and how the losses changed."""
+    before, what a hold keeps waiting, and how the changeovers and losses changed."""
     was, now = before.jobs[name], after.jobs[name]
     lines = [
         f"{_job_row(after, now)}. Before: "
@@ -785,8 +904,10 @@ def job_effect(before: State, after: State, name: str) -> str:
     ]
     if now.expected_finish is not None and after.machine(now.machine).broken:
         lines[0] += f" {now.machine} is BROKEN: the finish counts it as repaired now."
-    if now.state == "held" and was.state != "held":
+    held = now.state == "held" and was.state != "held"
+    if held:
         lines += _kept_waiting(after, now)
+    lines.append(_changeover_effect(before, after, "While held it" if held else "It"))
     # A job that is held only before or only after has no finish to compare.
     apart = (was.expected_finish is None) != (now.expected_finish is None)
     lines.append(_losses(before, after, "The other jobs: lateness" if apart else "Lateness"))
@@ -800,11 +921,11 @@ def _kept_waiting(state: State, job: JobView) -> list[str]:
     if family.kind == "stock":
         return [
             f"Until release_job the planner counts its {plural(job.qty, 'unit')} as coming and "
-            f"queues that much less of {job.sku}."
+            f"queues that much less of {job.sku}.{_without_it(state, job.sku)}"
         ]
     if job.due_at is None or family.cancel_after is None:
         return []
-    worth = _whole_dollars(sum(_worth(state.orders[order]) for order in job.orders))
+    worth = _whole_dollars(_job_worth(state, job))
     one = len(job.orders) == 1
     return [
         f"Until release_job its {'order' if one else f'{len(job.orders)} orders'}, worth {worth}, "
@@ -813,13 +934,41 @@ def _kept_waiting(state: State, job: JobView) -> list[str]:
     ]
 
 
+def _without_it(state: State, sku: str) -> str:
+    """What a tick without stock of a SKU loses while its jobs are held; '' when another job
+    of it will finish."""
+    others = (job for job in state.snapshot.jobs if job.sku == sku)
+    if any(job.expected_finish is not None for job in others):
+        return ""
+    out_at = run_out_tick(state.snapshot, sku, state.expected(sku))
+    if out_at is None:
+        return ""
+    left = state.snapshot.stock.get(sku, 0)
+    lasts = f"The {left} left last to tick {out_at}" if left else "None is left"
+    a_tick = _whole_dollars(state.sales_per_tick(sku))
+    return f" {lasts}: each tick without stock loses about {a_tick} of sales, less materials."
+
+
+def _changeover_effect(before: State, after: State, change: str) -> str:
+    """The changeovers a change adds to the queues or saves, and the output they take; `change`
+    is the first words."""
+    count = len(after.changeovers) - len(before.changeovers)
+    if not count:
+        return f"{change} adds no changeover."
+    # Machines of different rates can make the two differ in sign: the units then stay out.
+    units = sum(after.changeovers.values()) - sum(before.changeovers.values())
+    output = f", {plural(abs(units), 'unit')} of output" if units * count > 0 else ""
+    does = "adds" if count > 0 else "saves"
+    return f"{change} {does} {plural(abs(count), 'changeover')}{output}."
+
+
 def _losses(before: State, after: State, lateness: str) -> str:
     """How a change moved what lateness costs, and running out of stock if it moved that;
     `lateness` is the first words."""
     text = _compared(f"{lateness} costs", before.order_losses, after.order_losses)
     was, now = before.stock_losses, after.stock_losses
     if _moved(was, now):
-        text += f"; {_compared('running out of stock costs about', was, now)}"
+        text += f". Lost stock sales, less materials, {_compared('cost about', was, now)}"
     return f"{text}."
 
 
@@ -838,7 +987,7 @@ def _compared(what: str, before: Mapping[str, float], after: Mapping[str, float]
         return text
     most = [f"{name} {_difference(after[name] - before[name])}" for name in moved[:LOSSES_NAMED]]
     others = len(moved) - LOSSES_NAMED
-    return f"{text} ({', '.join(most)}{f' and {others} others' if others > 0 else ''})"
+    return f"{text} ({', '.join(most)}{f' and {plural(others, "other")}' if others > 0 else ''})"
 
 
 def _moved(before: Mapping[str, float], after: Mapping[str, float]) -> list[str]:
@@ -871,7 +1020,9 @@ def cover_effect(before: State, after: State, name: str) -> str:
     the jobs it would queue for them if it planned now."""
     family = after.config.family(name)
     lines = [
-        f"{_stocked(after, family)} Before, it stocked {_skus_stocked(before, family)}.",
+        f"{_stocked(after, family)} At the cover before, it stocked "
+        f"{_skus_stocked(before, family)}. "
+        f"{_lot(after, family)}",
         "It takes effect in the planner's next plan, at the next tick. With the stock and jobs "
         f"there are now, that plan would queue {_stock_plan(after, family)}.",
     ]

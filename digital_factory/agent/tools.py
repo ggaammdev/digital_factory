@@ -181,6 +181,14 @@ class PlantTools:
         plant = self.plant
         return State(plant.snapshot(), plant.forecast(), self.settings, plant.config)
 
+    def _name(self, given: str) -> str:
+        """A name as the plant writes it, from one Claude gives: without spaces around it, and
+        in capitals ('m02', 'j72') unless the config has it as it is."""
+        name, config = given.strip(), self.plant.config
+        if named(config.machines, name) or named(config.families, name) or config.has_sku(name):
+            return name
+        return name.upper()
+
     # --- The state feed ---
 
     def _read(self, tool: str, write: Callable[[State, int], str], rows: int) -> str:
@@ -222,7 +230,7 @@ class PlantTools:
             machine: Only orders whose job is in this machine's queue, such as M01.
         """
         words = (status or "open").strip().lower().replace(" ", "_")  # "At risk" as at_risk
-        search = Search(words, family, sku, machine)
+        search = Search(words, *(name and self._name(name) for name in (family, sku, machine)))
         return self._read(
             "find_orders", lambda state, rows: orders_text(state, search, rows), LOOKUP_ROWS
         )
@@ -234,8 +242,9 @@ class PlantTools:
         Args:
             machine: The machine's name, such as M01.
         """
+        name = self._name(machine)
         return self._read(
-            "get_machine", lambda state, rows: machine_text(state, machine, rows), LOOKUP_ROWS
+            "get_machine", lambda state, rows: machine_text(state, name, rows), LOOKUP_ROWS
         )
 
     def get_family(self, family: str) -> str:
@@ -245,8 +254,9 @@ class PlantTools:
         Args:
             family: The family's name, such as F001.
         """
+        name = self._name(family)
         return self._read(
-            "get_family", lambda state, rows: family_text(state, family, rows), LOOKUP_ROWS
+            "get_family", lambda state, rows: family_text(state, name, rows), LOOKUP_ROWS
         )
 
     # --- The write-back path ---
@@ -290,11 +300,12 @@ class PlantTools:
             machine: The machine to make it on, of the job's machine group, such as M01.
             position: Its place among the jobs waiting there. 0 is next after the running job.
         """
+        name = self._name(job)
         return self._act(
             "move_job",
-            lambda before, after: job_effect(before, after, job),
-            job=job,
-            machine=machine,
+            lambda before, after: job_effect(before, after, name),
+            job=name,
+            machine=self._name(machine),
             position=position,
         )
 
@@ -305,7 +316,10 @@ class PlantTools:
         Args:
             job: The job's id, such as J12.
         """
-        return self._act("hold_job", lambda before, after: job_effect(before, after, job), job=job)
+        name = self._name(job)
+        return self._act(
+            "hold_job", lambda before, after: job_effect(before, after, name), job=name
+        )
 
     def release_job(self, job: str) -> str:
         """
@@ -314,8 +328,9 @@ class PlantTools:
         Args:
             job: The job's id, such as J12.
         """
+        name = self._name(job)
         return self._act(
-            "release_job", lambda before, after: job_effect(before, after, job), job=job
+            "release_job", lambda before, after: job_effect(before, after, name), job=name
         )
 
     def repair_machine(self, machine: str) -> str:
@@ -325,10 +340,9 @@ class PlantTools:
         Args:
             machine: The machine's name, such as M01.
         """
+        name = self._name(machine)
         return self._act(
-            "repair_machine",
-            lambda before, after: repair_effect(before, after, machine),
-            machine=machine,
+            "repair_machine", lambda before, after: repair_effect(before, after, name), machine=name
         )
 
     def set_stock_cover(self, family: str, ticks: int) -> str:
@@ -340,9 +354,10 @@ class PlantTools:
             ticks: Ticks of expected demand to keep in stock, a whole number from 0 to 48.
         """
         # Recorded like the plant's actions, but `_set_cover` takes it: the plant never sees it.
-        change = Action("set_stock_cover", {"family": family, "ticks": ticks})
+        name = self._name(family)
+        change = Action("set_stock_cover", {"family": name, "ticks": ticks})
         return self._change(
-            change, self._set_cover, lambda before, after: cover_effect(before, after, family)
+            change, self._set_cover, lambda before, after: cover_effect(before, after, name)
         )
 
     def _set_cover(self, change: Action) -> ActionResult:
@@ -402,17 +417,18 @@ def _read_descriptions(config: PlantConfig) -> dict[str, str]:
     )
     return {
         "get_overview": (
-            "Returns the plant's state in short and what needs attention; read it first. It "
-            "gives the tick, cash, orders and jobs in all, what the last tick brought, a line "
-            f"for each machine group with the ticks of queued work and the health of its "
-            f"machines (the plant has {plant}), what the planner did this tick, and the stock "
-            "covers changed from the plant's own. Then the "
-            f"exceptions, the most costly first and at most {OVERVIEW_ROWS} of each: late "
-            "orders, orders at risk, broken machines with queued work, held jobs, other rush "
-            "orders, and stock families below cover. An order's line gives its units (x) and "
-            "worth, its due tick and expected finish, its job, and the job's machine and "
-            "position in the queue (pos 0 is next after the running job). 'loses' is the money "
-            "that waiting until the expected finish still costs if nothing changes."
+            "Returns the plant's state in short and what needs attention; read it first: the "
+            "tick, cash, orders and jobs in all, what the last tick brought, a line for each "
+            "machine group with the ticks of queued work and the health of its machines (the "
+            f"plant has {plant}), what the planner did this tick, and the stock covers changed "
+            f"from the plant's own. Then the exceptions, at most {OVERVIEW_ROWS} of each, the "
+            "most costly first: late orders, orders at risk, broken machines with queued work, "
+            "held jobs, other rush orders, and stock families with jobs for SKUs below cover. An "
+            "order's line gives its units (x) and worth, its due tick and expected finish, its "
+            "job, and the job's machine and position in the queue (pos 0 is next after the "
+            "running job). 'loses' is the money that waiting until the expected finish still "
+            "costs if nothing changes: an order's penalty, or the stock sales lost, at price "
+            "less materials."
         ),
         "find_orders": (
             f"Returns the open orders that match every filter given, at most {LOOKUP_ROWS}, the "
@@ -435,7 +451,8 @@ def _read_descriptions(config: PlantConfig) -> dict[str, str]:
             f"{plural(config.forecast_horizon, 'tick')}, its late and other open orders, and "
             f"its jobs with their machines and positions, at most {LOOKUP_ROWS}. For a family "
             "made to stock, also its cover (the ticks of expected demand the planner keeps in "
-            "stock) and which of its SKUs that is enough to stock."
+            "stock), how many SKUs that stocks, what the others would sell, which is lost, and "
+            "how long a job's units last."
         ),
     }
 
@@ -443,16 +460,15 @@ def _read_descriptions(config: PlantConfig) -> dict[str, str]:
 def _change_descriptions() -> dict[str, str]:
     return {
         "move_job": (
-            "Moves a queued or held job to a position in the queue of a machine of its group, the "
-            "one it is on or another. A running job can't be moved, and a held job stays held. "
-            "The planner never moves a job it has queued. The answer gives the job's expected "
-            "finish now and before, and what the move changes in the cost of lateness and of "
-            "running out of stock, naming the orders and SKUs it changes most."
+            "Moves a queued job, or a held one, which stays held, to a position in the queue of "
+            "any machine of its group. The answer gives the job's expected finish now and "
+            "before, the changeovers the move adds or saves, and how it changes the cost of "
+            "lateness and of lost stock sales, naming the orders and SKUs it changes most."
         ),
         "hold_job": (
             "Holds a queued job: its machine skips it, in later ticks too, until you release it. "
             "The planner never releases it, and queues no other job for its orders. The answer "
-            "gives what the other jobs gain."
+            "gives what the other jobs gain and what waiting costs."
         ),
         "release_job": (
             "Releases a held job: its machine makes it when its turn in the queue comes. The "
@@ -460,9 +476,8 @@ def _change_descriptions() -> dict[str, str]:
         ),
         "repair_machine": (
             "Repairs a machine at once, for its repair cost: its health is 100% again, and if it "
-            "was broken its jobs go on. The planner has already repaired, at the start of this "
-            "tick and as far as the cash went, the broken machines and the worn ones with no "
-            "running job. It leaves a worn machine that is running a job alone."
+            "was broken its jobs go on. The planner has already repaired this tick, as far as "
+            "the cash went, the broken machines and the worn ones with no running job."
         ),
         "set_stock_cover": (
             "Sets how many ticks of expected demand the planner keeps in stock for each SKU of a "
@@ -471,7 +486,8 @@ def _change_descriptions() -> dict[str, str]:
             f"whose target is under {plain_number(MIN_STOCK_TARGET)} units isn't stocked at all, "
             "and one below its target gets a job of at least the family's largest order. So a "
             "small change may do nothing, and a larger one may queue many jobs at once: the "
-            "answer says how many SKUs it stocks and what the planner would queue."
+            "answer says how many SKUs it stocks, how long a job's units last and what the "
+            "planner would queue."
         ),
         "log_issue": (
             "Records, for a person to read, a request these tools can't carry out or a problem "

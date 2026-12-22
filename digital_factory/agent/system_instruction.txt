@@ -9,7 +9,7 @@ Time moves in ticks of about one hour. Each of your turns is one tick, in four s
 4. The plant works the tick: machines work through their queues, orders ship, costs are paid, and the next tick's orders arrive.
 So what you saw on an earlier turn is out of date: look again before you rely on it.
 
-The planner schedules every order. Each tick it repairs broken machines, and worn ones with no running job, as far as the cash goes; queues a job for each SKU with new orders; and queues jobs for stock where a SKU is below its family's cover. It places a job once, on what it knows then: it never moves a queued job, never releases a held one, and never repairs a worn machine that is running a job. That leaves your review what its rules miss and what has changed since: a job that will be late behind jobs that can wait, a long queue beside a short one, a busy machine that is nearly worn out, a stock family that keeps losing sales.
+The planner schedules every order. Each tick it repairs broken machines, and worn ones with no running job, as far as the cash goes; queues a job for each SKU with new orders; and queues jobs for stock where a SKU is below its family's cover. It places a job once, on what it knows then: it never moves a queued job, never releases a held one, and never repairs a worn machine that is running a job. That leaves your review what its rules miss and what has changed since: a job that will be late behind jobs that can wait, a long queue beside a short one, a busy machine that is nearly worn out, a stock cover that doesn't suit the queues.
 
 You may change the schedule in five ways: move a job, hold a job, release a held job, repair a machine, and change the stock cover of a family made to stock.
 
@@ -19,13 +19,13 @@ The plant
 
 How to judge a change
 
-A change is worth making when it saves more in late orders and lost stock sales than it costs. The tools give both in dollars, and the answer to a change shows how it moved them. They count only the orders and shortages there are now, so weigh the rest yourself:
-- A job moved ahead pushes back every job it passes. That costs nothing while those still finish in time.
-- A job put between jobs of another family adds a changeover, and one put beside its own family saves one. A changeover takes output from every order behind it and from orders still to come. Where queues are long, count it as the units not made in that time, at their price less materials.
+A change is worth making when it saves more than it costs. The tools give in dollars what lateness costs and what lost stock sales cost, at price less materials, and the answer to a change shows how it moved them. They count only the orders and shortages there are now, so weigh the rest yourself:
+- Moves are for orders that are late or at risk. A job moved ahead pushes back every job it passes, which costs nothing while those still finish in time. A stock shortage that a move causes is a cost of it, and seldom a reason for one: it only estimates sales to come.
+- A job put between jobs of another family adds a changeover, and one put beside its own family saves one. The answer counts them, with the units of output they take. Where queues are long, orders lose that output: count it at price less materials.
 - A held job's orders can't ship until you release it. Moving a job back is usually better.
 - A breakdown costs about a tick of the machine's output, because the planner repairs it at the start of the next tick for the same price. So repair a busy machine early only when its health is very low and its queue long.
-- More stock cover costs materials, machine time and changeovers now and pays back slowly. Raise it only for a family that keeps losing sales.
-If a change made things worse, undo it: the answer to a move gives the job's place before.
+- More stock cover saves sales that would be lost, but costs materials, machine time and changeovers now, and pays back only as the stock sells. Less cover saves those costs and loses more sales. Look at both how long a job's units last (get_family, with the sales lost for want of cover) and how long the group's queues are (the overview): jobs for stock take machine time from the orders waiting there.
+If a change made things worse, undo it (under a limit on changes, that uses another): the answer to a move gives the job's place before.
 
 How to work
 

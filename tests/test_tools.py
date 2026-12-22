@@ -15,7 +15,7 @@ from digital_factory.plant.emulated import EmulatedPlant
 from digital_factory.plant.interface import Action, Snapshot
 from digital_factory.policies.base import Plan, PlannerSettings, planner_tick
 from digital_factory.policies.planners import DEFAULT_PLANNER, PLANNERS
-from tests.test_plant import PlantTest, with_family
+from tests.test_plant import PlantTest, with_family, with_machine
 from tests.test_summary import job, machine, order
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -122,20 +122,35 @@ class TestAnswers(unittest.TestCase):
         self.assertIn(f"Late orders: 1\n- {late}\n", text)
         self.assertIn("Orders at risk: 1\n- O2-1 F001-002 x10 $800, due 6, finish 8", text)
         self.assertIn("Broken machines with queued work: 1\n- M04 (G2): 1 job for 1 order", text)
-        self.assertIn("- J3 M03 pos 0 held, F003-001 x10, for O3-1, due 9\n", text)
+        self.assertIn("- J3 M03 pos 0 held, F003-001 x10, for O3-1, due 9, worth $800\n", text)
+        self.assertIn("costs $200 from now on. Not counted: 1 order worth $800 in held", text)
         rush = "O5-1 F003-004 x10 $800, due 8, finish 6, J4 M04 pos 0, rush, new"
         self.assertIn(f"Other rush orders: 1\n- {rush}\n", text)
         # F002-001 takes 0.8 of its family's orders, 8 units a tick: its cover is 48 units, its
-        # 20 units last to tick 7, and J5 finishes in tick 9: 16 units lost at $115.84.
-        self.assertIn("- F002 (G1): 1 SKU short, 0 with no stock, loses about $1853", text)
+        # 20 units last to tick 7, and J5 finishes in tick 9: 16 units lost, at $115.84 less $68.42.
+        self.assertIn("- F002 (G1): 1 SKU short, 0 with no stock, loses about $759", text)
         self.assertIn("M03 0 (80%), M04 2 (80% BROKEN)", text)
         self.assertIn("Queued 1 job for 1 order (10 units). New jobs by group: G2 1.", text)
+
+    def test_a_held_job_for_stock_loses_by_the_tick_and_comes_after_held_orders(self):
+        tools = hand_built()
+        jobs = [
+            replace(job, state="held", expected_finish=None) if job.id == "J5" else job
+            for job in tools.plant.state.jobs
+        ]
+        tools.plant.state = replace(tools.plant.state, jobs=tuple(jobs))
+
+        text = tools.get_overview()
+
+        short = "1 SKU short, 0 with no stock; its job is held, which loses about $379 a tick once"
+        self.assertIn(f"- F002 (G1): {short} out of stock; worst J5 M01", text)
+        self.assertLess(text.index("- J3 M03 pos 0 held"), text.index("- J5 M01 pos 0 held"))
 
     def test_find_orders_filters_and_answers_wrong_names_in_words(self):
         tools = hand_built()
 
         self.assertIn("\n- O2-1 ", tools.find_orders(status="at risk", machine="M02"))
-        self.assertEqual(tools.find_orders(status="held", family="F003").count("\n- "), 1)
+        self.assertEqual(tools.find_orders(status="held", family=" f003").count("\n- "), 1)
         self.assertIn("F002 is made to stock", tools.find_orders(sku="F002-001"))
         self.assertIn("use open, late, at_risk, rush, held", tools.find_orders(status="overdue"))
         self.assertIn("F001-001 to F001-005", tools.find_orders(sku="F001-009"))
@@ -157,11 +172,18 @@ class TestAnswers(unittest.TestCase):
         self.assertIn("\n- running: ", text)
         self.assertIn(", changeover\n", text)
 
-    def test_a_stock_familys_cover_says_how_many_skus_it_stocks(self):
-        text = hand_built().get_family("F002")
+    def test_a_stock_familys_cover_says_what_it_stocks_and_loses_and_how_long_a_job_lasts(self):
+        tools = hand_built()
+        text = tools.get_family("F002")
 
         self.assertIn("Cover: 6 ticks", text)
         self.assertIn("At this cover it stocks 5 of the 5 SKUs", text)
+        # 10 units a tick: 8 of F002-001, and half a unit of each of the 4 others, with no job.
+        self.assertIn("at least 10 units of a SKU, which at the expected demand last about", text)
+        self.assertIn("about 1.2 ticks for a best seller and 20 ticks for another SKU.", text)
+        self.assertIn("5 SKUs short, 4 with no stock, 4 with no job until the next plan.", text)
+        lost = "Those it doesn't stock are expected to be ordered 10 units a tick in all: sales"
+        self.assertIn(lost, tools.set_stock_cover("F002", 0))
         self.assertIn("J5 M01 pos 0, F002-001 x10, for stock (20 left, lasts to 7)", text)
 
 
@@ -187,6 +209,7 @@ class TestJobChanges(PlantTest):
             "Job J2 moved to M02 at position 0.\n"
             "J2 M02 pos 0, F001-002 x10, for O0-2, due 1, finish 1. "
             "Before: M01 pos 1, finish 3, loses $60.\n"
+            "It adds no changeover.\n"
             "Lateness costs $0 from now on, $60 less than before (O0-2 $60 less).",
         )
         self.assertEqual([m.queue for m in tools.plant.snapshot().machines], [("J1",), ("J2",), ()])
@@ -202,9 +225,42 @@ class TestJobChanges(PlantTest):
                 }
             ],
         )
-        refused = tools.move_job("J2", "M03", 0)
+        refused = tools.move_job("j2 ", "m03", 0)
         self.assertIn("M03 is in group G2", refused)
         self.assertEqual([a["applied"] for a in tools.turn.actions], [True, False])
+        self.assertEqual(
+            tools.turn.actions[1]["args"], {"job": "J2", "machine": "M03", "position": 0}
+        )
+
+    def test_a_change_says_the_changeovers_it_adds_or_saves(self):
+        def two_families(config):
+            other = replace(config.families[0], name="F003")
+            config = replace(config, families=(*config.families, other))
+            return with_machine(config, "M01", changeover_ticks=1)
+
+        plant = self.plant([], adapt=two_families)
+        for sku in ("F001-001", "F003-001", "F001-002"):
+            self.queue(plant, "M01", sku, 5)
+        tools = PlantTools(plant, PlannerSettings.default(plant.config))
+
+        held = tools.hold_job("J2")
+        released = tools.release_job("J2")
+        moved = tools.move_job("J2", "M01", 2)  # after both jobs of F001
+
+        self.assertIn("\nWhile held it saves 2 changeovers, 10 units of output.\n", held)
+        self.assertIn("\nIt adds 2 changeovers, 10 units of output.\n", released)
+        self.assertIn("\nIt saves 1 changeover, 5 units of output.\n", moved)
+
+    def test_holding_a_job_for_stock_says_what_running_out_costs(self):
+        # 2 units a tick over the forecast's 3 ticks, sold at $10 with $5 of materials.
+        plant = self.plant([(1, "F002-001", 6, 0, 10)])
+        self.queue(plant, "M03", "F002-001", 10)
+        tools = PlantTools(plant, PlannerSettings.default(plant.config))
+
+        answer = tools.hold_job("J1")
+
+        lost = "None is left: each tick without stock loses about $10 of sales, less materials."
+        self.assertIn(f"queues that much less of F002-001. {lost}\n", answer)
 
     def test_a_held_job_doesnt_look_like_a_gain_and_a_release_puts_it_back(self):
         tools = self.tools()
