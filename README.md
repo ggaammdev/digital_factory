@@ -284,7 +284,7 @@ python -m digital_factory.evaluation budget
 ```
 
 - `records` exports a run's tick records, one JSON line per tick. Without `--out` it prints them.
-- `report` writes the evaluation report from the runs in `runs/`, over the one in `docs/`. `--runs FOLDER` and `--out FILE` choose other paths.
+- `report` writes the evaluation report from the runs in `runs/`, over the one in `docs/`. It takes complete runs of 50 ticks, and of Claude's review only those on the default model and planner, and names the runs it leaves out. `--runs FOLDER` and `--out FILE` choose other paths.
 - `budget` prints what paid runs have spent, what remains, and an estimate per model. The "stages" it prints are groups of past paid runs, not the stages on the way to a digital twin. `--settle` enters a paid run that was killed in the ledger, and `--runs-dir FOLDER` names another runs folder.
 
 ## Showing the app to a company
