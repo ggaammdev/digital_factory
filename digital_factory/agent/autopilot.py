@@ -12,7 +12,10 @@ ticks in a row the agent is taken to be failing for good and the run stops.
 
 `closed_loop_tick` runs one tick, `ClosedLoop` carries what a run keeps from
 one tick to the next, and `closed_loop_stop_reason` says when the run must
-stop. Whoever runs closed-loop control does it through them.
+stop. Whoever runs closed-loop control does it through them, and so does
+shadow mode (`evaluation/shadow.py`), where the plant the agent is given
+applies nothing: the standing message then says that the changes Claude's
+notes describe were not applied.
 
 Only Claude's turn may fail this way. The tick is planned before the turn and
 worked after it, both here and once each, so an exception of the planner or
@@ -64,12 +67,22 @@ class ClosedLoop:
     last_turn: Turn | None = None
 
 
-def review_prompt(step: int, total: int, notes: Iterable[Note] = ()) -> str:
+def review_prompt(
+    step: int, total: int, notes: Iterable[Note] = (), *, shadow: bool = False
+) -> str:
     """The message that starts tick `step` of `total`: the autopilot's standing message, then
-    `notes`, oldest first, each on a line of its own and cut at NOTE_LIMIT characters."""
-    message = f"Autopilot ({step} of {total}): review this tick's schedule."
+    `notes`, oldest first, each on a line of its own and cut at NOTE_LIMIT characters.
+
+    With `shadow` it says that the tick is in shadow mode, and that the
+    changes in the notes were not applied: Claude finds the plant without them.
+    """
+    who, heading = "Autopilot", "Your last notes, oldest first:"
+    if shadow:
+        who = "Autopilot, shadow mode"
+        heading = "Your last notes, oldest first (the changes in them were not applied):"
+    message = f"{who} ({step} of {total}): review this tick's schedule."
     lines = [f"- Tick {note.tick}: {_one_line(note.text)}" for note in notes]
-    return "\n".join([message, "", "Your last notes, oldest first:", *lines]) if lines else message
+    return "\n".join([message, "", heading, *lines]) if lines else message
 
 
 def _one_line(text: str) -> str:
@@ -87,13 +100,15 @@ def closed_loop_tick(
     `review_prompt(step, total, loop.notes)`, and the plant ticks. If the turn
     failed or was refused, it is recorded as far as it got, the plant works
     the schedule as it stands, and a last event, of kind "fallback", says so.
+    In shadow mode the plant's `tick` does nothing: the caller ticks the real one.
 
     The plant ticks after the turn's last event, so iterate to the end. An
     exception of the planner or the plant is raised.
     """
     agent.plan_tick("closed-loop")
     session_id, failure = str(uuid.uuid4()), None
-    prompt = review_prompt(step, total, loop.notes)
+    shadow = not agent.tools.plant.applies_actions
+    prompt = review_prompt(step, total, loop.notes, shadow=shadow)
     for event in agent.stream_message(prompt, loop.user_id, session_id, autopilot_message_id()):
         if event.kind in ("error", "refusal"):
             failure = event

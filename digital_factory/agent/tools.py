@@ -241,6 +241,11 @@ class PlantTools:
 
     # --- The write-back path ---
 
+    @property
+    def _prefix(self) -> str:
+        """How an answer that doesn't come from the plant starts: as the plant's own do."""
+        return "" if self.plant.applies_actions else SHADOW_PREFIX
+
     def _act(self, kind: str, effect: Callable[[State, State], str], **args: Any) -> str:
         """Send the plant an action, and answer as `_change` does."""
         return self._change(Action(kind, args), self.plant.apply, effect)
@@ -259,7 +264,7 @@ class PlantTools:
         """
         before = self._state()
         refusal = self.limits.refusal(change, before.snapshot.tick)
-        result = ActionResult(False, refusal) if refusal else perform(change)
+        result = ActionResult(False, self._prefix + refusal) if refusal else perform(change)
         self.turn.actions.append(action_entry(change, result, self.plant.applies_actions))
         if not result.ok:
             return capped(result.message)
@@ -334,15 +339,15 @@ class PlantTools:
         """Change the planner's settings, or refuse to and say why: what the plant's `apply` is
         to the other changes."""
         family, ticks = change.args["family"], change.args["ticks"]
-        prefix = "" if self.plant.applies_actions else SHADOW_PREFIX
         problem = self._cover_problem(family, ticks)
         if problem is not None:
-            return ActionResult(False, prefix + problem)
+            return ActionResult(False, self._prefix + problem)
         covers = self.settings.stock_cover
         was = covers.get(family, 0)
         self.settings = replace(self.settings, stock_cover={**covers, family: ticks})
         return ActionResult(
-            True, f"{prefix}Stock cover of {family} set to {plural(ticks, 'tick')}; it was {was}."
+            True,
+            f"{self._prefix}Stock cover of {family} set to {plural(ticks, 'tick')}; it was {was}.",
         )
 
     def _cover_problem(self, name: str, ticks: Any) -> str | None:

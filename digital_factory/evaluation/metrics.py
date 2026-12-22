@@ -8,6 +8,10 @@ over, the ticks they were broken and their repairs; the average stock; and,
 from the decision log, the actions the plant refused and Claude's changes by
 kind. They are given for the whole plant, per machine group and per machine.
 
+In shadow mode the plant is the planner's, and so are its metrics: Claude's
+changes there, accepted or refused, never reached the plant and aren't
+counted. `evaluation/shadow.py` compares them.
+
 They come from the history the plant wrote (`plant/history.py`) and from the
 decision log in the same file (`decision_log.py`), added up by SQL, so a run's
 metrics need only its file and take a fraction of a second on the large plant.
@@ -82,11 +86,12 @@ FAMILIES_QUERY = """
     FROM family_ticks WHERE tick <= :last
     GROUP BY machine_group
 """
-# The decision log's actions, one row per action. Every decider's refusals count; Claude's
-# changes count only when the plant performed them, so never in shadow mode.
+# The decision log's actions, one row per action. Every decider's refusals count, and Claude's
+# changes when the plant performed them; neither in shadow mode, where no action reached it.
 REFUSED_QUERY = """
     SELECT COUNT(*) FROM decisions, json_each(decisions.actions) AS action
-    WHERE decisions.tick <= :last AND json_extract(action.value, '$.ok') = 0
+    WHERE decisions.tick <= :last AND decisions.mode != 'shadow'
+      AND json_extract(action.value, '$.ok') = 0
 """
 CHANGES_QUERY = """
     SELECT json_extract(action.value, '$.kind'), COUNT(*)
@@ -170,7 +175,8 @@ class Metrics(GroupMetrics):
     `profit` counts the running cost and equals `final_cash` less
     `starting_cash`. `claude_changes` holds the changes Claude made, by kind
     (every kind listed, zero for a planner alone); `refused_actions` counts
-    the actions the plant refused, whoever sent them.
+    the actions the plant refused, whoever sent them. Neither counts what
+    Claude did in shadow mode.
     """
 
     ticks: int
