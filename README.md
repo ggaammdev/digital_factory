@@ -49,14 +49,20 @@ Ask "What needs attention?", or set a number of ticks in the sidebar and click *
 
 ## Results
 
-In runs of 50 ticks on the same orders, Claude's review made more profit than the default planner alone:
+Claude's review against the default planner alone, on the same orders (seed 0). A run is 50 ticks, about two days of plant time:
 
-| Plant | Planner alone | With Claude's review |
-|---|---|---|
-| Small (20 SKUs) | $20,338 | $21,809 |
-| Large (5,000 SKUs) | $233,589 | $254,736 |
+| Plant | Measure | Planner alone | With Claude's review |
+|---|---|---|---|
+| Small (20 SKUs) | Profit | $20,338 | $21,809 (+7.2%) |
+| | On-time delivery | 90.9% | 96.4% |
+| Large (5,000 SKUs) | Profit | $233,589 | $254,736 (+9.1%) |
+| | On-time delivery | 87.1% | 96.8% |
 
-That is one run on each plant: an example, not proof of a gain. The plant's rules are invented, and Claude's instructions had been tried out on the small plant's orders before. See the [evaluation report](docs/evaluation.md).
+- **One run on each plant**: an example, not proof of a gain.
+- **Seed 0 favors Claude on the large plant**: Late orders cost the planner $17,073 there, against $6,786 on average over 20 seeds, so there was more to win back than usual. The planner's on-time delivery averages 92.3% over those seeds.
+- **The plant's rules are invented**, and Claude's instructions had been tried out on the small plant's orders before.
+
+The [evaluation report](docs/evaluation.md) has the full results.
 
 ## From emulated plant to digital twin
 
