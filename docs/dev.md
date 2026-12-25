@@ -1,6 +1,6 @@
 # Developer notes
 
-How to set up a development copy of Digital Factory, run the checks that CI runs, and find your way around the code. For what the project does and how to use it, see the [README](../README.md).
+How to set up a development copy of Digital Factory, run the checks that CI runs, and find your way around the code. For what the project does, see the [README](../README.md); for how to use it, see [Usage](usage.md).
 
 ## Setup
 
@@ -86,6 +86,9 @@ scripts/
   make_sample_orders.py     writes configs/orders/sample_week.csv, the same bytes every time
 tests/                      unit tests (unittest), one file per area
 docs/
+  how-it-works.md           the control loop, the emulated plant's rules, what is stored, and scale
+  usage.md                  every command and its options, and plant configs
+  demo.md                   showing the app to a company
   dev.md                    these notes
   evaluation.md             the evaluation report, written by the report command: don't edit it by hand
 pyproject.toml              ruff and import-linter settings

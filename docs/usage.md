@@ -1,0 +1,139 @@
+# Usage
+
+Every command and its options, and how to write a plant config. Do the [setup](../README.md#setup) first, and run everything from the repository root.
+
+The chat UI and the command line call Claude on every tick. That is **billed to your Claude account**, and the evaluation harness's ceiling doesn't cover it. Both run `configs/small.toml` unless `DIGITAL_FACTORY_CONFIG` names another config, and both write the plant's history and the decision log to `factory.db` in the working directory. A later session overwrites an earlier one's ticks there. A file written by an older version is kept, renamed to `factory.db.bak-<version>`.
+
+To use another Claude model than `claude-opus-5-5` in both, set `DIGITAL_FACTORY_MODEL`, for example `export DIGITAL_FACTORY_MODEL="claude-sonnet-5-5"`.
+
+## Chat UI (paid)
+
+```bash
+streamlit run app.py
+DIGITAL_FACTORY_CONFIG=configs/large.toml streamlit run app.py   # another plant
+```
+
+This opens a chat page in your browser. Ask "What needs attention?", or tell Claude what to change. Each message is one tick. Claude's reply appears as it is written, and each tool call is a step you can open to see its input and result.
+
+The sidebar has the autopilot: set **Ticks to run** (up to 50) and click **Start autopilot**. Below it, the sidebar shows the plant: cash, open, late and at-risk orders, on-time delivery and fill rate so far, each machine's health and queue, and the orders that need attention.
+
+Each browser tab has its own plant and conversation. **New session**, or reloading the page, starts over with a new random seed.
+
+## Command line (paid)
+
+```bash
+python -m digital_factory
+```
+
+- `--config PATH`: the plant config.
+- `--seed N`: the plant's seed (default: a random one, printed at the start).
+- `--planner NAME`: the planner whose schedule Claude reviews: `family_batch` (default), `earliest_due` or `first_come`.
+- `--autopilot TICKS`: run this many ticks on autopilot before the prompt.
+
+At the prompt, `autopilot N` runs N ticks of closed-loop control, `status` prints an overview without calling Claude, and `exit` or `quit` ends the session. Any other line is a message to Claude, and one tick. Ctrl+C stops the autopilot after the current tick; press it again to stop at once.
+
+## Evaluation harness
+
+Free, the planners alone:
+
+```bash
+python -m digital_factory.evaluation run --config configs/small.toml --who planners --seeds 0-19 --ticks 50
+```
+
+**Paid**, Claude's review, in closed-loop control and in shadow mode. Without `--paid` these refuse to start.
+
+```bash
+python -m digital_factory.evaluation run --config configs/small.toml --who agent --seeds 0 --ticks 50 --paid
+python -m digital_factory.evaluation shadow --config configs/small.toml --seeds 0 --ticks 50 --paid
+```
+
+- `--who` (only `run`, required): `planners` for all three, one planner's name, or `agent` for Claude's review.
+- `--config PATH`: the plant config (default `configs/small.toml`).
+- `--seeds`: such as `0-19` or `0-2,7` (default `0`).
+- `--ticks`: ticks per run (default 50).
+- `--planner NAME`: the planner whose schedule Claude reviews (default `family_batch`).
+- `--model`: the Claude model (default `claude-opus-5-5`). Only models whose price the budget guard knows can run: this one and `claude-haiku-5-5`.
+- `--paid`: allow runs on Claude.
+- `--runs-dir FOLDER`: where runs are stored (default `runs/`).
+
+Each run gets a folder, `runs/<config>__<who>__seed<k>/`, with the plant's history and decision log (`plant.db`) and its result and metrics (`result.json`). A run that has a `result.json` is skipped; delete its folder to run it again. The budget guard checks the $125.00 ceiling, which covers all paid runs together, before a run starts and while it goes on. It keeps the spend in `runs/ledger.jsonl`.
+
+Free, what to do with stored runs:
+
+```bash
+python -m digital_factory.evaluation records --run runs/small__planner-family_batch__seed0 --out records.jsonl
+python -m digital_factory.evaluation report
+python -m digital_factory.evaluation budget
+```
+
+- `records` exports a run's tick records, one JSON line per tick. Without `--out` it prints them.
+- `report` writes the evaluation report from the runs in `runs/`, over the one in `docs/`. It takes complete runs of 50 ticks, and of Claude's review only those on the default model and planner, and names the runs it leaves out. `--runs FOLDER` and `--out FILE` choose other paths.
+- `budget` prints what paid runs have spent, what remains, and an estimate per model. The "stages" it prints are groups of past paid runs, not the stages on the way to a digital twin. `--settle` enters a paid run that was killed in the ledger, and `--runs-dir FOLDER` names another runs folder.
+
+## Plant configs
+
+| | `configs/small.toml` (default) | `configs/large.toml` |
+|---|---|---|
+| SKUs | 20 | 5,000 |
+| Product families | 4, of which 2 made to stock | 40, of which 10 made to stock |
+| SKUs made to stock | 10, which take half of the orders | 50, which take 60% of the orders |
+| Machines | 4 in 2 groups, 12 units a tick each | 20 in 5 groups, 15 units a tick each |
+| Orders | about 3 a tick | about 20 a tick |
+| Starting cash | $37,974 | $244,641 |
+| Running cost | $934 a tick | $3,434 a tick |
+
+Two more are variants: `configs/small_limited.toml` is the small plant with write-back limits, and `configs/large_no_stock.toml` is the large plant with no stock kept, for one row of the evaluation report.
+
+**To add a plant**, generate its config from the shape you want, then run a planner on it, which is free:
+
+```bash
+python scripts/make_plant_config.py --name medium --skus 200 --families 10 --stock-families 3 --groups 3 --machines 8 --orders-per-tick 8
+python -m digital_factory.evaluation run --config configs/medium.toml --who family_batch
+```
+
+This writes `configs/medium.toml`. The generator draws each family's cost, price and daily cycle, and sets the machines' speed so that the expected work fills a share of their capacity. That share is `--load` (default 0.85). Leave room in it for changeovers: the more families share a group's machines, the more time those take. `--stock-skus` and `--stock-order-share` set how many of the SKUs are made to stock and what share of the orders they take, for a plant that keeps a few fast sellers in stock. Its other options are `--running-cost-share`, `--due-in LOW HIGH`, `--max-probability` (of a breakdown), `--seed` and `--out`. The same settings give the same file.
+
+You can also write or edit a config by hand. A mistake in it is reported with the name of the key.
+
+A config can start with `extends = "<file>"`, a path relative to it. It then takes every top-level key of that file, except those it sets itself, which replace them whole. Only one level is allowed. Give each config its own `name`, because the evaluation harness names a run's folder after it.
+
+### Write-back limits
+
+A config's optional `[limits]` table caps the changes Claude makes in a tick. Each limit is optional. These are the ones in `configs/small_limited.toml`:
+
+```toml
+[limits]
+max_changes_per_tick = 3  # accepted changes, of any kind
+max_spend_per_tick = 500.0  # $ for repairs, where they are allowed
+allowed_actions = ["move_job", "hold_job", "release_job", "set_stock_cover"]  # no repairs
+```
+
+Each change is checked before it reaches the plant. One that would pass a limit is refused whole: nothing changes, Claude is told which limit it was, and the decision log records the refusal. Claude is told the limits beforehand. They bind only Claude, not the planner, which stands for a plant's existing control logic.
+
+### Replaying an order history
+
+A config can take its orders from a CSV file. This one replays the included sample on the small plant; save it as `configs/small_replay.toml`:
+
+```toml
+extends = "small.toml"
+name = "small_replay"
+
+[orders]
+source = "csv"
+path = "orders/sample_week.csv"  # relative to this file
+```
+
+The file has one row per order:
+
+```csv
+tick,sku,qty,due_in,price
+2,F001-001,24,30,91.36
+```
+
+- `due_in` is the number of ticks until the order is due, and must be 0 for a SKU made to stock.
+- `price` is for one unit. An order for a product made to order counts as a rush order when its price is above the family's.
+- SKUs are named after their family, `F001-001` and on, so a company's own SKU numbers have to be mapped to these first.
+- The forecast is the file's own coming orders, off by up to the config's `forecast_noise`.
+- The plant can't run past the file's last tick. A longer run is refused before it starts.
+
+`configs/orders/sample_week.csv` is a synthetic week for the small plant: 508 orders over 168 ticks. No company's records are in it. `python scripts/make_sample_orders.py` writes it again, byte for byte.
