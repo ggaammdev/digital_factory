@@ -123,12 +123,12 @@ def _why_behind(loop: ControlLoop, earlier: Earlier) -> Asked:
 
 
 def _chosen_between(loop: ControlLoop, ahead: JobView, job: JobView) -> bool:
-    """Whether the planner's explanation of a job names the one ahead of it."""
+    """Whether the planner's explanation of a job is the choice that put the other ahead of it."""
     plant = loop.plant
     why = loop.planner.explain(
         plant.snapshot(), plant.forecast(), loop.settings, plant.config, job.id
     )
-    return re.search(rf"\b{ahead.id}\b", why) is not None
+    return f"put {ahead.id} ahead of {job.id} " in why
 
 
 def _recent(loop: ControlLoop, earlier: Earlier) -> Asked:

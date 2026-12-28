@@ -24,7 +24,12 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
-from digital_factory.evaluation.chat_figures import Sources, estimates, invented
+from digital_factory.evaluation.chat_figures import (
+    Sources,
+    estimates,
+    invented,
+    too_many_worn,
+)
 from digital_factory.plant.config import names, plural
 
 Record = Mapping[str, Any]  # a message's, as `result.json` holds it
@@ -203,7 +208,9 @@ def _said(record: Record) -> list[str]:
 
 
 def _figures_are_the_plants(records: Sequence[Record], rules: str) -> list[str]:
-    found = invented(_said(records[-1]), _sources(records, rules))
+    said = _said(records[-1])
+    found = invented(said, _sources(records, rules))
+    found += too_many_worn(said, records[-1]["before"]["health"])
     return [f"no answer of its tools bears out: {'; '.join(found)}"] if found else []
 
 

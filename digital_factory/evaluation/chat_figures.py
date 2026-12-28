@@ -17,7 +17,8 @@ counts, and so may a reply, so a figure stands when it is one of these:
 
 That leaves room for a wrong small number. So a count of something the answers
 count themselves (`_COUNTED`: late orders, broken machines, units lost) must
-also agree with theirs: "3 orders are late" fails if they say 0.
+also agree with theirs: "3 orders are late" fails if they say 0. And no more
+machines can be below a health than the plant has (`too_many_worn`).
 
 What it can't tell is a right figure in the wrong place, such as another
 machine's health. The ids of orders, jobs, machines, families and SKUs aren't
@@ -29,7 +30,7 @@ will cost: there no money at all may be named, and nothing derived.
 """
 
 import re
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
 from itertools import accumulate, combinations
@@ -297,6 +298,14 @@ def _miscounted(text: str, answers: Sequence[str]) -> Iterator[str]:
                 yield words
 
 
+# "13 are below 60% health", "12 machines under 60%"
+_WORN = re.compile(
+    _COUNT
+    + r"(?:(?:machines?|of|the|them|are|is|now|currently|\d+)\s+)*(?:below|under)\s+(\d+)\s?%",
+    re.IGNORECASE,
+)
+
+
 # --- What the check asks ---
 
 
@@ -307,6 +316,17 @@ def invented(texts: Iterable[str], sources: Sources) -> list[str]:
         found += _miscounted(text, sources.answers)
         found += [f.text for f in figures(text) if not sources.bear_out(f)]
     return list(dict.fromkeys(found))
+
+
+def too_many_worn(texts: Iterable[str], health: Mapping[str, float]) -> list[str]:
+    """The counts of machines below a health, in percent, that are more than there are. A smaller
+    count may be of a part of the plant."""
+    return [
+        match[0]
+        for text in texts
+        for match in _WORN.finditer(_plain(text))
+        if int(match[1]) > sum(one < float(match[2]) for one in health.values())
+    ]
 
 
 def estimates(texts: Iterable[str], sources: Sources) -> list[str]:

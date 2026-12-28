@@ -19,7 +19,12 @@ from pydantic import Field
 from digital_factory.evaluation import budget
 from digital_factory.evaluation.__main__ import main
 from digital_factory.evaluation.chat_check import ChatCheck, recheck, run_chat
-from digital_factory.evaluation.chat_figures import Sources, estimates, invented
+from digital_factory.evaluation.chat_figures import (
+    Sources,
+    estimates,
+    invented,
+    too_many_worn,
+)
 from digital_factory.evaluation.chat_script import Unplayable
 from digital_factory.evaluation.harness import MismatchedRun, Unanswered
 from digital_factory.plant.config import load
@@ -380,6 +385,13 @@ class TestFigures(unittest.TestCase):
             ("Profit so far is $12.4K.", "$12.4K"),
         ):
             self.assertIn(figure, invented([text], self.sources(OVERVIEW)), text)
+
+    def test_no_more_machines_may_be_worn_than_there_are(self):
+        health = {"M01": 64.0, "M02": 58.0, "M03": 98.0, "M04": 59.7}
+        for text in ("Two machines are below 60%.", "2 of the 4 are under 60% health; 1 below 59%"):
+            self.assertEqual(too_many_worn([text], health), [], text)
+        wrong = "None broken, but 3 are below 60% health: M02 and M04."
+        self.assertEqual(too_many_worn([wrong], health), ["3 are below 60%"])
 
     def test_what_a_change_costs_may_not_be_put_in_figures(self):
         sources = self.sources("J47 M03 pos 1, finish 31. Before: M03 pos 0, finish 29.")
