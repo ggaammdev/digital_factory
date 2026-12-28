@@ -5,7 +5,10 @@ ticks: a planner running the plant alone, as a benchmark, or Claude reviewing
 a planner's schedule, in closed-loop control or in shadow mode. A run is
 stored in its own folder, `runs/<config>__<who>__seed<k>/`, where `<config>`
 is the config's name (not its file) and `<who>` is `planner-<name>`,
-`agent-<model>-with-<planner>` or `shadow-<model>-vs-<planner>`:
+`agent-<model>-with-<planner>` or `shadow-<model>-vs-<planner>`. A planner's run
+of another length than the default has the length at the end of its folder's
+name, as in `small__planner-rl__seed0__200ticks`, so that runs of one seed and
+several lengths can be kept side by side:
 
 - `plant.db`: the plant's history and the decision log, started fresh,
 - `result.json`: what was run, how far it got, its operational metrics
@@ -30,7 +33,7 @@ is one of its `failed_turns`.
 
 A run whose `result.json` exists is done: it is skipped, never repeated and
 never paid for twice, complete or not, even if the config file has changed
-since. Because the folder's name doesn't say how many ticks the run lasted, a
+since. Because the name of a folder doesn't say everything about its run, a
 skip first checks that the stored run is the one asked for (the same config,
 seed, decider and ticks, and as `paid`), and raises `MismatchedRun`, naming
 the folder, when it isn't.
@@ -203,6 +206,8 @@ def run_planner_run(spec: RunSpec, planner: Planner, runs_dir: Path = RUNS_DIR) 
     spec.check()
     who = f"planner-{planner.name}"
     folder = spec.folder(runs_dir, who)
+    if spec.ticks != DEFAULT_TICKS:
+        folder = folder.with_name(f"{folder.name}__{spec.ticks}ticks")
     if (done := finished(folder, spec.asked(who, paid=False))) is not None:
         return Outcome(done, skipped=True)
     code = code_measured()

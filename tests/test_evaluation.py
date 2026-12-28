@@ -21,6 +21,7 @@ from digital_factory.evaluation import __main__ as cli
 from digital_factory.evaluation import budget
 from digital_factory.evaluation.__main__ import main, table_row
 from digital_factory.evaluation.harness import (
+    DEFAULT_TICKS,
     GAPS,
     MismatchedRun,
     RunSpec,
@@ -88,7 +89,7 @@ class HarnessTest(unittest.TestCase):
     def test_a_run_is_stored_then_skipped(self):
         spec = RunSpec(SMALL, seed=0, ticks=3)
         first = run_planner_run(spec, FIRST_COME, self.runs)
-        folder = self.runs / "small__planner-first_come__seed0"
+        folder = self.runs / "small__planner-first_come__seed0__3ticks"
         stored = json.loads((folder / "result.json").read_text())
         self.assertFalse(first.skipped)
         self.assertTrue((folder / "plant.db").exists())
@@ -107,13 +108,15 @@ class HarnessTest(unittest.TestCase):
 
     def test_a_folder_holding_another_run_is_refused(self):
         run_planner_run(RunSpec(SMALL, seed=0, ticks=2), FIRST_COME, self.runs)
+        default = self.runs / "small__planner-first_come__seed0"
+        (self.runs / f"{default.name}__2ticks").rename(default)
         with self.assertRaises(MismatchedRun) as raised:
-            run_planner_run(RunSpec(SMALL, seed=0, ticks=4), FIRST_COME, self.runs)
-        self.assertIn("small__planner-first_come__seed0", str(raised.exception))
+            run_planner_run(RunSpec(SMALL, seed=0, ticks=DEFAULT_TICKS), FIRST_COME, self.runs)
+        self.assertIn(default.name, str(raised.exception))
         self.assertIn("ticks 2", str(raised.exception))
 
     def test_an_interrupted_run_starts_afresh(self):
-        folder = self.runs / "small__planner-earliest_due__seed1"
+        folder = self.runs / "small__planner-earliest_due__seed1__2ticks"
         folder.mkdir()
         (folder / "plant.db").write_text("left by an interrupted run")
         outcome = run_planner_run(
@@ -450,7 +453,9 @@ class CommandLineTest(unittest.TestCase):
                 code, out = self.command("run", "--who", "planners", *args)
                 self.assertEqual(code, 0)
                 left_out = {"rl"} if name == "bare" else set()
-                wanted = {f"{name}__planner-{p}__seed0" for p in {*PLANNER_NAMES} - left_out}
+                wanted = {
+                    f"{name}__planner-{p}__seed0__1ticks" for p in {*PLANNER_NAMES} - left_out
+                }
                 self.assertEqual({run.name for run in runs.iterdir()}, wanted)
                 self.assertEqual(
                     "rl is left out: the plant 'bare' has no policy" in out, bool(left_out)

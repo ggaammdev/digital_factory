@@ -85,7 +85,7 @@ python -m digital_factory.evaluation shadow --config configs/small.toml --seeds 
 - `--paid`: allow runs on Claude.
 - `--runs-dir FOLDER`: where runs are stored (default `runs/`).
 
-Each run gets a folder, `runs/<config>__<who>__seed<k>/`, with the plant's history and decision log (`plant.db`) and its result and metrics (`result.json`). A run that has a `result.json` is skipped; delete its folder to run it again. The budget guard checks the $125.00 ceiling, which covers all paid runs together, before a run starts and while it goes on. It keeps the spend in `runs/ledger.jsonl`.
+Each run gets a folder, `runs/<config>__<who>__seed<k>/`, with the plant's history and decision log (`plant.db`) and its result and metrics (`result.json`). A planner's run of another length than 50 ticks has the length in its folder's name too, such as `small__planner-rl__seed0__200ticks`. A run that has a `result.json` is skipped; delete its folder to run it again. The budget guard checks the $125.00 ceiling, which covers all paid runs together, before a run starts and while it goes on. It keeps the spend in `runs/ledger.jsonl`.
 
 Free, what to do with stored runs:
 
