@@ -578,17 +578,20 @@ def note(
 
 
 def place_facts(snapshot: Snapshot, forecast: Forecast, config: PlantConfig, job: str) -> str:
-    """Where a waiting job stands, in a sentence: its due tick, the jobs made before it, and the
-    changeover it needs."""
+    """Where a waiting job stands, in a sentence: its due tick, how many jobs are made before it and
+    the last of them, and the changeover it needs."""
     for machine in machine_plans(snapshot, forecast, config, ()).values():
         for at, slot in enumerate(machine.waiting):
             if slot.job.id == job:
-                made = sum(not before.held for before in machine.waiting[:at])
+                made = [before.job.id for before in machine.waiting[:at] if not before.held]
                 family, _ = machine.neighbours(at)
                 ticks = machine.changeover(family, slot.family) / machine.rate
-                place = f"behind {plural(made, 'waiting job')}" if made else "next in line"
+                place = f"next in line on {machine.name}"
+                if made:
+                    count = plural(len(made), "waiting job")
+                    place = f"behind {count} on {machine.name}, right after {made[-1]},"
                 return (
-                    f"{job} {due_words(slot.due_at)}, stands {place} on {machine.name} and "
+                    f"{job} {due_words(slot.due_at)}, stands {place} and "
                     f"{changeover_words(ticks)} there."
                 )
     raise ValueError(f"Job {job} isn't waiting on a machine.")

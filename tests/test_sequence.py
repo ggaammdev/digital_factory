@@ -353,7 +353,10 @@ class TestExplain(PlantTest):
             self.assertIn("No job 'J9'", self.explain(name, "J9"))
 
     def test_a_dispatch_planner_names_its_rule_and_the_job_s_facts(self):
-        facts = "J2 is due at tick 12, stands behind 1 waiting job on M01 and needs 1 tick of"
+        facts = (
+            "J2 is due at tick 12, stands behind 1 waiting job on M01, right after J1, and needs "
+            "1 tick of"
+        )
         for name in DISPATCH_PLANNERS:
             text = self.explain(name, "J2")
             self.assertTrue(text.startswith(f"{name} puts a new job"), text)
