@@ -18,7 +18,7 @@ from digital_factory.plant.emulated import EmulatedPlant
 from digital_factory.plant.history import History
 from digital_factory.plant.interface import Action
 from digital_factory.plant.orders import csv_text
-from digital_factory.policies.planners import PLANNERS
+from digital_factory.policies.registry import make_planner
 from tests.test_plant import LAST_ROW, tiny_config, with_family, with_machine
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -151,10 +151,9 @@ class TestLargePlant(unittest.TestCase):
     def test_compute_on_50_ticks_of_the_large_plant_takes_under_2_seconds(self):
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, "plant.db")
-            plant = EmulatedPlant(
-                load(ROOT / "configs" / "large.toml"), seed=0, history=History(path)
-            )
-            run_planner(plant, PLANNERS["earliest_due"], 50, DecisionLog(path))
+            config = load(ROOT / "configs" / "large.toml")
+            plant = EmulatedPlant(config, seed=0, history=History(path))
+            run_planner(plant, make_planner("earliest_due", config), 50, DecisionLog(path))
             start = time.perf_counter()
             metrics = compute(path)
             elapsed = time.perf_counter() - start

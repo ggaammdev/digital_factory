@@ -268,13 +268,10 @@ class FamilyBatch(EarliestDue):
         return partner + 1
 
 
-# The planners by name.
+# The dispatch planners by name. Look a planner up through `policies/registry.py`.
 PLANNERS: dict[str, Planner] = {
     planner.name: planner for planner in (FirstCome(), EarliestDue(), FamilyBatch())
 }
-
-# The planner whose schedule Claude reviews: the one that earns the most on the large plant.
-DEFAULT_PLANNER = FamilyBatch.name
 
 
 def saves_changeover(machine: MachinePlan, job: NewJob) -> bool:

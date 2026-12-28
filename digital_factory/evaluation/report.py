@@ -8,8 +8,8 @@ files, and so does every sentence that compares two deciders, so the report
 changes when the runs do. The same runs give the same bytes.
 
 Only runs that can be compared are reported: complete ones of the harness's
-default length, and of Claude's review only paid ones in closed-loop control,
-on the default model and planner. The report names the runs it leaves out.
+default length by the dispatch planners, and of Claude's review only paid ones
+in closed-loop control, on the default model and planner. The report names the runs it leaves out.
 
 A `Group` is one decider's runs on one plant config: a planner alone, or the
 default planner with Claude's review. It is one row of a plant's table. The
@@ -28,7 +28,7 @@ from typing import Any
 from digital_factory.agent.control import DEFAULT_MODEL
 from digital_factory.evaluation.harness import DEFAULT_TICKS, RESULT_FILE, RUNS_DIR
 from digital_factory.plant.config import names, plural
-from digital_factory.policies.planners import DEFAULT_PLANNER, PLANNERS
+from digital_factory.policies.registry import DISPATCH_PLANNERS, REVIEWED_PLANNER
 
 REPORT_PATH = RUNS_DIR.parent / "docs" / "evaluation.md"
 COMMAND = "python -m digital_factory.evaluation"
@@ -176,7 +176,9 @@ class Run:
             return f"not {DEFAULT_TICKS} ticks long"
         if self.reviewed and not result["paid"]:
             return "by a stand-in for Claude"
-        wanted = (DEFAULT_MODEL, DEFAULT_PLANNER)
+        if result["planner"] not in DISPATCH_PLANNERS:
+            return "by a planner this report doesn't cover"
+        wanted = (DEFAULT_MODEL, REVIEWED_PLANNER)
         if self.reviewed and (result["model"], result["planner"]) != wanted:
             return "on another model or planner than the default"
         return None
@@ -355,7 +357,7 @@ def intro(plants: Sequence[PlantRuns]) -> list[str]:
         "about an hour. Each tick a planner, which is ordinary code, schedules the orders on the "
         f"machines; then Claude, an AI model ({code(DEFAULT_MODEL)}), can review that schedule and "
         "change it. The report compares the planners working alone with Claude's review of a "
-        f"planner's schedule. The default planner is {code(DEFAULT_PLANNER)}.",
+        f"planner's schedule. The default planner is {code(REVIEWED_PLANNER)}.",
         "",
         "A run has a seed, a number that fixes its luck: which orders arrive when, and the chance "
         "events that break down worn machines. Runs on the same seed face the same orders.",
@@ -487,7 +489,7 @@ def selection(left_out: Sequence[Run]) -> list[str]:
     """Which runs are reported, and the stored ones that aren't, by the reason."""
     lines = [
         f"Only complete runs of {DEFAULT_TICKS} ticks are reported, and of Claude's review only "
-        f"those on {code(DEFAULT_MODEL)} and {code(DEFAULT_PLANNER)}."
+        f"those on {code(DEFAULT_MODEL)} and {code(REVIEWED_PLANNER)}."
         + ("" if left_out else " No stored run is left out."),
         "",
     ]
@@ -867,13 +869,13 @@ def planner_commands(plant: PlantRuns) -> list[str]:
     return [
         f"{COMMAND} run --config {config} --who {who} {options}"
         for (config, options), planners in sorted(found.items())
-        for who in (["planners"] if planners == set(PLANNERS) else sorted(planners))
+        for who in (["planners"] if planners == set(DISPATCH_PLANNERS) else sorted(planners))
     ]
 
 
 def review_command(review: Group) -> str:
     return (
         f"{COMMAND} run --config {config_path(review.config)} --who agent "
-        f"--planner {DEFAULT_PLANNER} --model {DEFAULT_MODEL} --seeds {seed_ranges(review.seeds)} "
+        f"--planner {REVIEWED_PLANNER} --model {DEFAULT_MODEL} --seeds {seed_ranges(review.seeds)} "
         f"--ticks {DEFAULT_TICKS} --paid"
     )

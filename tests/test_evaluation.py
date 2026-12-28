@@ -32,7 +32,7 @@ from digital_factory.evaluation.harness import (
 from digital_factory.plant.config import load
 from digital_factory.plant.emulated import EmulatedPlant
 from digital_factory.plant.history import History
-from digital_factory.policies.planners import PLANNERS
+from digital_factory.policies.registry import make_planner
 from tests.test_agent import (
     OVERLOADED,
     PLANNER,
@@ -44,6 +44,7 @@ from tests.test_agent import (
 
 ROOT = Path(__file__).resolve().parents[1]
 SMALL = load(ROOT / "configs" / "small.toml")
+FIRST_COME = make_planner("first_come", SMALL)
 HAIKU, OPUS = "claude-haiku-5-5", "claude-opus-5-5"
 REVIEWS = {  # what runs a review, and its folder's name on seed 0
     run_agent: f"small__agent-{HAIKU}-with-family_batch__seed0",
@@ -86,7 +87,7 @@ class HarnessTest(unittest.TestCase):
 
     def test_a_run_is_stored_then_skipped(self):
         spec = RunSpec(SMALL, seed=0, ticks=3)
-        first = run_planner_run(spec, PLANNERS["first_come"], self.runs)
+        first = run_planner_run(spec, FIRST_COME, self.runs)
         folder = self.runs / "small__planner-first_come__seed0"
         stored = json.loads((folder / "result.json").read_text())
         self.assertFalse(first.skipped)
@@ -100,14 +101,14 @@ class HarnessTest(unittest.TestCase):
         self.assertEqual(stored["metrics"]["ticks"], 3)
         self.assertIn("on_time_delivery_pct", stored["metrics"])
 
-        second = run_planner_run(spec, PLANNERS["first_come"], self.runs)
+        second = run_planner_run(spec, FIRST_COME, self.runs)
         self.assertTrue(second.skipped)
         self.assertEqual(second.result, stored)
 
     def test_a_folder_holding_another_run_is_refused(self):
-        run_planner_run(RunSpec(SMALL, seed=0, ticks=2), PLANNERS["first_come"], self.runs)
+        run_planner_run(RunSpec(SMALL, seed=0, ticks=2), FIRST_COME, self.runs)
         with self.assertRaises(MismatchedRun) as raised:
-            run_planner_run(RunSpec(SMALL, seed=0, ticks=4), PLANNERS["first_come"], self.runs)
+            run_planner_run(RunSpec(SMALL, seed=0, ticks=4), FIRST_COME, self.runs)
         self.assertIn("small__planner-first_come__seed0", str(raised.exception))
         self.assertIn("ticks 2", str(raised.exception))
 
@@ -116,7 +117,7 @@ class HarnessTest(unittest.TestCase):
         folder.mkdir()
         (folder / "plant.db").write_text("left by an interrupted run")
         outcome = run_planner_run(
-            RunSpec(SMALL, seed=1, ticks=2), PLANNERS["earliest_due"], self.runs
+            RunSpec(SMALL, seed=1, ticks=2), make_planner("earliest_due", SMALL), self.runs
         )
         self.assertFalse(outcome.skipped)
         self.assertTrue((folder / "interrupted-1" / "plant.db").exists())

@@ -14,7 +14,7 @@ from digital_factory.evaluation.runner import run_planner
 from digital_factory.plant.config import load
 from digital_factory.plant.emulated import EmulatedPlant
 from digital_factory.plant.history import History
-from digital_factory.policies.planners import PLANNERS
+from digital_factory.policies.registry import make_planner
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -24,10 +24,10 @@ class TestLargePlant(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, "plant.db")
             start = time.perf_counter()
-            plant = EmulatedPlant(
-                load(ROOT / "configs" / "large.toml"), seed=0, history=History(path)
-            )
-            snapshot = run_planner(plant, PLANNERS["earliest_due"], 3, DecisionLog(path))
+            config = load(ROOT / "configs" / "large.toml")
+            plant = EmulatedPlant(config, seed=0, history=History(path))
+            planner = make_planner("earliest_due", config)
+            snapshot = run_planner(plant, planner, 3, DecisionLog(path))
             elapsed = time.perf_counter() - start
 
             with closing(sqlite3.connect(path)) as conn:

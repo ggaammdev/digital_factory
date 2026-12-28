@@ -13,7 +13,7 @@ from digital_factory.plant.emulated import EmulatedPlant
 from digital_factory.plant.history import History, TickLog
 from digital_factory.plant.interface import Plant
 from digital_factory.policies.base import PlannerSettings
-from digital_factory.policies.planners import DEFAULT_PLANNER, PLANNERS
+from digital_factory.policies.registry import REVIEWED_PLANNER, make_planner
 
 # The plant's history and the decision log, in the working directory.
 DB_PATH = "factory.db"
@@ -56,7 +56,7 @@ def config_path() -> str:
 
 def new_agent(
     config: PlantConfig,
-    planner: str = DEFAULT_PLANNER,
+    planner: str = REVIEWED_PLANNER,
     seed: int | None = None,
     history: History | None = None,
 ) -> FactoryAgent:
@@ -69,7 +69,7 @@ def new_agent(
     """
     plant = EmulatedPlant(config, seed, history or History(DB_PATH))
     settings = PlannerSettings.default(config)
-    return FactoryAgent(plant, PLANNERS[planner], settings, DecisionLog(DB_PATH))
+    return FactoryAgent(plant, make_planner(planner, config), settings, DecisionLog(DB_PATH))
 
 
 def no_tick_reason(plant: Plant) -> str | None:

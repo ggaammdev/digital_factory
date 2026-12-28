@@ -35,13 +35,13 @@ from digital_factory.decision_log import DecisionLog
 from digital_factory.plant.config import load
 from digital_factory.plant.emulated import EmulatedPlant
 from digital_factory.policies.base import PlannerSettings, planner_tick
-from digital_factory.policies.planners import DEFAULT_PLANNER, PLANNERS
+from digital_factory.policies.registry import REVIEWED_PLANNER, make_planner
 
 CONFIGS = Path(__file__).resolve().parents[1] / "configs"
 SMALL = load(CONFIGS / "small.toml")
-PLANNER = PLANNERS[DEFAULT_PLANNER]
+PLANNER = make_planner(REVIEWED_PLANNER, SMALL)
 OVERLOADED = RuntimeError("overloaded")  # a request that fails
-CLAUDE, PLANS = "agent:ScriptedChatModel", f"planner:{DEFAULT_PLANNER}"  # who decided, in a row
+CLAUDE, PLANS = "agent:ScriptedChatModel", f"planner:{REVIEWED_PLANNER}"  # who decided, in a row
 
 
 class ScriptedChatModel(BaseChatModel):

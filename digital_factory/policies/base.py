@@ -8,12 +8,14 @@ benchmark, propose the schedule Claude reviews, and drive the plant in
 shadow mode. A learning planner could take its place behind the same
 interface.
 
-`planner_tick` is one tick of a planner's part: it plans and applies the plan.
+`planner_tick` is one tick of a planner's part: it plans, applies the plan and
+records it. The control loop (`policies/loop.py`) does the same with
+`plan_and_apply` and `planner_row`, because it may plan a tick more than once.
 """
 
 from collections.abc import Mapping
-from dataclasses import dataclass
-from typing import Protocol
+from dataclasses import dataclass, replace
+from typing import Any, Protocol
 
 from digital_factory.decision_log import DecisionLog, DecisionRecord, action_entry
 from digital_factory.plant.config import PlantConfig
@@ -59,6 +61,16 @@ class PlannerSettings:
         )
 
 
+@dataclass(frozen=True)
+class PlannedTick:
+    """What a planner did at one tick, over all the times it planned it."""
+
+    seen: Snapshot  # the state when it first planned the tick, before any of its actions
+    forecast: Forecast  # the forecast then
+    plan: Plan  # every action it sent, in order, and a note on all of them
+    entries: tuple[dict[str, Any], ...]  # each action with the plant's answer, for its row
+
+
 class Planner(Protocol):
     """A planner, known by its `name`, that schedules the plant one tick at a time."""
 
@@ -90,21 +102,60 @@ def planner_tick(
     the state it saw, each action with the plant's answer, the settings and
     the note. Returns the plan.
     """
-    snapshot = plant.snapshot()
-    forecast = plant.forecast()
-    plan = planner.plan(snapshot, forecast, settings, plant.config)
-    actions = [
-        action_entry(action, plant.apply(action), plant.applies_actions) for action in plan.actions
-    ]
+    planned = plan_and_apply(plant, planner, settings)
     if decisions is not None:
-        record = DecisionRecord(
-            who=f"planner:{planner.name}",
-            mode=mode,
-            tick=snapshot.tick,
-            state=summarize(snapshot, forecast, plant.config),
-            actions=actions,
-            settings=settings,
-            note=plan.note,
-        )
-        decisions.record(record)
-    return plan
+        decisions.record(planner_row(planned, planner, settings, plant.config, mode))
+    return planned.plan
+
+
+def plan_and_apply(
+    plant: Plant,
+    planner: Planner,
+    settings: PlannerSettings,
+    earlier: PlannedTick | None = None,
+) -> PlannedTick:
+    """Plan the plant's tick as it is now, and send the plan's actions to the plant in order.
+
+    `earlier` is what the planner did at this tick before, if it planned it
+    already: the result then covers both.
+    """
+    snapshot, forecast = plant.snapshot(), plant.forecast()
+    plan = planner.plan(snapshot, forecast, settings, plant.config)
+    entries = tuple(
+        action_entry(action, plant.apply(action), plant.applies_actions) for action in plan.actions
+    )
+    if earlier is None:
+        return PlannedTick(snapshot, forecast, plan, entries)
+    return replace(
+        earlier, plan=_together(earlier.plan, plan), entries=(*earlier.entries, *entries)
+    )
+
+
+def planner_row(
+    planned: PlannedTick,
+    planner: Planner,
+    settings: PlannerSettings,
+    config: PlantConfig,
+    mode: str = "planner",
+) -> DecisionRecord:
+    """The planner's row of the decision log for a tick; `settings` are those it planned with
+    last."""
+    return DecisionRecord(
+        who=f"planner:{planner.name}",
+        mode=mode,
+        tick=planned.seen.tick,
+        state=summarize(planned.seen, planned.forecast, config),
+        actions=planned.entries,
+        settings=settings,
+        note=planned.plan.note,
+    )
+
+
+def _together(first: Plan, second: Plan) -> Plan:
+    """Two plans of one tick as one, the second made after a change: all their actions, and a
+    note on both. A plan without actions adds nothing to say."""
+    if not first.actions:
+        return second
+    if not second.actions:
+        return first
+    return Plan(first.actions + second.actions, f"{first.note} After a change: {second.note}")

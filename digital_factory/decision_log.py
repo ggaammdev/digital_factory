@@ -28,7 +28,7 @@ from digital_factory.plant.interface import Action, ActionResult
 
 # supervised: a person's message started Claude's turn; closed-loop: the
 # autopilot's standing message did; shadow: Claude's changes were recorded
-# and not applied; planner: a planner ran the plant alone.
+# and not applied; planner: a planner ran the plant, without a turn of Claude's.
 MODES = ("supervised", "closed-loop", "shadow", "planner")
 
 TABLE = """

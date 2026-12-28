@@ -30,7 +30,7 @@ from digital_factory.plant.config import (
 from digital_factory.plant.interface import Plant
 from digital_factory.plant.orders import OrderError, source
 from digital_factory.plant.summary import is_at_risk, is_late
-from digital_factory.policies.planners import DEFAULT_PLANNER, PLANNERS
+from digital_factory.policies.registry import DISPATCH_PLANNERS, REVIEWED_PLANNER
 from digital_factory.ui.session import config_path, new_agent, no_tick_reason
 
 
@@ -193,9 +193,9 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--planner",
-        choices=list(PLANNERS),
-        default=DEFAULT_PLANNER,
-        help=f"the planner whose schedule Claude reviews (default: {DEFAULT_PLANNER})",
+        choices=DISPATCH_PLANNERS,
+        default=REVIEWED_PLANNER,
+        help=f"the planner whose schedule Claude reviews (default: {REVIEWED_PLANNER})",
     )
     parser.add_argument(
         "--autopilot",

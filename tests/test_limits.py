@@ -12,7 +12,7 @@ from digital_factory.agent.tools import PlantTools
 from digital_factory.plant.config import LimitsConfig, load
 from digital_factory.plant.emulated import EmulatedPlant
 from digital_factory.policies.base import PlannerSettings, planner_tick
-from digital_factory.policies.planners import DEFAULT_PLANNER, PLANNERS
+from digital_factory.policies.registry import REVIEWED_PLANNER, make_planner
 
 CONFIGS = Path(__file__).resolve().parents[1] / "configs"
 SMALL = load(CONFIGS / "small.toml")
@@ -20,9 +20,9 @@ LIMITED = load(CONFIGS / "small_limited.toml")
 
 
 def planned_tools(config):
-    """Tools on a new plant that the default planner has planned tick 0 of."""
+    """Tools on a new plant that the planner Claude reviews has planned tick 0 of."""
     plant, settings = EmulatedPlant(config, seed=0), PlannerSettings.default(config)
-    planner_tick(plant, PLANNERS[DEFAULT_PLANNER], settings)
+    planner_tick(plant, make_planner(REVIEWED_PLANNER, config), settings)
     return PlantTools(plant, settings)
 
 

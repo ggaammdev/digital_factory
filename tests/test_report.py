@@ -17,7 +17,7 @@ from digital_factory.evaluation.report import (
     write_report,
 )
 from digital_factory.plant.config import CHANGE_KINDS
-from digital_factory.policies.planners import PLANNERS
+from digital_factory.policies.registry import DISPATCH_PLANNERS
 
 OPUS = "claude-opus-5-5"
 AGENT = f"agent-{OPUS}-with-family_batch"
@@ -164,13 +164,15 @@ class ReportTest(unittest.TestCase):
         haiku = {"model": "claude-haiku-5-5", "who": "agent-claude-haiku-5-5-with-family_batch"}
         self.store(result("small", AGENT, 0, 22_222.0) | haiku)
         self.store(result("large", AGENT, 0, 33_333.0) | {"paid": False})
+        self.store(result("small", "planner-other", 0, 44_444.0))
         text = self.report()
         self.assertIn(f"- Left out, incomplete: `small__{AGENT}`, seed 0.", text)
         self.assertIn("not 50 ticks long: `small__planner-earliest_due`, seed 0.", text)
         self.assertIn(f"another model or planner than the default: `small__{haiku['who']}`", text)
         self.assertIn(f"by a stand-in for Claude: `large__{AGENT}`, seed 0.", text)
+        self.assertIn("a planner this report doesn't cover: `small__planner-other`", text)
         self.assertIn("This report has no run of Claude's review on this plant.", text)
-        for profit in ("$1,500", "$11,111", "$22,222", "$33,333"):
+        for profit in ("$1,500", "$11,111", "$22,222", "$33,333", "$44,444"):
             self.assertNotIn(profit, text)
 
     def test_planners_on_other_seeds_are_not_compared(self):
@@ -241,7 +243,7 @@ class ReportTest(unittest.TestCase):
         return done.exception.code
 
     def test_every_planner_and_kind_of_change_has_its_words(self):
-        self.assertEqual(set(PLANNER_WORDS), set(PLANNERS))
+        self.assertEqual(set(PLANNER_WORDS), set(DISPATCH_PLANNERS))
         self.assertEqual(tuple(CHANGE_WORDS), CHANGE_KINDS)
 
 

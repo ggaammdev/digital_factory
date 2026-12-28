@@ -1,1 +1,1 @@
-"""Planners: the Planner interface and the dispatch planners that schedule every order."""
+"""Planners, which schedule every order, and the control loop that runs a plant with one."""

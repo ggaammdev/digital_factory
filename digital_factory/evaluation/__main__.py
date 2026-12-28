@@ -49,7 +49,12 @@ from digital_factory.plant.config import (
     plural,
 )
 from digital_factory.plant.orders import OrderError
-from digital_factory.policies.planners import DEFAULT_PLANNER, PLANNERS
+from digital_factory.policies.registry import (
+    DISPATCH_PLANNERS,
+    PLANNER_NAMES,
+    REVIEWED_PLANNER,
+    make_planner,
+)
 
 AGENT = "agent"  # `run --who agent`: Claude's review, in closed-loop control
 ROW = "{:<40} {:>4} {:>7} {:>12} {:>9} {:>7} {:>7}"
@@ -95,7 +100,7 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument(
         "--who",
         required=True,
-        choices=["planners", AGENT, *PLANNERS],
+        choices=["planners", AGENT, *PLANNER_NAMES],
         help=f"'planners' for every benchmark planner, one planner's name, or '{AGENT}' for "
         "Claude's review in closed-loop control (billed)",
     )
@@ -151,9 +156,9 @@ def _add_run_arguments(command: argparse.ArgumentParser) -> None:
     )
     command.add_argument(
         "--planner",
-        choices=list(PLANNERS),
-        default=DEFAULT_PLANNER,
-        help=f"the planner whose schedule Claude reviews (default: {DEFAULT_PLANNER})",
+        choices=DISPATCH_PLANNERS,
+        default=REVIEWED_PLANNER,
+        help=f"the planner whose schedule Claude reviews (default: {REVIEWED_PLANNER})",
     )
     command.add_argument(
         "--model", default=DEFAULT_MODEL, help=f"the Claude model (default: {DEFAULT_MODEL})"
@@ -245,15 +250,16 @@ def _deciders(args: argparse.Namespace) -> list[Callable[[RunSpec], Outcome]]:
     """What runs each spec, one function per decider asked for."""
     if _calls_claude(args):
         review = run_agent_in_shadow if args.command == "shadow" else run_agent
-        planner = PLANNERS[args.planner]
+        planner = make_planner(args.planner, args.config)
         return [
             partial(
                 review, model=args.model, planner=planner, runs_dir=args.runs_dir, paid=args.paid
             )
         ]
-    names = list(PLANNERS) if args.who == "planners" else [args.who]
+    names = DISPATCH_PLANNERS if args.who == "planners" else [args.who]
+    planners = [make_planner(name, args.config) for name in names]
     return [
-        partial(run_planner_run, planner=PLANNERS[name], runs_dir=args.runs_dir) for name in names
+        partial(run_planner_run, planner=planner, runs_dir=args.runs_dir) for planner in planners
     ]
 
 

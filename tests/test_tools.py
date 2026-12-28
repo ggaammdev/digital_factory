@@ -14,7 +14,7 @@ from digital_factory.plant.config import load
 from digital_factory.plant.emulated import EmulatedPlant
 from digital_factory.plant.interface import Action, Snapshot
 from digital_factory.policies.base import Plan, PlannerSettings, planner_tick
-from digital_factory.policies.planners import DEFAULT_PLANNER, PLANNERS
+from digital_factory.policies.registry import REVIEWED_PLANNER, make_planner
 from tests.test_plant import PlantTest, with_family, with_machine
 from tests.test_summary import job, machine, order
 
@@ -24,8 +24,8 @@ LARGE = load(ROOT / "configs" / "large.toml")
 
 
 def planned_tools(config, ticks):
-    """The tools on a plant that the default planner ran for some ticks and then planned."""
-    plant, planner = EmulatedPlant(config, seed=0), PLANNERS[DEFAULT_PLANNER]
+    """The tools on a plant that the planner Claude reviews ran for some ticks and then planned."""
+    plant, planner = EmulatedPlant(config, seed=0), make_planner(REVIEWED_PLANNER, config)
     run_planner(plant, planner, ticks)
     settings = PlannerSettings.default(config)
     plan = planner_tick(plant, planner, settings)
@@ -282,7 +282,7 @@ class TestJobChanges(PlantTest):
 class TestOtherChanges(unittest.TestCase):
     def test_a_stock_cover_is_changed_and_used_by_the_next_plan(self):
         tools = planned_tools(SMALL, 8)
-        planner = PLANNERS[DEFAULT_PLANNER]
+        planner = make_planner(REVIEWED_PLANNER, SMALL)
         snapshot, forecast = tools.plant.snapshot(), tools.plant.forecast()
         self.assertEqual(planner.plan(snapshot, forecast, tools.settings, SMALL).actions, ())
 
