@@ -22,6 +22,7 @@ fragment that finds this out of date (`_current`) has the whole page run again.
 """
 
 import json
+import time
 from collections import defaultdict
 from collections.abc import Mapping
 from typing import Any
@@ -45,6 +46,10 @@ from digital_factory.ui.worker import PACE, Entry, Line, Message, Published, Tic
 
 # Seconds between two redraws: while the plant runs, and while Claude writes.
 RUNNING, ANSWERING = 0.5, 0.3
+# Seconds a run of the whole page waits at its end, for Streamlit to send what it drew. A redraw
+# that is due by then starts at once and drops what wasn't sent: the sidebar would be empty for a
+# moment and jump to its top.
+SENDING = 0.1
 
 CHAT_ENTRIES = 30  # how many the chat draws, so that the page stays quick after a long session
 NOTE_CHARACTERS = 160  # where the planner's note on the next tick is cut
@@ -372,3 +377,4 @@ def main() -> None:
     with st.sidebar:
         st.fragment(draw_sidebar, run_every=every)()
     st.fragment(draw_chat, run_every=every)()
+    time.sleep(SENDING)
