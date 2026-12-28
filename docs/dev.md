@@ -55,7 +55,8 @@ digital_factory/
     base.py                 Planner, Plan and PlannerSettings; planner_tick: one tick of a planner's part
     registry.py             make_planner: a planner by its name; which planner is the default, and which ones Claude can review
     loop.py                 ControlLoop: a planner runs a plant without Claude, plans around a person's changes, and runs on autopilot
-    planners.py             the dispatch planners first_come, earliest_due and family_batch
+    planners.py             the dispatch planners first_come, earliest_due and family_batch, and the steps every planner shares
+    sequence.py             hand_set, which decides again every tick what each machine makes next, and the choices such a planner makes
     locks.py                Lock: a job a person placed, which every planner schedules the rest around, and the rules for keeping locks
   agent/
     control.py              FactoryAgent: the control logic, a LangGraph loop around Claude's review of the schedule

@@ -72,7 +72,7 @@ from dataclasses import dataclass, field
 
 from digital_factory.plant.config import MachineConfig, PlantConfig, names, plural
 from digital_factory.plant.interface import Action, JobView, OrderView, Snapshot
-from digital_factory.policies.base import Forecast, Plan, Planner, PlannerSettings
+from digital_factory.policies.base import Forecast, Plan, Planner, PlannerSettings, standing
 from digital_factory.policies.locks import Lock, reserved_cash
 
 # Leeway for a target that floating point puts a hair above a whole number of units.
@@ -102,14 +102,19 @@ class NewJob:
     due_at: int | None  # its due tick (see the module's docstring); None: due last
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class Slot:
-    """A job in a machine's queue, as a plan sees it."""
+    """A job in a machine's queue, as a plan sees it. Each job has one slot in a plan, so a slot
+    equals itself only."""
 
-    family: str
+    job: JobView | NewJob  # as the plant shows it, or one this plan queues
     due_at: int | None  # its due tick (see the module's docstring); None: due last
     held: bool = False
     ahead: int | None = None  # for a locked job, the waiting jobs that may be made before it
+
+    @property
+    def family(self) -> str:
+        return self.job.family
 
 
 @dataclass
@@ -129,14 +134,14 @@ class MachinePlan:
         """Count a new job at a position among the jobs waiting (None or past the end: the
         end): its units, and the changeovers it adds, over the machine's rate."""
         at = len(self.waiting) if position is None else min(position, len(self.waiting))
-        before, after = self._neighbours(at)
+        before, after = self.neighbours(at)
         added = (
-            self._changeover(before, job.family)
-            + self._changeover(job.family, after)
-            - self._changeover(before, after)
+            self.changeover(before, job.family)
+            + self.changeover(job.family, after)
+            - self.changeover(before, after)
         )
         self.work += (added + job.qty) / self.rate
-        self.waiting.insert(at, Slot(job.family, job.due_at))
+        self.waiting.insert(at, Slot(job, job.due_at))
 
     def allowed(self, position: int | None) -> int | None:
         """The position (None: the end) for a new job, or when a locked job has no room for one
@@ -150,7 +155,7 @@ class MachinePlan:
             made += not slot.held
         return position
 
-    def _neighbours(self, at: int) -> tuple[str | None, str | None]:
+    def neighbours(self, at: int) -> tuple[str | None, str | None]:
         """The families of the jobs that aren't held just before and just after a position
         among the waiting jobs: before the first, the last job started; after the last, none."""
         before = next(
@@ -160,7 +165,7 @@ class MachinePlan:
         after = next((slot.family for slot in self.waiting[at:] if not slot.held), None)
         return before, after
 
-    def _changeover(self, after: str | None, family: str | None) -> int:
+    def changeover(self, after: str | None, family: str | None) -> int:
         """The capacity a job of `family` spends changing over after a job of `after`: none
         when either is missing or they are the same family."""
         if after is None or family is None or after == family:
@@ -169,10 +174,12 @@ class MachinePlan:
 
 
 class DispatchPlanner:
-    """The three shared steps (see the module's docstring); a subclass names itself and may
-    choose a new job's machine and where it goes in that machine's queue."""
+    """The three shared steps (see the module's docstring); a subclass names itself, says its
+    `rule` in words, and may choose a new job's machine and where it goes in that machine's
+    queue."""
 
     name = "dispatch"
+    rule = ""  # what it does with a new job, for `explain`: "<name> puts a new job ..."
 
     def plan(
         self,
@@ -185,17 +192,37 @@ class DispatchPlanner:
         reserved = reserved_cash(settings.locks, snapshot, config)
         repaired = repairs(snapshot, config, reserved)
         machines = machine_plans(snapshot, forecast, config, repaired, settings.locks)
-        for_orders = jobs_for_orders(snapshot)
-        for_stock = jobs_for_stock(snapshot, forecast, settings, config)
-        if reserved:
-            left = snapshot.cash - repair_costs(repaired, config) - reserved
-            for_stock = affordable(for_stock, left, config)
-        actions = [Action("repair_machine", {"machine": name}) for name in repaired]
+        for_orders, for_stock = new_jobs(snapshot, forecast, settings, config, repaired)
+        actions = repair_actions(repaired)
         for job in for_orders + for_stock:
-            group = config.machines_of(config.family(job.family).group)
-            machine = self.choose_machine([machines[m.name] for m in group], job)
-            actions.append(self._queue(machine, job))
+            machine, position = self.place(machines, job, config)
+            actions.append(queue_action(job, machine.name, position))
         return Plan(tuple(actions), note(for_orders, for_stock, repaired))
+
+    def explain(
+        self,
+        snapshot: Snapshot,
+        forecast: Forecast,
+        settings: PlannerSettings,
+        config: PlantConfig,
+        job: str,
+    ) -> str:
+        """The planner's rule, and where the job stands."""
+        return standing(snapshot, settings, job) or (
+            f"{self.rule}, and never moves it again. {place_facts(snapshot, forecast, config, job)}"
+        )
+
+    def place(
+        self, machines: Mapping[str, MachinePlan], job: NewJob, config: PlantConfig
+    ) -> tuple[MachinePlan, int | None]:
+        """Count a new job in the plan of the machine it goes to. Returns that machine and the
+        job's position (None: the end): where `position` puts it, or behind the locked jobs that
+        have no room for it."""
+        group = config.machines_of(config.family(job.family).group)
+        machine = self.choose_machine([machines[m.name] for m in group], job)
+        position = machine.allowed(self.position(machine, job))
+        machine.add(job, position)
+        return machine, position
 
     def choose_machine(self, group: Sequence[MachinePlan], job: NewJob) -> MachinePlan:
         """The machine of the job's group (in config order) it goes to: the one with the least
@@ -206,21 +233,15 @@ class DispatchPlanner:
         """Where a new job goes among the machine's waiting jobs (0 is next); None: the end."""
         return None
 
-    def _queue(self, machine: MachinePlan, job: NewJob) -> Action:
-        """The action that queues the job on the machine, counted in the machine's plan: where
-        `position` puts it, or behind the locked jobs that have no room for it."""
-        position = machine.allowed(self.position(machine, job))
-        machine.add(job, position)
-        args = {"machine": machine.name, "sku": job.sku, "qty": job.qty, "orders": list(job.orders)}
-        if position is not None:
-            args["position"] = position
-        return Action("queue_job", args)
-
 
 class FirstCome(DispatchPlanner):
     """Each new job goes at the end of its machine's queue: first come, first made."""
 
     name = "first_come"
+    rule = (
+        "first_come puts a new job at the end of the queue of the machine with the least queued "
+        "work"
+    )
 
 
 class EarliestDue(DispatchPlanner):
@@ -228,6 +249,10 @@ class EarliestDue(DispatchPlanner):
     made."""
 
     name = "earliest_due"
+    rule = (
+        "earliest_due puts a new job on the machine with the least queued work, before the first "
+        "waiting job that is due later"
+    )
 
     def position(self, machine: MachinePlan, job: NewJob) -> int | None:
         """Before the first waiting job due later than the job; None (the end) when none is,
@@ -246,6 +271,11 @@ class FamilyBatch(EarliestDue):
     machine is one where it saves a changeover, if one has little enough queued work."""
 
     name = "family_batch"
+    rule = (
+        "family_batch puts a new job right after the last job of its family that is due within "
+        f"{BATCH_WINDOW} ticks of it, which saves a changeover, or else before the first waiting "
+        "job that is due later"
+    )
 
     def choose_machine(self, group: Sequence[MachinePlan], job: NewJob) -> MachinePlan:
         """The machine with the least queued work among those where the job saves a changeover
@@ -314,7 +344,7 @@ def repairs(snapshot: Snapshot, config: PlantConfig, reserved: float = 0.0) -> l
     worn = [
         m.name
         for m in snapshot.machines
-        if not m.broken and m.name not in running and _worn(by_name[m.name], m.health)
+        if not m.broken and m.name not in running and may_break_down(by_name[m.name], m.health)
     ]
     cash, repaired = snapshot.cash, []
     for name in broken + worn:
@@ -330,7 +360,7 @@ def repair_costs(machines: Sequence[str], config: PlantConfig) -> float:
     return sum(max(m.repair_cost, 0.0) for m in config.machines if m.name in machines)
 
 
-def _worn(machine: MachineConfig, health: float) -> bool:
+def may_break_down(machine: MachineConfig, health: float) -> bool:
     """Whether a machine at `health` may break down: below its `below_health`."""
     return machine.breakdown.possible and health < machine.breakdown.below_health
 
@@ -361,7 +391,7 @@ def machine_plans(
     for job in snapshot.jobs:
         plan = plans[job.machine]
         due = due_tick(job, snapshot, demand, config)
-        slot = Slot(job.family, due, job.state == "held", ahead.get(job.id))
+        slot = Slot(job, due, job.state == "held", ahead.get(job.id))
         if job.state == "running":
             plan.running = slot
         else:
@@ -400,6 +430,24 @@ def run_out_tick(snapshot: Snapshot, sku: str, demand: float) -> int | None:
     if demand <= 0:
         return None
     return snapshot.tick + math.floor(snapshot.stock.get(sku, 0) / demand)
+
+
+def new_jobs(
+    snapshot: Snapshot,
+    forecast: Forecast,
+    settings: PlannerSettings,
+    config: PlantConfig,
+    repaired: Sequence[str],
+) -> tuple[list[NewJob], list[NewJob]]:
+    """The jobs a plan queues: those for orders, then those for stock. While cash is set aside
+    for locked jobs, only the jobs for stock that the cash left after it and after the plan's
+    repairs covers."""
+    for_orders = jobs_for_orders(snapshot)
+    for_stock = jobs_for_stock(snapshot, forecast, settings, config)
+    if reserved := reserved_cash(settings.locks, snapshot, config):
+        left = snapshot.cash - repair_costs(repaired, config) - reserved
+        for_stock = affordable(for_stock, left, config)
+    return for_orders, for_stock
 
 
 def jobs_for_orders(snapshot: Snapshot) -> list[NewJob]:
@@ -487,8 +535,26 @@ def stock_job_size(target: float, have: int, lot: int) -> int:
     return max(shortfall, lot) if shortfall > 0 else 0
 
 
-def note(for_orders: Sequence[NewJob], for_stock: Sequence[NewJob], repaired: Sequence[str]) -> str:
-    """What a plan queued and repaired, in a sentence."""
+def repair_actions(machines: Sequence[str]) -> list[Action]:
+    """The actions that repair these machines."""
+    return [Action("repair_machine", {"machine": name}) for name in machines]
+
+
+def queue_action(job: NewJob, machine: str, position: int | None) -> Action:
+    """The action that queues a new job on a machine at a position (None: the end)."""
+    args = {"machine": machine, "sku": job.sku, "qty": job.qty, "orders": list(job.orders)}
+    if position is not None:
+        args["position"] = position
+    return Action("queue_job", args)
+
+
+def note(
+    for_orders: Sequence[NewJob],
+    for_stock: Sequence[NewJob],
+    repaired: Sequence[str],
+    moved: int = 0,
+) -> str:
+    """What a plan queued and repaired, and how many jobs it moved, in a sentence."""
     queued = []
     if for_orders:
         orders = sum(len(job.orders) for job in for_orders)
@@ -501,9 +567,38 @@ def note(for_orders: Sequence[NewJob], for_stock: Sequence[NewJob], repaired: Se
         units = sum(job.qty for job in for_stock)
         queued.append(f"{plural(len(for_stock), 'job')} for stock ({plural(units, 'unit')})")
     parts = [f"queued {' and '.join(queued)}"] if queued else []
+    if moved:
+        parts.append(f"moved {plural(moved, 'job')}")
     if repaired:
         parts.append(f"repaired {names(repaired)}")
     if not parts:
         return "Nothing to queue or repair."
     sentence = "; ".join(parts)
     return f"{sentence[0].upper()}{sentence[1:]}."
+
+
+def place_facts(snapshot: Snapshot, forecast: Forecast, config: PlantConfig, job: str) -> str:
+    """Where a waiting job stands, in a sentence: its due tick, the jobs made before it, and the
+    changeover it needs."""
+    for machine in machine_plans(snapshot, forecast, config, ()).values():
+        for at, slot in enumerate(machine.waiting):
+            if slot.job.id == job:
+                made = sum(not before.held for before in machine.waiting[:at])
+                family, _ = machine.neighbours(at)
+                ticks = machine.changeover(family, slot.family) / machine.rate
+                place = f"behind {plural(made, 'waiting job')}" if made else "next in line"
+                return (
+                    f"{job} {due_words(slot.due_at)}, stands {place} on {machine.name} and "
+                    f"{changeover_words(ticks)} there."
+                )
+    raise ValueError(f"Job {job} isn't waiting on a machine.")
+
+
+def due_words(due_at: int | None) -> str:
+    """A job's due tick in words, to follow its name."""
+    return "has no due tick" if due_at is None else f"is due at tick {due_at}"
+
+
+def changeover_words(ticks: float) -> str:
+    """The changeover a job causes in words, to follow its name."""
+    return f"needs {plural(ticks, 'tick')} of changeover" if ticks else "needs no changeover"

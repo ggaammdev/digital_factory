@@ -31,7 +31,9 @@ The planners differ in their dispatch rule, which says where a new job goes:
 | `earliest_due` | To the same machine, ahead of the first waiting job that is due later |
 | `family_batch` (default) | Where it saves a changeover: right after a job of its family due within 12 ticks of it, or on an idle machine that made its family last. That machine may have up to 10 ticks more queued work than the least busy one of its group. If there is none, as `earliest_due` |
 
-A planner never moves a job once it is queued. That is left to the review. Another planner could take the place of these three behind the same interface.
+These planners never move a job once it is queued. That is left to the review. Another planner could take their place behind the same interface.
+
+A fourth planner, `hand_set`, is only a benchmark and runs without the review. It repairs and queues as `family_batch` does, and also repairs a busy machine that is nearly worn out. Then it decides again, every tick, which waiting job each machine makes next, by a score with weights set by hand.
 
 ### Claude's review
 
@@ -47,7 +49,7 @@ Claude never creates or cancels a job. The last tool records a request it can't 
 
 ### Benchmark planners and shadow mode
 
-- **Benchmark planners**: the same planners running the plant alone. Claude's review is measured against them on the same orders.
+- **Benchmark planners**: the planners running the plant alone. Claude's review is measured against the first three on the same orders.
 - **Shadow mode**: a planner runs the plant alone while Claude reviews every tick on a copy of it. What Claude would change is recorded and never applied.
 
 ## The emulated plant's rules

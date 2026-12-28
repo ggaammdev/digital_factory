@@ -101,7 +101,7 @@ def _parser() -> argparse.ArgumentParser:
         "--who",
         required=True,
         choices=["planners", AGENT, *PLANNER_NAMES],
-        help=f"'planners' for every benchmark planner, one planner's name, or '{AGENT}' for "
+        help=f"'planners' for every dispatch planner, one planner's name, or '{AGENT}' for "
         "Claude's review in closed-loop control (billed)",
     )
     _add_run_arguments(run)

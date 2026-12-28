@@ -11,13 +11,17 @@ queues again every tick would undo its moves.
 from digital_factory.plant.config import PlantConfig, names
 from digital_factory.policies.base import Planner
 from digital_factory.policies.planners import PLANNERS
+from digital_factory.policies.sequence import HandSet
 
 # The planners that never move a job once it is queued: those Claude can review, and those the
 # evaluation report compares.
 DISPATCH_PLANNERS = tuple(PLANNERS)
 
-# Every planner `make_planner` knows.
-PLANNER_NAMES = DISPATCH_PLANNERS
+_PLANNERS: dict[str, Planner] = {**PLANNERS, HandSet.name: HandSet()}
+
+# Every planner `make_planner` knows: the dispatch planners, and those that decide the order of
+# the queues again every tick.
+PLANNER_NAMES = tuple(_PLANNERS)
 
 # The planner that runs a plant when nobody names one.
 DEFAULT_PLANNER = "family_batch"
@@ -32,4 +36,4 @@ def make_planner(name: str, config: PlantConfig) -> Planner:
     isn't in `PLANNER_NAMES`."""
     if name not in PLANNER_NAMES:
         raise ValueError(f"No planner is named {name!r}: the planners are {names(PLANNER_NAMES)}.")
-    return PLANNERS[name]
+    return _PLANNERS[name]

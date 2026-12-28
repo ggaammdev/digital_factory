@@ -86,6 +86,38 @@ class Planner(Protocol):
         """The planner's plan for the tick of `snapshot`."""
         ...
 
+    def explain(
+        self,
+        snapshot: Snapshot,
+        forecast: Forecast,
+        settings: PlannerSettings,
+        config: PlantConfig,
+        job: str,
+    ) -> str:
+        """Why `job`, by its id, is where `snapshot` shows it, in a few plain sentences.
+        `snapshot` is the plant's state with the planner's plan for the tick carried out."""
+        ...
+
+
+def standing(snapshot: Snapshot, settings: PlannerSettings, job: str) -> str | None:
+    """What every planner says of a job that its rule didn't put where it is: it isn't there, a
+    person locked or holds it, or it is running. None for any other job."""
+    view = next((view for view in snapshot.jobs if view.id == job), None)
+    if view is None:
+        return f"No job {job!r} is queued, held or running."
+    held = f"{view.machine} skips it until it is released"
+    if any(lock.job == job for lock in settings.locks):
+        now = {"held": f" It is held too: {held}.", "running": " It is being made now."}
+        return (
+            f"A person locked {job} on {view.machine}: the planner leaves it there and plans the "
+            f"other jobs around it.{now.get(view.state, '')}"
+        )
+    if view.state == "held":
+        return f"A person holds {job}: {held}, and the planner leaves it alone."
+    if view.state == "running":
+        return f"{job} is being made on {view.machine}, and a running job is never moved."
+    return None
+
 
 def planner_tick(
     plant: Plant,
