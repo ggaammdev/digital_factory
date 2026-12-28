@@ -1,0 +1,274 @@
+{
+  "plant": "large",
+  "candidates": 8,
+  "features": [
+    "late",
+    "urgent",
+    "slack",
+    "changeover",
+    "changeover_share",
+    "penalty_rate",
+    "margin_rate",
+    "work",
+    "stock",
+    "stock_urgent",
+    "stock_late",
+    "family_waiting",
+    "own_queue"
+  ],
+  "shared_features": [
+    "free_in",
+    "jobs_waiting",
+    "work_waiting",
+    "mean_late",
+    "mean_urgent",
+    "mean_stock"
+  ],
+  "seed": 1,
+  "steps": 451584,
+  "choosing": {
+    "seeds": "50000-50011",
+    "ticks": 100,
+    "benchmark": "family_batch",
+    "benchmark_mean_profit": 531951.39,
+    "mean_profit": 574707.24,
+    "gain_pct": 8.04,
+    "better_on": 12
+  },
+  "settings": {
+    "steps": 800000,
+    "choosing_seeds": 12,
+    "seed": 0,
+    "starts": 2,
+    "processes": 6,
+    "trial_every": 50000,
+    "ticks": 100,
+    "order_sets": 80,
+    "n_steps": 512,
+    "batch_size": 256,
+    "n_epochs": 6,
+    "learning_rate": 0.001,
+    "gamma": 0.995,
+    "gae_lambda": 0.95,
+    "ent_coef": 0.003
+  },
+  "trials": {
+    "seed 0": [
+      {
+        "steps": 0,
+        "mean_profit": 293827.88,
+        "gain_pct": -44.76,
+        "better_on": 0
+      },
+      {
+        "steps": 52224,
+        "mean_profit": 552748.82,
+        "gain_pct": 3.91,
+        "better_on": 11
+      },
+      {
+        "steps": 101376,
+        "mean_profit": 565363.51,
+        "gain_pct": 6.28,
+        "better_on": 12
+      },
+      {
+        "steps": 150528,
+        "mean_profit": 566963.07,
+        "gain_pct": 6.58,
+        "better_on": 12
+      },
+      {
+        "steps": 202752,
+        "mean_profit": 568481.17,
+        "gain_pct": 6.87,
+        "better_on": 12
+      },
+      {
+        "steps": 251904,
+        "mean_profit": 568692.49,
+        "gain_pct": 6.91,
+        "better_on": 12
+      },
+      {
+        "steps": 301056,
+        "mean_profit": 569351.33,
+        "gain_pct": 7.03,
+        "better_on": 12
+      },
+      {
+        "steps": 350208,
+        "mean_profit": 569019.22,
+        "gain_pct": 6.97,
+        "better_on": 12
+      },
+      {
+        "steps": 402432,
+        "mean_profit": 569920.47,
+        "gain_pct": 7.14,
+        "better_on": 12
+      },
+      {
+        "steps": 451584,
+        "mean_profit": 567940.92,
+        "gain_pct": 6.77,
+        "better_on": 12
+      },
+      {
+        "steps": 500736,
+        "mean_profit": 569460.46,
+        "gain_pct": 7.05,
+        "better_on": 12
+      },
+      {
+        "steps": 552960,
+        "mean_profit": 569442.27,
+        "gain_pct": 7.05,
+        "better_on": 12
+      },
+      {
+        "steps": 602112,
+        "mean_profit": 568128.02,
+        "gain_pct": 6.8,
+        "better_on": 12
+      },
+      {
+        "steps": 651264,
+        "mean_profit": 569216.18,
+        "gain_pct": 7.01,
+        "better_on": 12
+      },
+      {
+        "steps": 700416,
+        "mean_profit": 573477.25,
+        "gain_pct": 7.81,
+        "better_on": 12
+      },
+      {
+        "steps": 752640,
+        "mean_profit": 569956.4,
+        "gain_pct": 7.14,
+        "better_on": 12
+      },
+      {
+        "steps": 801792,
+        "mean_profit": 569896.48,
+        "gain_pct": 7.13,
+        "better_on": 12
+      }
+    ],
+    "seed 1": [
+      {
+        "steps": 0,
+        "mean_profit": 528497.2,
+        "gain_pct": -0.65,
+        "better_on": 3
+      },
+      {
+        "steps": 52224,
+        "mean_profit": 550825.44,
+        "gain_pct": 3.55,
+        "better_on": 10
+      },
+      {
+        "steps": 101376,
+        "mean_profit": 559417.53,
+        "gain_pct": 5.16,
+        "better_on": 12
+      },
+      {
+        "steps": 150528,
+        "mean_profit": 565904.03,
+        "gain_pct": 6.38,
+        "better_on": 12
+      },
+      {
+        "steps": 202752,
+        "mean_profit": 567100.48,
+        "gain_pct": 6.61,
+        "better_on": 12
+      },
+      {
+        "steps": 251904,
+        "mean_profit": 571056.85,
+        "gain_pct": 7.35,
+        "better_on": 12
+      },
+      {
+        "steps": 301056,
+        "mean_profit": 566359.15,
+        "gain_pct": 6.47,
+        "better_on": 12
+      },
+      {
+        "steps": 350208,
+        "mean_profit": 567164.45,
+        "gain_pct": 6.62,
+        "better_on": 12
+      },
+      {
+        "steps": 402432,
+        "mean_profit": 572395.42,
+        "gain_pct": 7.6,
+        "better_on": 12
+      },
+      {
+        "steps": 451584,
+        "mean_profit": 574707.24,
+        "gain_pct": 8.04,
+        "better_on": 12
+      },
+      {
+        "steps": 500736,
+        "mean_profit": 565321.39,
+        "gain_pct": 6.27,
+        "better_on": 12
+      },
+      {
+        "steps": 552960,
+        "mean_profit": 567011.22,
+        "gain_pct": 6.59,
+        "better_on": 12
+      },
+      {
+        "steps": 602112,
+        "mean_profit": 565785.55,
+        "gain_pct": 6.36,
+        "better_on": 12
+      },
+      {
+        "steps": 651264,
+        "mean_profit": 562182.27,
+        "gain_pct": 5.68,
+        "better_on": 12
+      },
+      {
+        "steps": 700416,
+        "mean_profit": 566264.69,
+        "gain_pct": 6.45,
+        "better_on": 12
+      },
+      {
+        "steps": 752640,
+        "mean_profit": 564517.57,
+        "gain_pct": 6.12,
+        "better_on": 12
+      },
+      {
+        "steps": 801792,
+        "mean_profit": 561886.26,
+        "gain_pct": 5.63,
+        "better_on": 12
+      }
+    ]
+  },
+  "versions": {
+    "python": "3.13.4",
+    "stable-baselines3": "2.9.2",
+    "sb3-contrib": "2.9.2",
+    "gymnasium": "1.4.0",
+    "torch": "2.16.0",
+    "numpy": "2.3.5"
+  },
+  "command": "python -m digital_factory.training --config configs/large.toml"
+}

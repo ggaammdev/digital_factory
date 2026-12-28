@@ -47,7 +47,7 @@ python -m digital_factory.evaluation run --config configs/small.toml --who agent
 python -m digital_factory.evaluation shadow --config configs/small.toml --seeds 0 --ticks 50 --paid
 ```
 
-- `--who` (only `run`, required): `planners` for the three dispatch planners, one planner's name (`hand_set` is a fourth, which the report leaves out), or `agent` for Claude's review.
+- `--who` (only `run`, required): `planners` for the three dispatch planners, one planner's name (`hand_set` and `rl` are two more, which the report leaves out; `rl`, the RL planner, needs a policy trained for the plant), or `agent` for Claude's review.
 - `--config PATH`: the plant config (default `configs/small.toml`).
 - `--seeds`: such as `0-19` or `0-2,7` (default `0`).
 - `--ticks`: ticks per run (default 50).

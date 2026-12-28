@@ -6,6 +6,7 @@
 
 extends = "small.toml"  # relative to this file; that file may not extend another
 name = "small_limited"  # its own name, so its evaluation runs get their own folders
+trained_planner = "small"  # the policy of small.toml: it is the same plant
 
 [limits]
 max_changes_per_tick = 3  # accepted changes a tick, of any kind

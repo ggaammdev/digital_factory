@@ -2,10 +2,14 @@
 
 `train` makes one or more starts, one after the other. Each trains a new policy
 for a number of steps, a step being one choice, on environments of its own
-(`training/env.py`), one per process. At its beginning, every `trial_every`
-steps and at its end, the policy as it is runs the whole plant on the choosing
-seeds, which no training meets, and the start keeps the one with the highest
-mean profit. The best of all starts is the result, and `write` stores it.
+(`training/env.py`), one per process. Every `trial_every` steps and at its end,
+the policy as it is runs the whole plant on the choosing seeds, which no
+training meets, and the start keeps the one with the highest mean profit. The
+best of all starts is the result, and `write` stores it.
+
+The policy is tried at its beginning too, to show what the training adds. That
+one is never kept: an untrained network can do well by luck, but a policy that
+says it was trained must have been.
 
 The length is counted in steps, never in time, and everything random comes from
 the seeds in the settings. So the same settings give the same policy on the same
@@ -194,9 +198,9 @@ def _environments(config: PlantConfig, settings: Settings, seed: int) -> Iterato
 
 class _Trials(BaseCallback):
     """Tries the policy at the beginning, every so many steps and at the end, between two
-    rollouts, when the environments are idle, and keeps the best."""
+    rollouts, when the environments are idle, and keeps the best of those that were trained."""
 
-    best: Trial
+    best: Trial | None = None
     weights: dict[str, np.ndarray]
 
     def __init__(self, every: int, say: Callable[[str], None]) -> None:
@@ -232,7 +236,7 @@ class _Trials(BaseCallback):
             better=sum(profit > benchmark for profit, benchmark in profits),
             seeds=len(profits),
         )
-        if not self.done or trial.profit > self.best.profit:
+        if trial.steps and (self.best is None or trial.profit > self.best.profit):
             self.best, self.weights = trial, weights
         self.done.append(trial)
         now = time.perf_counter()

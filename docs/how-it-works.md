@@ -35,6 +35,8 @@ These planners never move a job once it is queued. That is left to the review. A
 
 A fourth planner, `hand_set`, is only a benchmark and runs without the review. It repairs and queues as `family_batch` does, and also repairs a busy machine that is nearly worn out. Then it decides again, every tick, which waiting job each machine makes next, by a score with weights set by hand.
 
+A fifth, `rl`, does the same but leaves each choice to a policy: a small network trained with PPO (Stable-Baselines3) in the emulated plant, one for each plant. The policy is fixed when the planner runs. [Developer notes](dev.md#training-and-policy-files) describe the training.
+
 ### Claude's review
 
 Claude reaches the plant only through 10 tools. Four are its state feed: an overview of what needs attention, a search of the open orders, one machine with its queue, and one product family. Five are its write-back path, the only changes it can make:

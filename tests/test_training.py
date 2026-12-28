@@ -14,6 +14,7 @@ import warnings
 import zipfile
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import torch
@@ -34,7 +35,7 @@ from digital_factory.policies.sequence import HandSet, choices, decide, mean_mar
 from digital_factory.training.__main__ import main as training
 from digital_factory.training.env import GroupEnv, OrderSet, episode, group_configs
 from digital_factory.training.person import CHANCE, asked_move
-from digital_factory.training.train import Settings, train
+from digital_factory.training.train import Settings, _Trials, train
 from tests.test_planners import one_machine_for_two_families
 from tests.test_plant import ROOT, PlantTest
 
@@ -168,7 +169,7 @@ class TestTraining(unittest.TestCase):
         facts = json.loads(self.path.with_suffix(".json").read_text())
         trials = facts["trials"]["seed 0"]
         self.assertEqual([trial["steps"] for trial in trials], [0, 128, 256])
-        best = max(trials, key=lambda trial: trial["mean_profit"])
+        best = max(trials[1:], key=lambda trial: trial["mean_profit"])
         self.assertEqual(facts["steps"], best["steps"])
         self.assertEqual(facts["choosing"]["mean_profit"], best["mean_profit"])
         self.assertEqual(facts["settings"], vars(Settings(**SHORT, starts=1, processes=2)))
@@ -194,6 +195,21 @@ class TestTraining(unittest.TestCase):
         self.assertEqual(policy.optimizer.state_dict()["state"], {})
         ours = RLPlanner.trained(self.config, self.folder)
         self.assertEqual(answers(RLPlanner(policy), self.config), answers(ours, self.config))
+
+    def test_an_untrained_policy_is_never_kept_however_well_it_does(self):
+        trials = _Trials(every=10, say=lambda _: None)
+        profits = {0: 900.0, 10: 100.0, 20: 300.0, 30: 200.0}
+        for steps, profit in profits.items():
+            trials.model = SimpleNamespace(
+                num_timesteps=steps,
+                policy=untrained(steps)._policy,
+                get_env=lambda profit=profit: SimpleNamespace(
+                    env_method=lambda *_, profit=profit: [[(profit, 50.0)]]
+                ),
+            )
+            trials.on_rollout_start()
+        self.assertEqual([trial.profit for trial in trials.done], list(profits.values()))
+        self.assertEqual((trials.best.steps, trials.best.profit), (20, 300.0))
 
     def test_the_same_training_gives_the_same_policy(self):
         settings = Settings(**SHORT, starts=2, processes=1)

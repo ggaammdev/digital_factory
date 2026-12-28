@@ -63,6 +63,7 @@ digital_factory/
     rl.py                   the RL planner: a policy, trained beforehand, makes the choices of sequence.py
     rl_network.py           JobPolicy: the policy's network, which scores each job to choose from
     policy_files.py         where the policies are, whether a plant has one, and whether it fits the code
+    models/                 the policies the app loads: a .zip and a .json for each plant that has one
     loop.py                 ControlLoop: a planner runs a plant without Claude, plans around a person's changes, and runs on autopilot
     planners.py             the dispatch planners first_come, earliest_due and family_batch, and the steps every planner shares
     sequence.py             hand_set, which decides again every tick what each machine makes next, and the choices such a planner makes
@@ -140,13 +141,13 @@ Tests run the harness on the scripted model in temporary folders, so they make n
 
 ## Training and policy files
 
-The RL planner (`policies/rl.py`) plans every tick as `hand_set` does, except that a policy chooses which waiting job a free machine makes next. A policy is a small network trained for one plant with PPO (`MaskablePPO` from sb3-contrib) in the emulated plant. Training is a command of its own, free and offline. When the planner runs, its policy is fixed. No plant has a policy yet, so no planner uses this code.
+The RL planner (`policies/rl.py`) plans every tick as `hand_set` does, except that a policy chooses which waiting job a free machine makes next. A policy is a small network trained for one plant with PPO (`MaskablePPO` from sb3-contrib) in the emulated plant. Training is a command of its own, free and offline. When the planner runs, its policy is fixed. The small and the large plant have one.
 
 ```bash
 venv/bin/python -m digital_factory.training --config configs/small.toml
 ```
 
-- **What it does.** Two starts, one after the other, each on six processes. A step is one choice, and an episode is 100 ticks of one machine group. At the beginning, every 50,000 steps and at the end, the policy as it is runs the whole plant for 100 ticks on the choosing seeds, which training never uses, beside `family_batch`; the command prints the gain, and the best policy of the two starts is written. `training/env.py` explains the reward, and `--help` lists the settings.
+- **What it does.** Two starts, one after the other, each on six processes. A step is one choice, and an episode is 100 ticks of one machine group. At the beginning, every 50,000 steps and at the end, the policy as it is runs the whole plant for 100 ticks on the choosing seeds, which training never uses, beside `family_batch`; the command prints the gain, and the best policy of the two starts is written. The trial at the beginning shows what an untrained network does and is never the one kept. `training/env.py` explains the reward, and `--help` lists the settings.
 - **Settings that depend on the plant.** A plant with up to 10 machines gets 400,000 steps a start and 40 choosing seeds, a larger one 800,000 and 12. `--steps` and `--choosing-seeds` set others.
 - **Seeds.** The choosing seeds start at 50000. The training's order sets start at 1000000 for `--seed 0` and at 2000000 for `--seed 1`, 80 for each process. Keep any seed you test a policy on out of both. The length is counted in steps, so the same command gives the same policy on the same machine. Another processor may round differently, so no test compares the planner's profit with a stored figure.
 - **The files.** `policies/models/<name>.zip` holds the policy in Stable-Baselines3's format, without the state of the training. `<name>.json` beside it holds the features it was trained on, the settings, the trials, the package versions and the command. `<name>` is the config's `name`, or its optional top-level key `trained_planner`, with which plants that differ only in their limits share a policy. `--out` writes elsewhere.
