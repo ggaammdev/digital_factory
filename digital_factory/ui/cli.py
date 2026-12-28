@@ -209,6 +209,7 @@ def send(operator: Operator, text: str) -> None:
         with _on_ctrl_c(break_off), closing(operator.stream_message(text)) as events:
             print_turn(events)
     except KeyboardInterrupt:
+        _end_if_broken(loop)
         loop.pause()
         operator.end_session()
         print(
@@ -217,11 +218,17 @@ def send(operator: Operator, text: str) -> None:
             "new one."
         )
         return
-    if loop.broken is not None:  # in a tool of Claude's, who was told of it and went on
-        with _failure_ends_the_command("during Claude's turn"):
-            raise loop.broken
+    _end_if_broken(loop)
     if loop.remaining:
         run_autopilot(loop)
+
+
+def _end_if_broken(loop: ControlLoop) -> None:
+    """End the command if the planner or the plant failed in a tool of Claude's, who was told of
+    it instead of us."""
+    if loop.broken is not None:
+        with _failure_ends_the_command("during Claude's turn"):
+            raise loop.broken
 
 
 def print_turn(events: Iterable[AgentEvent]) -> None:
