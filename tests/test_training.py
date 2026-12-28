@@ -27,7 +27,7 @@ from digital_factory.plant.config import load
 from digital_factory.plant.emulated import EmulatedPlant
 from digital_factory.policies.base import PlannerSettings, plan_and_apply
 from digital_factory.policies.loop import ControlLoop
-from digital_factory.policies.policy_files import has_policy
+from digital_factory.policies.policy_files import MODELS, has_policy
 from digital_factory.policies.registry import DISPATCH_PLANNERS, PLANNER_NAMES
 from digital_factory.policies.rl import RLPlanner, load_policy
 from digital_factory.policies.rl_network import JobPolicy, action_space, observation_space
@@ -249,6 +249,20 @@ class TestTraining(unittest.TestCase):
         self.assertEqual(end.exception.code, 2)
         self.assertIn("no policy 'none' for the RL planner", printed.getvalue())
         self.assertFalse(Path(runs).exists())
+
+
+class TestPublishedPolicies(unittest.TestCase):
+    def test_every_policy_in_the_repository_was_trained(self):
+        policies = sorted(MODELS.glob("*.zip"))
+        self.assertTrue(policies)
+        for path in policies:
+            with self.subTest(policy=path.name):
+                load_policy(path)  # it fits the code, and its facts are beside it
+                facts = json.loads(path.with_suffix(".json").read_text())
+                self.assertGreater(facts["steps"], 0)
+                trials = {t["steps"]: t for t in facts["trials"][f"seed {facts['seed']}"]}
+                kept = trials[facts["steps"]]
+                self.assertEqual(kept["mean_profit"], facts["choosing"]["mean_profit"])
 
 
 class TestPlanner(PlantTest):
