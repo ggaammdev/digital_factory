@@ -1,4 +1,4 @@
-# The small plant with write-back limits: the changes Claude makes in a review are capped.
+# The small plant with write-back limits: the changes Claude makes in a tick are capped.
 #
 # It takes every key of small.toml; a key set here replaces that file's whole.
 # The limits bind only Claude's changes. The planner, which stands for the

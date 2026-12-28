@@ -37,8 +37,8 @@ class Plan:
 
 @dataclass(frozen=True)
 class PlannerSettings:
-    """The settings a planner plans with: a person sets them, and Claude's review may change the
-    stock cover.
+    """The settings a planner plans with: a person sets them, and Claude may change the stock
+    cover, for a person or in its review.
 
     `stock_cover` maps each stock family to the ticks of expected demand the
     planner keeps in stock for each of its SKUs. `locks` are the jobs a person

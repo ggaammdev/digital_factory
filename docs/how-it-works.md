@@ -1,58 +1,121 @@
 # How it works
 
-What happens in a tick, the rules the emulated plant follows, and what is stored. For what the project is and how to start it, see the [README](../README.md); for the commands and the plant configs, see [Usage](usage.md).
+What happens in a tick, how the planners decide, what Claude can do, the rules the emulated plant follows, and what is stored. For what the project is and how to start it, see the [README](../README.md); for the commands and the plant configs, see [Usage](usage.md).
 
 ## The control loop
 
-One tick has four steps:
+A planner, written in code, runs the plant. It schedules every tick, about an hour of plant time, on its own. Claude is the operator you talk to: it answers questions and carries out what you ask, and takes no part in a tick.
 
-1. **The planner schedules.** It repairs machines, turns new orders into jobs, puts each job in a machine's queue, and queues jobs for stock.
-2. **Claude reviews.** It reads an overview, looks up what it wants to know, and makes its changes. It ends its turn with a reply.
-3. **The decisions are recorded** in the decision log: the planner's and Claude's.
-4. **The plant works the tick.** Machines work through their queues, finished orders ship, costs are paid, and the next tick's orders arrive.
+Between two ticks the next one is always planned already. So the schedule you see is the one about to be made. A tick then goes like this:
 
-In supervised mode a person's message starts each tick, so every message is about an hour of plant time. All messages of a session are one conversation. If a turn fails, the clock doesn't move, and the next message goes on with the same tick.
+1. **The plant works the planned tick.** Machines work through their queues, finished orders ship, costs are paid, and new orders arrive.
+2. **The planner plans the next tick.** It repairs machines, makes jobs for new orders and for stock, and puts them in the machines' queues.
+3. **The decision is recorded** in the decision log: the state the planner saw, what it did, and the settings it planned with.
 
-On autopilot a standing message starts each tick, in a new conversation that carries only Claude's notes on the last five ticks. If a turn fails or Claude refuses it, the planner's schedule stands, with any change Claude had already made, and the plant moves on. The run ends when its ticks are over, when you stop it (the current tick is finished first), after three failed turns in a row, or when the plant has nothing to sell and no cash to go on.
+Only two things move the clock:
 
-### The planner
+- **Step** works one tick.
+- **The autopilot** works 1 to 500 ticks, one after another, without a person and without Claude: closed-loop control. It ends when its ticks are over, when you pause it, where a replayed order history ends, or when the plant has nothing to sell and no cash to go on.
 
-Each tick a planner takes three steps:
+A message to Claude doesn't move the clock. When you have something changed (supervised mode), the planner plans the same tick again around your change. In the chat page you can also write while the autopilot runs: the plant waits while Claude answers, and then goes on.
 
-1. It repairs broken machines, and worn ones that aren't running a job, as far as the cash goes.
-2. It makes one job for each SKU with new orders.
-3. For each SKU made to stock, it compares the units in stock and in jobs with the family's cover, a number of ticks of expected demand (6 on the small and the large plant). If they fall short, it queues a job for the shortfall, or for the family's largest order if that is more. A SKU that sells very rarely gets none.
+If the planner or the plant itself fails, the session ends there. Nothing goes on from a tick that is half done.
 
-The planners differ in their dispatch rule, which says where a new job goes:
+### The planners
 
-| Planner | Where a new job goes |
+All planners do the same work each tick:
+
+1. **Repairs.** They repair broken machines, and worn ones that aren't running a job, as far as the cash goes.
+2. **Jobs for orders.** They make one job for each SKU with new orders.
+3. **Jobs for stock.** For each SKU made to stock, they compare the units in stock and in jobs with the family's stock cover: a number of ticks of expected demand, 6 on the small and the large plant. If they fall short, they queue a job for the shortfall, or for the family's largest order if that is more. A SKU that sells very rarely gets none.
+
+They differ in how the jobs are put in order:
+
+| Planner | How it orders the jobs |
 |---|---|
-| `first_come` | To the machine of its group with the least queued work, at the end of the queue |
-| `earliest_due` | To the same machine, ahead of the first waiting job that is due later |
-| `family_batch` (default) | Where it saves a changeover: right after a job of its family due within 12 ticks of it, or on an idle machine that made its family last. That machine may have up to 10 ticks more queued work than the least busy one of its group. If there is none, as `earliest_due` |
+| `first_come` | A new job goes to the machine of its group with the least queued work, at the end of the queue |
+| `earliest_due` | A new job goes to the same machine, ahead of the first waiting job that is due later |
+| `family_batch` | A new job goes where it saves a changeover: right after a job of its family due within 12 ticks of it, or on an idle machine that made its family last. That machine may have up to 10 ticks more queued work than the least busy one of its group. If there is none, as `earliest_due` |
+| `hand_set` | Every tick it chooses again what each free machine makes next, by a score with weights set by hand: for due tick, changeover, work, margin and the like |
+| `rl` | As `hand_set`, but a trained network makes each choice |
 
-These planners never move a job once it is queued. That is left to the review. Another planner could take their place behind the same interface.
+The first three follow a **dispatch rule**: they place a job once and never move it again. `hand_set` and `rl` may move a job at every tick until it starts. As far as the cash goes, they also repair a busy machine whose health is under 45 and that has 8 or more ticks of queued work.
 
-A fourth planner, `hand_set`, is only a benchmark and runs without the review. It repairs and queues as `family_batch` does, and also repairs a busy machine that is nearly worn out. Then it decides again, every tick, which waiting job each machine makes next, by a score with weights set by hand.
+`first_come`, `earliest_due`, `family_batch` and `hand_set` are **benchmark planners** too: the RL planner is measured against them on the same orders.
 
-A fifth, `rl`, does the same but leaves each choice to a policy: a small network trained with PPO (Stable-Baselines3) in the emulated plant, one for each plant. The policy is fixed when the planner runs. [Developer notes](dev.md#training-and-policy-files) describe the training.
+### The RL planner
 
-### Claude's review
+`rl` is a reinforcement-learning planner, trained with PPO (Stable-Baselines3) in the emulated plant. It runs the plant unless you name another planner.
 
-Claude reaches the plant only through 10 tools. Four are its state feed: an overview of what needs attention, a search of the open orders, one machine with its queue, and one product family. Five are its write-back path, the only changes it can make:
+- **It decides one thing:** which waiting job a free machine makes next. It picks from at most 8 jobs, the best by `hand_set`'s score. For each job, its network sees such things as how early or late it would finish, the changeover it needs, its work, its margin, and whether it is for stock.
+- **It doesn't decide the rest.** New jobs are made, and first placed, as `family_batch` does it. Repairs follow the fixed rule above. The stock covers are settings, which only a person changes.
+- **Its policy is fixed when it runs.** The policy is the trained network. The same state gives the same plan.
+- **A policy fits one plant.** The small and the large plant have one each. A plant without one runs on `family_batch`, and the app says so and names the command that trains one.
+- **Its reasons can't be read out of the network.** Ask Claude why a job is behind another, and it looks up the choice: the share of its preference the network gave each of the two jobs, and the facts it saw that differ.
 
-- move a waiting job, to any place in the queue of any machine of its group,
-- hold a job, so that its machine skips it,
-- release a held job,
-- repair a machine, also a busy one that is nearly worn out, which the planner leaves alone,
-- change a family's stock cover, from 0 to 48 ticks.
+In the [evaluation report](evaluation.md) it earned clearly more than `family_batch` on both plants, but sold less from stock: its fill rate was 10.8 to 15.8 points lower. On the small plant the training shows no clear gain over `hand_set`.
 
-Claude never creates or cancels a job. The last tool records a request it can't carry out.
+### How it is trained
 
-### Benchmark planners and shadow mode
+Training is a command of its own, run beforehand. It is free, runs offline, and never happens while the planner runs a plant.
 
-- **Benchmark planners**: the planners running the plant alone. Claude's review is measured against the first three on the same orders.
-- **Shadow mode**: a planner runs the plant alone while Claude reviews every tick on a copy of it. What Claude would change is recorded and never applied.
+- **Practice:** the network runs the emulated plant for 100 ticks at a time, one machine group by itself, and learns by trial and error which choices pay.
+- **Reward:** what the group gained in money, with stock and running jobs counted at the cost of their materials, less what `family_batch` gained on the same orders. That takes out the luck of the orders. A lost stock sale counts only as the sale that is lost.
+- **Locks:** in half of the practice runs a scripted person moves and locks random jobs, so that the network learns to work around them.
+- **Choice of the best:** the network is tried on the whole plant every 50,000 choices, and the best one of two trainings is kept. An untrained one is never kept.
+- **Separate seeds:** the orders it practises on, those the best is chosen on, and those of the evaluation report are all different.
+
+[Usage](usage.md#training-a-policy-for-your-own-plant) has the command, and the [developer notes](dev.md#training-and-policy-files) the details.
+
+### Locks and held jobs
+
+A job that you have Claude move is **locked** where it was put. Every planner leaves it there and plans the other jobs around it.
+
+- **It ends** when the job is made, or when you drop the lock: then the planner decides about the job again.
+- **Its place** is the most waiting jobs that may be made before it. As they start, it moves up.
+- **The newest lock wins.** It gets the place you asked for. An older locked job behind it moves back if it has to. Moving a locked job again replaces its lock.
+- **It stays on its machine,** even when that one is broken or another is free.
+
+A **held** job is skipped by its machine until you release it. The planner never releases it, and makes no second job for its orders. A locked job can be held too, and is still locked once it is released.
+
+A locked job uses up what it needs, and the planner plans with what is left:
+
+| What | How it counts |
+|---|---|
+| Machine time | Its work and its changeover push back what its machine can make after it |
+| Changeovers | They are counted on both sides of it: from the job before, and to the job after |
+| Units | They count towards its orders and its SKU's stock, so no second job is made for them |
+| Cash | The cost of its materials is set aside until it starts. Jobs for stock, and repairs of machines that still work, are planned with the rest. A broken machine is repaired first |
+
+**There is no estimate of what a lock costs.** The planner reschedules everything else around it, so nobody can tell. The answer to a change says where the job is now and when it is expected to finish.
+
+## Claude, the operator
+
+Claude reaches the plant only through 15 tools:
+
+| What for | Tools |
+|---|---|
+| Looking things up | `get_overview`, `find_orders`, `get_machine`, `get_family`, `get_recent_ticks` (up to 25), `explain_job` (why a job is where it is) |
+| Running the plant | `start_autopilot`, `pause_autopilot` |
+| Changing the schedule | `move_job`, `drop_lock`, `hold_job`, `release_job`, `repair_machine`, `set_stock_cover` (0 to 48 ticks) |
+| Noting what it can't do | `log_issue`, which writes the request to the app's log |
+
+- **It changes something only when you ask.** That is what its instruction says. Asked what it would do, it says so and changes nothing.
+- **It can't** create, split or cancel a job, change or cancel an order, or change a price. Nor can it work a tick: ticks you ask for run once its reply is over.
+- **Write-back limits** in a plant's config can cap what it changes in a tick, whoever asks for it. [Usage](usage.md#write-back-limits) describes them.
+- **When Claude fails,** the plant doesn't notice. The chat shows the error. Changes made before the failure stand, and you can see and drop the locks. Your next message goes on with the conversation.
+- **Credentials** are needed only for messages: `ANTHROPIC_API_KEY`, or a login with `ant auth login`. Without them everything else works.
+
+## Claude's review of every tick, an option
+
+With this option Claude takes part in every tick: a planner schedules it, Claude reads the schedule and may change it, and then the plant works. It is off by default, and every tick is billed. The command line offers it with `--review`, and the evaluation with `run --who agent`.
+
+- **It works with a dispatch rule,** by default `family_batch`. A planner that decides again every tick would undo Claude's moves, which aren't locks here.
+- **Claude has 10 tools:** four lookups (`get_overview`, `find_orders`, `get_machine`, `get_family`), the five changes `move_job`, `hold_job`, `release_job`, `repair_machine` and `set_stock_cover`, and `log_issue`. It judges for itself what is worth changing.
+- **With a person,** each message is one tick. If a turn fails, the clock doesn't move.
+- **On autopilot,** each tick is a new conversation that carries only Claude's notes on the last five ticks. If a turn fails, the planner's schedule stands as the fallback, with any change already made, and the plant moves on. Three failed turns in a row end the run.
+
+In **shadow mode** the planner runs the plant alone while Claude reviews every tick on a copy of it. What Claude would change is recorded and never applied.
 
 ## The emulated plant's rules
 
@@ -71,20 +134,20 @@ The rules are invented. The numbers below come from the plant's config, and are 
 
 ## What is stored and measured
 
-- **Decision log and tick records**: Every tick leaves a row from the planner and one from Claude: the state seen, each action with the plant's answer, and a note. A stored run can be exported as one JSON line per tick.
+- **Decision log**: Every tick leaves a row from the planner: the state it saw, each action with the plant's answer, the settings with the locks, and a note. A tick at which you wrote to Claude leaves one from Claude too: your messages, its lookups, changes and replies.
+- **Tick records**: A run stored by the evaluation can be exported as one JSON line per tick.
 - **Operational metrics**: Profit, on-time delivery, lateness, fill rate, utilization, changeovers, downtime, repairs and average stock, for the whole plant, each machine group and each machine.
-- **Memory**: The plant's history and the decision log go to a SQLite file, `factory.db`. Conversations stay in memory, for the life of the process.
-- **Long sessions**: The repeated part of each request is read from Anthropic's prompt cache at a fraction of the price. Once a request passes 150,000 input tokens, Claude summarizes the earlier conversation and goes on from the summary.
+- **The file**: The plant's history and the decision log go to a SQLite file, `factory.db`. Conversations stay in memory and are gone when the session ends.
+- **Long conversations**: The repeated part of each request is read from Anthropic's prompt cache at a fraction of the price. Once a request passes 150,000 input tokens, Claude summarizes the earlier conversation and goes on from the summary.
 
 ## Scale
 
-The large plant has 250 times the small one's SKUs. What Claude is sent doesn't grow with them, and a tick still takes seconds to compute:
+The large plant has 250 times the small one's SKUs. What Claude is sent doesn't grow with them, and a tick stays quick to compute:
 
-- **Instructions**: On the large plant, the system instruction and the descriptions of the 10 tools stay under 16,000 characters together. A test checks this.
-- **Tool answers**: The answers to Claude's reads and changes are kept under 6,000 characters each. A longer list is cut, and says how many more there are and how to narrow the search.
-- **Conversation**: On autopilot each tick is a new one, so it doesn't grow with the ticks either.
-- **Time**: A test checks that three ticks of the large plant, planned and stored, take under 15 seconds without Claude.
+- **Instructions**: On the large plant, the system instruction and the descriptions of the tools stay under 16,000 characters together, in the chat and in the review. Tests check this.
+- **Tool answers**: The answers to Claude's lookups and changes are kept under 6,000 characters each. A longer list is cut, and says how many more there are and how to narrow the search.
+- **Choices**: The RL planner chooses from at most 8 jobs at a time, on any plant.
+- **Time**: A test checks that three ticks of the large plant, planned and stored, take under 15 seconds. In practice they take far less: 50 ticks with the RL planner took under 5 seconds on an Apple M1, start of the program included.
+- **Storage**: The decision log stores a summary of the plant's state, with a line per machine group and product family and none per SKU. A test keeps it under 20,000 characters on the large plant. A config holds a count of SKUs per family, never a line per SKU.
 
-The decision log stores a summary of the plant's state, with a line per machine group and product family and none per SKU. A test keeps it under 20,000 characters on the large plant. A config holds a count of SKUs per family, never a line per SKU.
-
-In the [evaluation report](evaluation.md), Claude's review cost $0.024 a tick on the small plant and $0.046 on the large one. The largest prompts were 10,255 and 12,130 tokens. What Claude is sent depends on the orders and machines that need attention.
+In the [evaluation report](evaluation.md), a message in the chat cost $0.013 to $0.015 on `claude-opus-5-5`, on either plant. The review cost $0.024 a tick on the small plant and $0.046 on the large one. The largest request was 10,780 tokens on the small plant and 12,774 on the large one. What Claude is sent depends on the orders and machines that need attention.

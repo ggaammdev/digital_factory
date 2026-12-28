@@ -47,8 +47,8 @@ FAMILY_KINDS = ("stock", "order")
 
 # The kinds of action a plant accepts (their arguments are in `plant/interface.py`).
 ACTION_KINDS = ("queue_job", "cancel_job", "move_job", "hold_job", "release_job", "repair_machine")
-# The changes Claude may make in a review: four plant actions and the planner's stock
-# cover. A config's write-back limits may allow only some of them.
+# The changes Claude may make, in the chat or in a review: four plant actions and the planner's
+# stock cover. A config's write-back limits may allow only some of them.
 CHANGE_KINDS = ("move_job", "hold_job", "release_job", "repair_machine", "set_stock_cover")
 
 # A family's keys for one kind only: made to order, and made to stock.
@@ -162,7 +162,8 @@ class OrdersConfig:
 
 @dataclass(frozen=True)
 class LimitsConfig:
-    """Write-back limits: caps on the changes Claude makes in a review, each optional.
+    """Write-back limits: caps on the changes Claude makes, in the chat or in a review,
+    each optional.
 
     In each tick Claude may make at most `max_changes_per_tick` accepted
     changes, spend at most `max_spend_per_tick` dollars on repairs, and make

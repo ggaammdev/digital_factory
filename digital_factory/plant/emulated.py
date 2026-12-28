@@ -12,8 +12,9 @@ once when its SKU's stock covers all of it; otherwise it stays open until a
 job makes it.
 
 A job makes one SKU on one machine, for some open orders of that SKU or for
-stock. Each machine has a queue of jobs. The planner queues and cancels jobs;
-Claude's review moves, holds and releases them; both may repair a machine.
+stock. Each machine has a queue of jobs. A planner queues and cancels jobs, and
+some move them; Claude moves, holds and releases them, for a person or in its
+review; both may repair a machine.
 Each is an `Action` (`plant/interface.py`), performed or refused with a
 message saying why.
 

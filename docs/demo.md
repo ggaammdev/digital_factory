@@ -1,19 +1,49 @@
 # Showing the app to a company
 
-Do steps 1 to 3 before the meeting. A planner runs the plant, which is free. Only your messages to Claude are billed.
+You run a plant live, ask why one job is behind another, and overrule the planner. The plant and its planner are free. Each message to Claude is billed, at one to two cents, and the demo sends about six.
+
+## Before the meeting
 
 1. **Start the app** without Streamlit's Deploy button: `streamlit run app.py --client.toolbarMode viewer`.
-2. **Check that Claude answers**: ask "What needs attention?", then click **New session** to start over.
-3. **Run 20 ticks before you show anything**: set **Ticks to run** to 20 and click **Start**. It takes 10 seconds. A new plant has only a few open orders and almost never a problem to show.
-4. **Say what it is**: an emulated plant with invented rules, not connected to a real one.
-5. **Show the sidebar and let the plant run**: the orders that need attention, the machines' health, and one machine's queue. Often nothing is late or at risk. Then click **Start** again and let them watch the planner work, tick by tick. The run's entry in the chat says what it brings and what the planner does next.
-6. **Talk to Claude while it runs**: ask "What needs attention?" or "What did the last ten ticks bring?". The plant waits while Claude answers, and then goes on. Open one of the steps in its reply to show what it looked up.
-7. **Overrule the planner**: click **Pause**, pick a job from the end of a machine's queue and write, for example, "Make job J12 next on its machine". The sidebar now lists it as locked. Click **Step** a few times: the planner works around it until it is made. Lock another job the same way and click **Drop**: the planner decides about it again. If no job waits, run ten more ticks first.
-8. **Close with the results and the next step.** The [evaluation report](evaluation.md) has one run on Claude for each plant: an example, not proof of a gain. The next step for a company is read-only: replaying its order history in shadow mode, on a plant config written for it.
+2. **Check that Claude answers**: click **What needs attention?**. If the credentials are missing, the chat says so. Then click **New session**, at the foot of the sidebar.
+3. **Fill the plant**: leave **Ticks to run** at 20 and click **Start**. It takes 10 seconds. A new plant has little to show.
 
-Good to know:
+## In the meeting
 
-- **To show scale**, start with `DIGITAL_FACTORY_CONFIG=configs/large.toml` in front of the command in step 1. There, 20 ticks take about 10 seconds too, and many more jobs wait on the machines.
-- **Cash falls at first**, because the planner fills the empty stock and materials are paid before anything is sold. It is usually back above its start by tick 20 on the large plant and by tick 30 on the small one.
+4. **Say what it is.**
+   - *Say*: "This is an emulated plant. Its orders, prices and breakdowns are invented, and no real plant is connected. A reinforcement-learning planner, trained in this emulated plant, plans every hour of it. Claude answers my questions and does what I ask."
+5. **Let the plant run**: click **Start** again, and while it runs ask "What did the last ten ticks bring?".
+   - *See*: two ticks a second. The run's entry in the chat says what it brought and what the planner does next. The plant waits while Claude answers, a few seconds, and then goes on by itself.
+   - *Say*: "The planner needs no Claude for this. It was trained beforehand, and nothing learns while the plant runs."
+6. **Ask why a job is behind another.** When the run is over, scroll the sidebar down to **A machine's queue**. Choose a machine with at least two waiting jobs whose running job has a **Finish** equal to the plant's **Tick**. If there is none, click **Step** until there is, usually at most twice. Such a machine has to choose its next job now; on others Claude may answer that there was no choice. Then ask about its last job and the one at place 0: "Why is J80 behind J81?"
+   - *See*: how much of its preference the network gave each job, and the facts that differ: due tick, changeover, work, and whether it is for an order or for stock.
+   - *Say*: "These are the facts the network saw. Its reasons can't be read out of a network."
+7. **Lock that last job**: write "Make job J80 next on its machine".
+   - *See*: the job is at place 0, marked as locked, and listed under **Locked and held jobs**. The jobs behind it finish later. If an order is then at risk of being late, **Orders that need attention** says so.
+   - *Say*: "I overruled the planner, and it scheduled the rest around my job. Ask what that costs, and Claude says it can't tell, because everything else is rescheduled."
+8. **Drop the lock**: click **Drop** beside the job.
+   - *See*: the job usually goes back behind another one at once.
+   - *Say*: "The planner decides about it again. The clock hasn't moved: only **Step** and **Start** move it."
+9. **Lock it again and let the plant work**: send the message of step 7 once more, then click **Step** until the job is made, mostly two or three times. Wait for the tick to change before you click again.
+   - *See*: the locked job runs next. The planner goes on scheduling the other jobs, and often moves one to another machine. When the job is made, its lock is gone from the list.
+   - *Say*: "A lock holds until the job is made. The planner never undoes it."
+10. **Close with the results and the next step.** Show the table in the [README](../README.md#results), or the [evaluation report](evaluation.md).
+    - *Say*: "On average it earned more than a fixed rule on both plants, 37.4% on the small one and 6.7% on the large one over 50 ticks. But it delivered less from stock, 15.5 and 11.1 points of fill rate. If you sell from stock, you may not want that trade."
+    - *Say*: "The next step is read-only: we replay your order history, on a plant config written for your plant."
+
+## Questions to expect
+
+- **Why is the fill rate so low?** That is what the RL planner gives up: it keeps less stock, and ships more of the made-to-order orders on time than a dispatch rule. It was trained for money alone, and a customer turned away costs it only that one sale. `family_batch`, the dispatch rule in the results, delivers more from stock and earns less.
+- **Is the training worth it?** On the large plant it clearly earned more than `hand_set`, a score with weights set by hand. On the small plant it didn't.
+- **Would it work in our plant?** Nobody knows yet. It would have to be trained in an emulator close to your plant, and that has to be built first. The dispatch rules and `hand_set` don't need one.
+- **Does it learn from what I do?** No. It plans around your locks, but its network stays as it is.
+- **How sure is Claude?** In a check of the chat, 47 of 48 messages passed, in 4 conversations. That is an example, not a rate.
+
+## Good to know
+
+- **To show scale**, start with `DIGITAL_FACTORY_CONFIG=configs/large.toml` in front of the command in step 1. There, 20 ticks take about 11 seconds, and many more jobs wait on 20 machines. For steps 6 to 9 the small plant is easier to follow: its sidebar is shorter.
+- **Cash falls at first**, because materials are paid before anything is sold. It is usually back above its start by tick 15 on the large plant and by tick 30 on the small one.
+- **Often nothing is late or at risk**, so don't promise a rescue.
 - **Don't reload the page**: the session is lost.
-- **For the same orders every time**, use the command line, such as `python -m digital_factory --seed 0 --autopilot 20`. The chat page has no seed setting. Claude's answers still vary.
+- **For the same orders every time**, use the command line, such as `python -m digital_factory --seed 1 --autopilot 20`. The chat page has no seed setting. Claude's answers still vary.
+- **Don't compare planners live on one seed.** A single run can go either way: over 50 ticks the RL planner earned less than `family_batch` on 12 of 120 seeds of the small plant, and seed 0 is one of them. Show the report's averages.
