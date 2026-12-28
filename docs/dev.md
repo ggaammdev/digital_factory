@@ -20,7 +20,7 @@ venv/bin/pip install --index-url https://download.pytorch.org/whl/cpu "$(grep '^
 - `requirements.txt`: what the app needs (LangGraph, LangChain, Streamlit, Altair, pandas), and what a policy is trained and run with (Stable-Baselines3 and its companion sb3-contrib, Gymnasium, PyTorch, NumPy).
 - `requirements-dev.txt`: the checking tools (ruff, import-linter).
 
-Run Python through `venv/bin/python`, so the pinned versions are the ones in use. Running the app needs Claude credentials, as the README describes. The checks and the tests don't.
+Run Python through `venv/bin/python`, so the pinned versions are the ones in use. The chat page, and messages to Claude in the command line, need Claude credentials, as the README describes. The checks and the tests don't.
 
 ## Checks
 
@@ -59,7 +59,7 @@ digital_factory/
     rules_text.py           the plant's rules in words, written from its config, for the system instruction
   policies/
     base.py                 Planner, Plan and PlannerSettings; planner_tick: one tick of a planner's part
-    registry.py             make_planner: a planner by its name; which planner is the default, and which ones Claude can review
+    registry.py             make_planner: a planner by its name; default_planner: the one that runs a plant when nobody names one; and which ones Claude can review
     rl.py                   the RL planner: a policy, trained beforehand, makes the choices of sequence.py
     rl_network.py           JobPolicy: the policy's network, which scores each job to choose from
     policy_files.py         where the policies are, whether a plant has one, and whether it fits the code
@@ -97,8 +97,9 @@ digital_factory/
     report.py               write_report: docs/evaluation.md, written from the runs' result.json files alone
   ui/
     chat.py                 the Streamlit chat page: supervised mode and closed-loop control
-    cli.py                  the command line: supervised mode and closed-loop control
-    session.py              what both start a session with: the plant's config, a new agent and its history
+    cli.py                  the command line: a planner runs the plant, and a person steps it, sets the autopilot and talks to the operator
+    review_cli.py           the command line of Claude's review (--review): supervised mode and closed-loop control
+    session.py              what they start a session with: the plant's config, a new operator or review on a new plant, and its history
 app.py                      launcher for the chat page: streamlit run app.py
 configs/
   small.toml                the default plant: 20 SKUs, 4 machines; written by make_plant_config.py
@@ -128,12 +129,12 @@ Data the app and the harness write is git-ignored: `factory.db` and its `factory
 
 ```bash
 venv/bin/streamlit run app.py                     # the chat UI; DIGITAL_FACTORY_CONFIG picks the plant config
-venv/bin/python -m digital_factory --help         # the command line: --config, --seed, --planner, --autopilot
+venv/bin/python -m digital_factory --help         # the command line: --config, --seed, --planner, --autopilot, --review
 venv/bin/python -m digital_factory.evaluation --help   # run, shadow, records, report and budget
 venv/bin/python -m digital_factory.training --help     # train a policy for a plant
 ```
 
-The chat UI and the command line call Claude on every turn, and write the plant's history and the decision log to `factory.db` in the working directory. Every session starts at tick 0 in that file and replaces rows only as it reaches them, so rows of an earlier session stay between its own; the chat UI reads its metrics from a temporary file that holds its session's rows alone (`SessionHistory` in `ui/session.py`). A `factory.db` of an older schema version is renamed to `factory.db.bak-<version>` and a new one started; nothing deletes it. `DIGITAL_FACTORY_MODEL` picks the interactive model (default `claude-opus-5-5`).
+The chat UI calls Claude on every tick, the command line only for a message. Both write the plant's history and the decision log to `factory.db` in the working directory. Every session starts at tick 0 in that file and replaces rows only as it reaches them, so rows of an earlier session stay between its own; the chat UI reads its metrics from a temporary file that holds its session's rows alone (`SessionHistory` in `ui/session.py`). A `factory.db` of an older schema version is renamed to `factory.db.bak-<version>` and a new one started; nothing deletes it. `DIGITAL_FACTORY_MODEL` picks the interactive model (default `claude-opus-5-5`).
 
 ## Runs, the ledger and the report
 
@@ -168,7 +169,7 @@ Seven rules keep the code easy to change, and the large plant cheap and quick to
 2. **The agent and the planners see only the plant interface:** `agent/` and `policies/` use `plant/interface.py`, `plant/config.py` and `plant/summary.py`, never `plant/emulated.py` or `plant/history.py`, so the same control logic and planners run against any plant. `training/` may use the emulated plant (import-linter).
 3. **Claude and LangChain stay in `agent/`, and the learning packages in `training/` and the RL planner:** `anthropic`, `langchain_core`, `langchain_anthropic` and `langgraph` are imported only in `agent/`; `stable_baselines3`, `sb3_contrib`, `gymnasium` and `torch` only in `training/`, `policies/rl.py` and `policies/rl_network.py`, which `policies/registry.py` imports only when an RL planner is asked for. So the plant and the planners run offline and free, and the app starts quickly on the other planners (import-linter and `tests/test_training.py`).
 4. **Random numbers come only from `random.Random` instances created in `plant/` or `training/`, seeded with a string,** and while a policy is trained from Stable-Baselines3 with a fixed seed. Planning draws none. The module-level functions of `random` are banned everywhere, so every decider faces the same orders and a training can be repeated (ruff `TID251` and the `grep` above).
-5. **Functions stay small and honest:** complexity at most 10, at most 6 arguments, no blind or silent `except`, and type hints on public functions; the only deliberate `except Exception` are where `agent/conversation.py` turns any failure of a turn into an event, and `agent/control.py` into a reply, each marked `# noqa: BLE001` with a comment, and where `ui/cli.py` ends the command, and `ui/chat.py`'s worker thread keeps the message for the page, on a failure of the planner or the plant (ruff).
+5. **Functions stay small and honest:** complexity at most 10, at most 6 arguments, no blind or silent `except`, and type hints on public functions; the only deliberate `except Exception` are where `agent/conversation.py` turns any failure of a turn into an event, and `agent/control.py` into a reply, each marked `# noqa: BLE001` with a comment, and where `ui/cli.py` and `ui/review_cli.py` end the command, and `ui/chat.py`'s worker thread keeps the message for the page, on a failure of the planner or the plant (ruff).
 6. **Nothing Claude is sent grows with the number of SKUs:** on `configs/large.toml`, with its 5,000 SKUs, the system instruction and the tool descriptions together stay under 16,000 characters, for the review and for the operator, each tool answer under 6,000 (`agent/answers.py` cuts longer ones and says how to narrow the search), and the summary of the state that the decision log stores under 20,000 (`tests/test_agent.py`, `test_operator.py`, `test_tools.py`, `test_operator_tools.py` and `test_summary.py`).
 7. **A tick's work grows with the orders, jobs and machines in play, never with the square of anything:** three ticks of the large plant, with their history, take under 15 seconds (`tests/test_large_plant.py`).
 

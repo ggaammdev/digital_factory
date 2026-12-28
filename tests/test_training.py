@@ -6,6 +6,7 @@ import base64
 import contextlib
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -271,20 +272,24 @@ class TestPlanner(PlantTest):
         self.assertNotIn("rl", DISPATCH_PLANNERS)
         code = (
             "import sys\n"
-            "import digital_factory.ui.cli, digital_factory.evaluation.__main__\n"
+            "import digital_factory.evaluation.__main__\n"
+            "from digital_factory.ui import cli\n"
             "from digital_factory.plant.config import DEFAULT_CONFIG_PATH, load\n"
             "from digital_factory.policies import loop, policy_files, registry\n"
             "config = load(DEFAULT_CONFIG_PATH)\n"
             "for name in registry.PLANNER_NAMES:\n"
             "    name == 'rl' or registry.make_planner(name, config)\n"
             "policy_files.has_policy(config)\n"
+            "cli.main(['--planner', 'hand_set', '--autopilot', '1'])\n"
             "print(sorted({'torch', 'stable_baselines3', 'sb3_contrib', 'gymnasium'}"
             " & set(sys.modules)))\n"
         )
+        env = {**os.environ, "PYTHONPATH": str(ROOT), "HOME": str(self.folder)}
         done = subprocess.run(
-            [sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True, check=True
-        )
-        self.assertEqual(done.stdout.strip(), "[]")
+            [sys.executable, "-c", code], cwd=self.folder, env=env,
+            input="exit\n", capture_output=True, text=True, check=True,
+        )  # fmt: skip
+        self.assertEqual(done.stdout.splitlines()[-1], "You: []")
 
     def test_it_explains_a_choice_with_the_network_s_preference_and_the_facts(self):
         rows = [("F001-001", 20), ("F003-001", 12), ("F001-002", 25)]

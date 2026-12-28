@@ -47,7 +47,13 @@ from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 
-from digital_factory.agent.claude import CACHE, CUT_OFF, DEFAULT_MODEL, make_claude
+from digital_factory.agent.claude import (
+    CACHE,
+    CUT_OFF,
+    DEFAULT_MODEL,
+    failure_text,
+    make_claude,
+)
 from digital_factory.agent.tools import ScheduleTools
 from digital_factory.agent.usage import RequestUsage, is_reported, request_usage
 from digital_factory.plant.interface import Plant
@@ -431,7 +437,7 @@ class Conversation:
         except Exception as e:  # noqa: BLE001
             # Any failure of the turn becomes an "error" event, so the caller can go on.
             logger.error("Error during agent execution: %s", e)
-            yield AgentEvent("error", text=str(e))
+            yield AgentEvent("error", text=failure_text(e))
 
     def history(
         self, user_id: str = "user_default", session_id: str = "session_default"

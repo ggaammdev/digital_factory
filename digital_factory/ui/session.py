@@ -1,4 +1,9 @@
-"""How a user interface starts a session: which plant it runs, and the agent that runs it."""
+"""How a user interface starts a session: which plant it runs, and Claude's part in it.
+
+`new_operator` is the usual one: a planner runs the plant through a control loop,
+and Claude is the operator a person talks to. `new_agent` is Claude's review of a
+planner's schedule at every tick.
+"""
 
 import os
 import shutil
@@ -7,13 +12,15 @@ import weakref
 from collections.abc import Mapping
 
 from digital_factory.agent.control import FactoryAgent
+from digital_factory.agent.operator import Operator
 from digital_factory.decision_log import DecisionLog
 from digital_factory.plant.config import DEFAULT_CONFIG_PATH, PlantConfig
 from digital_factory.plant.emulated import EmulatedPlant
 from digital_factory.plant.history import History, TickLog
 from digital_factory.plant.interface import Plant
 from digital_factory.policies.base import PlannerSettings
-from digital_factory.policies.registry import REVIEWED_PLANNER, make_planner
+from digital_factory.policies.loop import ControlLoop
+from digital_factory.policies.registry import REVIEWED_PLANNER, default_planner, make_planner
 
 # The plant's history and the decision log, in the working directory.
 DB_PATH = "factory.db"
@@ -54,6 +61,26 @@ def config_path() -> str:
     return os.environ.get(CONFIG_VARIABLE) or str(DEFAULT_CONFIG_PATH)
 
 
+def new_operator(
+    config: PlantConfig,
+    planner: str | None = None,
+    seed: int | None = None,
+    history: History | None = None,
+) -> Operator:
+    """The operator of a new control loop (its `loop`), in which the planner of this name runs a
+    new emulated plant, at tick 0 and planned. Without a `planner` it is the plant's default one
+    (`registry.default_planner`), and without a `seed` the plant draws one.
+
+    What is stored goes where `new_agent` puts it. Raises ValueError, in words, when it is the RL
+    planner and the plant has no policy that it can use. No request is made, so this needs no
+    credentials.
+    """
+    runs = make_planner(planner or default_planner(config), config)
+    plant = EmulatedPlant(config, seed, history or History(DB_PATH))
+    decisions = DecisionLog(DB_PATH)
+    return Operator(ControlLoop(plant, runs, PlannerSettings.default(config), decisions), decisions)
+
+
 def new_agent(
     config: PlantConfig,
     planner: str = REVIEWED_PLANNER,
@@ -76,8 +103,8 @@ def no_tick_reason(plant: Plant) -> str | None:
     """Why the plant can't run another tick, or None if it can: an order history ends at its last
     tick.
 
-    Ask before sending a message, which is a tick too: Claude's turn would be paid for, and then
-    the plant's tick would fail.
+    In Claude's review, ask before sending a message, which is a tick too: Claude's turn would be
+    paid for, and then the plant's tick would fail.
     """
     try:
         plant.check_run(1)

@@ -34,6 +34,7 @@ from digital_factory.agent.operator_answers import (
     held,
     loop_overview,
     moved,
+    placed_text,
     recent_text,
     released,
 )
@@ -49,7 +50,8 @@ class OperatorTools(ScheduleTools):
     """Claude's tools as the operator (see the module's docstring), on a control loop.
 
     `functions` gives the methods by tool name and `descriptions` what Claude
-    reads of each. `status_text` isn't a tool: it is the overview for a person.
+    reads of each. `status_text` and `locks_text` aren't tools: a person reads
+    them, in the command line.
 
     `turn` collects, for the decision log, what all of Claude's turns at one tick
     read and did: call `begin_turn` when each of them starts.
@@ -115,6 +117,10 @@ class OperatorTools(ScheduleTools):
         """The overview for a person, which isn't one of Claude's reads."""
         state = self._state()
         return fitted(lambda rows: loop_overview(self.loop, state, rows), OVERVIEW_ROWS)
+
+    def locks_text(self) -> str:
+        """The jobs a person locked or holds, for a person, which isn't one of Claude's reads."""
+        return placed_text(self._state())
 
     def find_orders(
         self,

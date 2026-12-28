@@ -49,7 +49,7 @@ Sign in with the Anthropic CLI (`ant auth login`), or set `ANTHROPIC_API_KEY` to
 streamlit run app.py
 ```
 
-Ask "What needs attention?", or set a number of ticks in the sidebar and click **Start autopilot**. Every tick calls Claude and is **billed to your Claude account**: about $0.02 a tick on the small plant in earlier autopilot runs. `python -m digital_factory` does the same in a terminal.
+Ask "What needs attention?", or set a number of ticks in the sidebar and click **Start autopilot**. Every tick calls Claude and is **billed to your Claude account**: about $0.02 a tick on the small plant in earlier autopilot runs. `python -m digital_factory --review` does the same in a terminal. Without `--review`, a planner runs the plant there by itself, and only your messages to Claude are billed.
 
 [Usage](docs/usage.md) has every command and option, and how to write a plant config.
 

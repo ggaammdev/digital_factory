@@ -14,6 +14,7 @@ from digital_factory.policies.registry import (
     DEFAULT_PLANNER,
     PLANNER_NAMES,
     RL_PLANNER,
+    default_planner,
     make_planner,
 )
 from tests.test_planners import one_machine_for_two_families
@@ -175,5 +176,9 @@ class TestRegistry(PlantTest):
         others = [name for name in PLANNER_NAMES if name != RL_PLANNER]  # see tests.test_training
         self.assertEqual([make_planner(name, config).name for name in others], others)
         self.assertIn(DEFAULT_PLANNER, PLANNER_NAMES)
+        # The tiny plant has no policy; the variant with limits has the small plant's.
+        self.assertEqual(default_planner(config), "family_batch")
+        limited = load(ROOT / "configs" / "small_limited.toml")
+        self.assertEqual(default_planner(limited), DEFAULT_PLANNER)
         with self.assertRaisesRegex(ValueError, "No planner is named 'best': the planners are"):
             make_planner("best", config)

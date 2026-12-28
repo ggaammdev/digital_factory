@@ -2,7 +2,7 @@
 
 Every command and its options, and how to write a plant config. Do the [setup](../README.md#setup) first, and run everything from the repository root.
 
-The chat UI and the command line call Claude on every tick. That is **billed to your Claude account**, and the evaluation harness's ceiling doesn't cover it. Both run `configs/small.toml` unless `DIGITAL_FACTORY_CONFIG` names another config, and both write the plant's history and the decision log to `factory.db` in the working directory. A later session overwrites an earlier one's ticks there. A file written by an older version is kept, renamed to `factory.db.bak-<version>`.
+The chat UI calls Claude on every tick, and the command line on every message you send. That is **billed to your Claude account**, and the evaluation harness's ceiling doesn't cover it. Both run `configs/small.toml` unless `DIGITAL_FACTORY_CONFIG` names another config, and both write the plant's history and the decision log to `factory.db` in the working directory. A later session overwrites an earlier one's ticks there. A file written by an older version is kept, renamed to `factory.db.bak-<version>`.
 
 To use another Claude model than `claude-opus-5-5` in both, set `DIGITAL_FACTORY_MODEL`, for example `export DIGITAL_FACTORY_MODEL="claude-sonnet-5-5"`.
 
@@ -19,16 +19,41 @@ The sidebar has the autopilot: set **Ticks to run** (up to 50) and click **Start
 
 Each browser tab has its own plant and conversation. **New session**, or reloading the page, starts over with a new random seed.
 
-## Command line (paid)
+## Command line
 
 ```bash
 python -m digital_factory
+python -m digital_factory --seed 0 --autopilot 20   # 20 ticks, then the prompt
 ```
+
+A planner runs the plant, and at the prompt you step it, set the autopilot and talk to Claude. Only messages to Claude are billed, and only they need credentials.
 
 - `--config PATH`: the plant config.
 - `--seed N`: the plant's seed (default: a random one, printed at the start).
-- `--planner NAME`: the planner whose schedule Claude reviews: `family_batch` (default), `earliest_due` or `first_come`.
-- `--autopilot TICKS`: run this many ticks on autopilot before the prompt.
+- `--planner NAME`: the planner that runs the plant: `rl`, `hand_set`, `family_batch`, `earliest_due` or `first_come`. The default is `rl`, a reinforcement-learning planner, trained with PPO (Stable-Baselines3) in the emulated plant. A plant without a trained policy runs on `family_batch`, and the command says so and how to train one.
+- `--autopilot TICKS`: run this many ticks, 1 to 500, before the prompt.
+- `--review`: have Claude review every tick instead (below).
+
+These commands are free:
+
+| At the prompt | What it does |
+|---|---|
+| `status` | Prints an overview of the plant. |
+| `step` | Runs one tick. |
+| `autopilot N` | Runs N ticks, 1 to 500, and prints a line for each. Ctrl+C pauses after the current tick; press it again to quit at once. |
+| `locks` | Lists the jobs that are locked or held. |
+| `drop J12` | Drops the lock of job J12. |
+| `exit` or `quit` | Ends the session. |
+
+Any other line is a message to Claude. Ask about the plant, or have something changed, such as "Make order O12-1 next on its machine" or "Run 20 ticks". A message doesn't move the plant's clock: ticks you ask for run once Claude's reply is over. A job that Claude moves for you is locked where it was put, and the planner plans the others around it until it is made or its lock is dropped. Ctrl+C breaks off Claude's turn, and your next message then starts a new conversation.
+
+### Claude's review of every tick (paid)
+
+```bash
+python -m digital_factory --review
+```
+
+Here a planner schedules each tick and Claude reviews the schedule, so every tick is billed. It takes `--config`, `--seed` and `--autopilot` too, and `--planner NAME` is the planner whose schedule Claude reviews: `family_batch` (default), `earliest_due` or `first_come`.
 
 At the prompt, `autopilot N` runs N ticks of closed-loop control, `status` prints an overview without calling Claude, and `exit` or `quit` ends the session. Any other line is a message to Claude, and one tick. Ctrl+C stops the autopilot after the current tick; press it again to stop at once.
 

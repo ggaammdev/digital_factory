@@ -1,5 +1,5 @@
-"""The planners by name: which there are, which to use when nobody names one, and which Claude
-can review.
+"""The planners by name: which there are, which runs a plant when nobody names one, and which
+Claude can review.
 
 Whoever is given a planner's name, such as a command's option, gets the planner
 from `make_planner`. Claude's review is offered the
@@ -8,13 +8,15 @@ a job Claude moves stays there. A planner that decides the order of the
 queues again every tick would undo its moves.
 
 The RL planner needs PyTorch, which is slow to import, and a policy trained for
-the plant. So it is imported and made only when it is asked for;
-`policy_files.has_policy` says whether a plant has a policy, at no cost.
+the plant. So it is imported and made only when it is asked for. A plant without
+a policy runs on another planner unless one is named: `default_planner`, which
+costs nothing to ask.
 """
 
 from digital_factory.plant.config import PlantConfig, names
 from digital_factory.policies.base import Planner
 from digital_factory.policies.planners import PLANNERS
+from digital_factory.policies.policy_files import has_policy
 from digital_factory.policies.sequence import HandSet
 
 # The planners that never move a job once it is queued: those Claude can review, and those the
@@ -29,12 +31,19 @@ _PLANNERS: dict[str, Planner] = {**PLANNERS, HandSet.name: HandSet()}
 # the queues again every tick.
 PLANNER_NAMES = (*_PLANNERS, RL_PLANNER)
 
-# The planner that runs a plant when nobody names one.
-DEFAULT_PLANNER = "family_batch"
+# The planner that runs a plant when nobody names one, and the one that does where the plant has no
+# policy for it.
+DEFAULT_PLANNER = RL_PLANNER
+WITHOUT_POLICY = "family_batch"
 
 # The planner whose schedule Claude reviews, unless another dispatch planner is named: the one
 # that earns the most on the large plant.
 REVIEWED_PLANNER = "family_batch"
+
+
+def default_planner(config: PlantConfig) -> str:
+    """The name of the planner that runs the plant of `config` when nobody names one."""
+    return DEFAULT_PLANNER if has_policy(config) else WITHOUT_POLICY
 
 
 def make_planner(name: str, config: PlantConfig) -> Planner:

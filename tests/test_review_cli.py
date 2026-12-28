@@ -1,5 +1,5 @@
-"""Offline tests for the command line, with the scripted model of test_agent. Nothing here calls
-Claude, and what the command line stores goes to a temporary folder."""
+"""Offline tests for the command line of Claude's review, with the scripted model of test_agent.
+Nothing here calls Claude, and what the command line stores goes to a temporary folder."""
 
 import io
 import os
@@ -16,7 +16,7 @@ from digital_factory.agent import conversation
 from digital_factory.agent.autopilot import ClosedLoop
 from digital_factory.decision_log import DecisionLog
 from digital_factory.plant.history import History
-from digital_factory.ui.cli import main, parse_autopilot_command, run_autopilot
+from digital_factory.ui.review_cli import main, parse_autopilot_command, run_autopilot
 from digital_factory.ui.session import CONFIG_VARIABLE
 from tests.test_agent import CONFIGS, OVERLOADED, AgentTest, ScriptedChatModel, tool_calls
 

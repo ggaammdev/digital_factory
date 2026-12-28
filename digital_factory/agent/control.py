@@ -35,6 +35,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import BaseMessage
 from langgraph.graph import MessagesState
 
+from digital_factory.agent.claude import failure_text
 from digital_factory.agent.conversation import (
     REFUSAL_TEXT,
     AgentEvent,
@@ -193,7 +194,7 @@ class FactoryAgent(Conversation):
         except Exception as e:  # noqa: BLE001
             # Any failure of the turn becomes the reply, so the caller can go on.
             logger.error("Error during agent execution: %s", e)
-            return f"System Error: {e}"
+            return f"System Error: {failure_text(e)}"
 
         reply = result["messages"][-1]
         if is_refusal(reply):

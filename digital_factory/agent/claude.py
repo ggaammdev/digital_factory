@@ -47,6 +47,16 @@ CUT_OFF = {
 }
 
 
+# How the Anthropic SDK's error starts when it finds no credentials for a request, which it then
+# doesn't send. It is a plain TypeError, so only its words tell it from another one.
+_UNRESOLVED = "Could not resolve authentication method"
+MISSING_CREDENTIALS = (
+    "No credentials for Claude were found. Set the ANTHROPIC_API_KEY environment variable, or log "
+    "in with `ant auth login`, then start the app again. Everything but Claude works without them: "
+    "the plant and its planner go on."
+)
+
+
 class ClaudeChatModel(ChatAnthropic):
     """ChatAnthropic that keeps a streamed compaction block whole, and the API's usage report.
 
@@ -135,6 +145,14 @@ def make_claude(model: str, **overrides: Any) -> ClaudeChatModel:
     )
     settings.update(overrides)
     return ClaudeChatModel(**settings)
+
+
+def failure_text(error: Exception) -> str:
+    """What a person is told of a turn that failed with `error`: its own words, or what to do when
+    there are no credentials, which the SDK says in terms of its own arguments."""
+    # LangChain raises the SDK's error again in words of its own, with the first as its cause.
+    missing = isinstance(error, TypeError) and _UNRESOLVED in f"{error} {error.__cause__}"
+    return MISSING_CREDENTIALS if missing else str(error)
 
 
 def is_stand_in(llm: object) -> bool:

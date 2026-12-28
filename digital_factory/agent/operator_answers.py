@@ -73,11 +73,20 @@ def _locked_lines(state: State, rows: int) -> list[str]:
 
 def _room(state: State, job: JobView) -> list[str]:
     """How many waiting jobs a locked job's lock lets go before it, when any may; nothing for
-    one that is being made."""
-    ahead = state.locks[job.id].ahead
-    if job.state == "running" or not ahead:
+    one that is being made, or that has no lock."""
+    lock = state.locks.get(job.id)
+    if lock is None or job.state == "running" or not lock.ahead:
         return []
-    return [f"at most {plural(ahead, 'waiting job')} before it"]
+    return [f"at most {plural(lock.ahead, 'waiting job')} before it"]
+
+
+def placed_text(state: State) -> str:
+    """The jobs a person locked or holds, a line each, machine by machine in queue order: for a
+    person to read."""
+    placed = [job for job in state.snapshot.jobs if job.state == "held" or job.id in state.locks]
+    if not placed:
+        return "No job is locked or held."
+    return "\n".join(", ".join([job_row(state, job), *_room(state, job)]) for job in placed)
 
 
 # --- get_recent_ticks ---
@@ -97,7 +106,7 @@ def recent_text(loop: ControlLoop, ticks: int, rows: int) -> str:
     fewer = " (none before is on record)" if len(recent) < ticks else ""
     lines = [
         f"{span}{fewer}; tick {now} is planned and is the next one.",
-        *([f"In all: {_happened(recent)}."] if len(recent) > 1 else []),
+        *([f"In all: {happened(recent)}."] if len(recent) > 1 else []),
         _money(recent),
         "Each tick, with the cash at its end, before the next orders were filled from stock, and "
         "what the planner did:",
@@ -112,7 +121,7 @@ def _total(ticks: Iterable[RecentTick], name: str) -> float:
     return sum(tick.totals.get(name, 0) for tick in ticks)
 
 
-def _happened(ticks: Sequence[RecentTick]) -> str:
+def happened(ticks: Sequence[RecentTick]) -> str:
     """What the ticks brought besides money. What didn't happen is left out, except shipping."""
     late = _total(ticks, "orders_shipped_late")
     parts = [
@@ -155,7 +164,7 @@ def _money(ticks: Sequence[RecentTick]) -> str:
 
 def _tick_line(tick: RecentTick) -> str:
     cash = _whole(tick.totals.get("cash", 0))
-    return f"- {tick.tick}: {_happened([tick])}; cash {cash}. {_short(tick.note, TICK_NOTE)}"
+    return f"- {tick.tick}: {happened([tick])}; cash {cash}. {_short(tick.note, TICK_NOTE)}"
 
 
 def _whole(amount: float) -> str:
