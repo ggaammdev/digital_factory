@@ -29,6 +29,12 @@ source venv/bin/activate
 pip install -r requirements.txt
 ```
 
+This includes PyTorch, a large download. On Linux its default build brings gigabytes of GPU libraries that nothing here uses. To avoid them, install the CPU build before the last command:
+
+```bash
+pip install --index-url https://download.pytorch.org/whl/cpu torch==2.16.0
+```
+
 ### Run a planner alone (free)
 
 ```bash
