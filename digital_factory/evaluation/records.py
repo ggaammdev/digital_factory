@@ -8,7 +8,10 @@ log's (one per decider) and the history's `ticks` row:
   (`plant/summary.py`), before anything was done at the tick,
 - `proposed`: the planner's actions, each with the plant's answer,
 - `changes`: Claude's changes to that schedule, in the same form,
-- `settings`: the planner settings `proposed` was planned with, the stock cover,
+- `settings`: the planner settings `proposed` was planned with: `stock_cover`, and
+  `locks`, the jobs a person had placed, each with its `job`, its `machine` and how
+  many waiting jobs may be made before it (`ahead`). Runs stored before locks
+  existed have no `locks`,
 - `note`: Claude's reply, or the planner's note at a tick without a review,
 - `outcome`: what the tick brought, its `ticks` row: the money, and the orders,
   units and jobs counted. None if the run broke off before the tick was worked.

@@ -74,8 +74,8 @@ class DecisionRecord:
     that started Claude's turn (None for a planner), `reads` the read tools
     called, in order, and `actions` each action with what became of it, as
     `action_entry` gives it. `settings` holds the planner settings in force
-    after the decision (the stock cover), as a mapping or a dataclass, or None.
-    `note` is Claude's reply or the planner's note.
+    after the decision (the stock cover and a person's locks), as a mapping or a
+    dataclass, or None. `note` is Claude's reply or the planner's note.
     """
 
     who: str

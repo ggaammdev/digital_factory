@@ -20,6 +20,21 @@ Every plan takes three steps, shared by all the planners here:
    raising its family's cover raises its target. The job goes to the machine of
    the group with the least queued work.
 
+A person may have locked jobs (`PlannerSettings.locks`, see
+`policies/locks.py`), and a plan leaves each of them its place and what it
+uses:
+
+- A new job never goes where more waiting jobs would be made before a locked one
+  than its lock allows: it goes behind that job instead.
+- The cash for the materials of the locked jobs that haven't started is set
+  aside. A machine below its `below_health` is repaired, and then a job for
+  stock is queued, only while the cash left after it covers their cost, each
+  counted against it in turn. A broken machine is repaired first, with all the
+  cash: a locked job may be waiting for it. While no cash is set aside, jobs for
+  stock are queued whatever the cash.
+- Their work and changeovers count in their machine's queued work, and their
+  units towards their orders and their SKU's stock, as every queued job's do.
+
 A machine's queued work is counted in ticks: until the last of its jobs that
 isn't held is expected to finish, plus, for each job the plan gives it, its
 units and the changeovers it adds over the machine's rate. Ties go to the
@@ -47,8 +62,8 @@ at the tick its SKU's stock runs out at the expected demand of step 3: now
 plus the stock over the demand per tick, rounded down. A job with no due tick
 (no demand, or a made-to-order job whose orders were all cancelled) counts as
 due last, and a new one goes at the end. Held jobs compare by their due tick
-like the others. A planner never moves a job once it is queued: that is left
-to the review.
+like the others. The planners here never move a job once it is queued, nor hold,
+release or cancel one: that is left to a person and to the review.
 """
 
 import math
@@ -58,6 +73,7 @@ from dataclasses import dataclass, field
 from digital_factory.plant.config import MachineConfig, PlantConfig, names, plural
 from digital_factory.plant.interface import Action, JobView, OrderView, Snapshot
 from digital_factory.policies.base import Forecast, Plan, Planner, PlannerSettings
+from digital_factory.policies.locks import Lock, reserved_cash
 
 # Leeway for a target that floating point puts a hair above a whole number of units.
 _ROUNDING = 1e-9
@@ -93,6 +109,7 @@ class Slot:
     family: str
     due_at: int | None  # its due tick (see the module's docstring); None: due last
     held: bool = False
+    ahead: int | None = None  # for a locked job, the waiting jobs that may be made before it
 
 
 @dataclass
@@ -120,6 +137,18 @@ class MachinePlan:
         )
         self.work += (added + job.qty) / self.rate
         self.waiting.insert(at, Slot(job.family, job.due_at))
+
+    def allowed(self, position: int | None) -> int | None:
+        """The position (None: the end) for a new job, or when a locked job has no room for one
+        more before it, the first position behind that job."""
+        if position is None:
+            return None
+        made = 0  # the jobs made before the slot: those waiting before it that aren't held
+        for index, slot in enumerate(self.waiting):
+            if slot.ahead is not None and made >= slot.ahead:
+                position = max(position, index + 1)
+            made += not slot.held
+        return position
 
     def _neighbours(self, at: int) -> tuple[str | None, str | None]:
         """The families of the jobs that aren't held just before and just after a position
@@ -153,10 +182,14 @@ class DispatchPlanner:
         config: PlantConfig,
     ) -> Plan:
         """The tick's repairs, then a job per SKU with unassigned orders, then the stock jobs."""
-        repaired = repairs(snapshot, config)
-        machines = machine_plans(snapshot, forecast, config, repaired)
+        reserved = reserved_cash(settings.locks, snapshot, config)
+        repaired = repairs(snapshot, config, reserved)
+        machines = machine_plans(snapshot, forecast, config, repaired, settings.locks)
         for_orders = jobs_for_orders(snapshot)
         for_stock = jobs_for_stock(snapshot, forecast, settings, config)
+        if reserved:
+            left = snapshot.cash - repair_costs(repaired, config) - reserved
+            for_stock = affordable(for_stock, left, config)
         actions = [Action("repair_machine", {"machine": name}) for name in repaired]
         for job in for_orders + for_stock:
             group = config.machines_of(config.family(job.family).group)
@@ -174,8 +207,9 @@ class DispatchPlanner:
         return None
 
     def _queue(self, machine: MachinePlan, job: NewJob) -> Action:
-        """The action that queues the job on the machine, counted in the machine's plan."""
-        position = self.position(machine, job)
+        """The action that queues the job on the machine, counted in the machine's plan: where
+        `position` puts it, or behind the locked jobs that have no room for it."""
+        position = machine.allowed(self.position(machine, job))
         machine.add(job, position)
         args = {"machine": machine.name, "sku": job.sku, "qty": job.qty, "orders": list(job.orders)}
         if position is not None:
@@ -273,9 +307,10 @@ def _batches(slot: Slot, job: NewJob) -> bool:
     return abs(slot.due_at - job.due_at) <= BATCH_WINDOW
 
 
-def repairs(snapshot: Snapshot, config: PlantConfig) -> list[str]:
+def repairs(snapshot: Snapshot, config: PlantConfig, reserved: float = 0.0) -> list[str]:
     """The machines to repair, in order: those broken, then those below their `below_health`
-    with no running job; each while the cash left after the repairs before covers it."""
+    with no running job; each while the cash left after the repairs before covers it, less the
+    cash set aside (`reserved`) for a machine that works."""
     by_name = {machine.name: machine for machine in config.machines}
     running = {job.machine for job in snapshot.jobs if job.state == "running"}
     broken = [m.name for m in snapshot.machines if m.broken]
@@ -287,10 +322,15 @@ def repairs(snapshot: Snapshot, config: PlantConfig) -> list[str]:
     cash, repaired = snapshot.cash, []
     for name in broken + worn:
         cost = by_name[name].repair_cost
-        if cost <= 0 or cash >= cost:
+        if cost <= 0 or cash >= cost + (0.0 if name in broken else reserved):
             repaired.append(name)
             cash -= max(cost, 0.0)
     return repaired
+
+
+def repair_costs(machines: Sequence[str], config: PlantConfig) -> float:
+    """What repairing these machines costs, in $."""
+    return sum(max(m.repair_cost, 0.0) for m in config.machines if m.name in machines)
 
 
 def _worn(machine: MachineConfig, health: float) -> bool:
@@ -299,10 +339,15 @@ def _worn(machine: MachineConfig, health: float) -> bool:
 
 
 def machine_plans(
-    snapshot: Snapshot, forecast: Forecast, config: PlantConfig, repaired: Sequence[str]
+    snapshot: Snapshot,
+    forecast: Forecast,
+    config: PlantConfig,
+    repaired: Sequence[str],
+    locks: Sequence[Lock] = (),
 ) -> dict[str, MachinePlan]:
-    """Each machine's queue as the snapshot shows it, with each job's due tick, by name in
-    config order: one pass over the jobs."""
+    """Each machine's queue as the snapshot shows it, with each job's due tick and lock, by name
+    in config order: one pass over the jobs."""
+    ahead = {lock.job: lock.ahead for lock in locks}
     views = {machine.name: machine for machine in snapshot.machines}
     plans = {
         m.name: MachinePlan(
@@ -318,7 +363,8 @@ def machine_plans(
     last_finish: dict[str, int] = {}  # machine -> the expected finish of its last job not held
     for job in snapshot.jobs:
         plan = plans[job.machine]
-        slot = Slot(job.family, due_tick(job, snapshot, demand, config), job.state == "held")
+        due = due_tick(job, snapshot, demand, config)
+        slot = Slot(job.family, due, job.state == "held", ahead.get(job.id))
         if job.state == "running":
             plan.running = slot
         else:
@@ -400,6 +446,18 @@ def jobs_for_stock(
                 due = run_out_tick(snapshot, sku, demand * share)
                 jobs.append(NewJob(sku, family.name, qty, (), due))
     return jobs
+
+
+def affordable(jobs: Sequence[NewJob], cash: float, config: PlantConfig) -> list[NewJob]:
+    """The jobs whose materials the cash covers, in order: each while what is left after those
+    before covers it."""
+    chosen = []
+    for job in jobs:
+        cost = job.qty * config.family(job.family).unit_cost
+        if cash >= cost:
+            chosen.append(job)
+            cash -= cost
+    return chosen
 
 
 def units_in_jobs(snapshot: Snapshot) -> dict[str, int]:

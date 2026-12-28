@@ -54,6 +54,7 @@ digital_factory/
   policies/
     base.py                 Planner, Plan and PlannerSettings; planner_tick: one tick of a planner's part
     planners.py             the dispatch planners first_come, earliest_due and family_batch, in PLANNERS by name
+    locks.py                Lock: a job a person placed, which every planner schedules the rest around, and the rules for keeping locks
   agent/
     control.py              FactoryAgent: the control logic, a LangGraph loop around Claude's review of the schedule
     tools.py                PlantTools: the state feed and write-back path, which enforces the write-back limits

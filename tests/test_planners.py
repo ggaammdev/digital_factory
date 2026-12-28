@@ -97,7 +97,8 @@ class TestFirstComeRunsThePlant(unittest.TestCase):
         self.assertEqual(
             {(row["who"], row["mode"]) for row in rows}, {("planner:first_come", "planner")}
         )
-        self.assertEqual(rows[0]["settings"], {"stock_cover": {"F002": 6, "F004": 6}})
+        cover = {"F002": 6, "F004": 6}
+        self.assertEqual(rows[0]["settings"], {"stock_cover": cover, "locks": []})
         self.assertTrue(rows[0]["note"].startswith("Queued "))
         actions = [action for row in rows for action in row["actions"]]
         self.assertGreater(len(actions), 50)

@@ -157,7 +157,8 @@ class TestTurn(AgentTest):
         # The state it saw is the one the planner left.
         self.assertEqual(planned["state"]["totals"]["jobs_queued"], 0)
         self.assertEqual(reviewed["state"]["totals"]["jobs_queued"], len(planned["actions"]))
-        self.assertEqual(reviewed["settings"], {"stock_cover": {"F002": 6, "F004": 6}})
+        cover = {"F002": 6, "F004": 6}
+        self.assertEqual(reviewed["settings"], {"stock_cover": cover, "locks": []})
         self.assertEqual(reviewed["note"], "Moved it ahead.")
 
         # The next turn goes on in the same conversation, at the next tick.

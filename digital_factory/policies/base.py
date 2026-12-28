@@ -19,6 +19,7 @@ from digital_factory.decision_log import DecisionLog, DecisionRecord, action_ent
 from digital_factory.plant.config import PlantConfig
 from digital_factory.plant.interface import Action, Plant, Snapshot
 from digital_factory.plant.summary import summarize
+from digital_factory.policies.locks import Lock
 
 # The forecast as `Plant.forecast()` gives it: tick -> family -> expected units ordered.
 Forecast = Mapping[int, Mapping[str, float]]
@@ -34,17 +35,21 @@ class Plan:
 
 @dataclass(frozen=True)
 class PlannerSettings:
-    """The settings a planner plans with, which Claude's review may change.
+    """The settings a planner plans with: a person sets them, and Claude's review may change the
+    stock cover.
 
     `stock_cover` maps each stock family to the ticks of expected demand the
-    planner keeps in stock for each of its SKUs.
+    planner keeps in stock for each of its SKUs. `locks` are the jobs a person
+    has placed, which every planner schedules the rest around
+    (`policies/locks.py`); whoever drives the plant keeps them up to date.
     """
 
     stock_cover: Mapping[str, int]
+    locks: tuple[Lock, ...] = ()
 
     @classmethod
     def default(cls, config: PlantConfig) -> "PlannerSettings":
-        """The settings the config gives: each stock family's `stock_cover`."""
+        """The settings the config gives: each stock family's `stock_cover`, and no locks."""
         return cls(
             {
                 family.name: family.stock_cover or 0

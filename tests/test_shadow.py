@@ -102,7 +102,8 @@ class TestShadowRun(AgentTest):
         (overview,) = self.results(4)
         self.assertNotIn("still in force", overview)
         self.assertEqual(rows[1]["state"]["totals"]["jobs_held"], 0)
-        self.assertEqual(rows[1]["settings"], {"stock_cover": dict(SETTINGS.stock_cover)})
+        cover = dict(SETTINGS.stock_cover)
+        self.assertEqual(rows[1]["settings"], {"stock_cover": cover, "locks": []})
         self.assertEqual(
             rows[1]["prompt"],
             "Autopilot, shadow mode (2 of 4): review this tick's schedule.\n\n"
