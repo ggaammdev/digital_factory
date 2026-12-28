@@ -4,8 +4,9 @@ Two planners are only ever compared on the same orders. So the planners' runs
 on a plant are sorted into sets (`RunSet`) in which every planner ran the same
 seeds for the same number of ticks. A set needs the three planners the report is
 about: the RL planner and the two it is measured against (`COMPARED`). The
-runs on a config named `<plant>_no_stock` are among the plant's, since only the
-stock kept differs.
+other planners are in a set only on seeds that every planner ran, so that a few
+runs more don't split it. The runs on a config named `<plant>_no_stock` are
+among the plant's, since only the stock kept differs.
 
 `load_evidence` reads the `result.json` of every run folder. What can't be
 compared is left out, with the reason.
@@ -22,9 +23,10 @@ from typing import Any
 
 from digital_factory.agent.claude import DEFAULT_MODEL
 from digital_factory.evaluation.harness import DEFAULT_TICKS, RESULT_FILE, RUNS_DIR
-from digital_factory.evaluation.report_text import code, config_path, more, spans
+from digital_factory.evaluation.report_text import code, config_path, money, more, spans
 from digital_factory.plant.config import PlantConfig, load, names
-from digital_factory.policies.registry import REVIEWED_PLANNER, RL_PLANNER
+from digital_factory.policies.policy_files import has_policy
+from digital_factory.policies.registry import PLANNER_NAMES, REVIEWED_PLANNER, RL_PLANNER
 
 NO_STOCK = "_no_stock"  # how the name of a plant's config with no stock kept ends
 # Those the RL planner is measured against: the best dispatch rule, and deciding again every tick
@@ -135,9 +137,10 @@ class Comparison:
         return round(self.ours.profit) - round(self.theirs.profit)
 
     @property
-    def share(self) -> float:
-        """The difference in percent of what `theirs` made."""
-        return 100 * (self.ours.profit / self.theirs.profit - 1)
+    def share(self) -> float | None:
+        """The difference in percent of what `theirs` made; None if that wasn't a profit."""
+        made = self.theirs.profit
+        return 100 * (self.ours.profit / made - 1) if made > 0 else None
 
     @property
     def points(self) -> float:
@@ -158,8 +161,11 @@ class Comparison:
 
 
 def profit_words(*found: Comparison) -> str:
-    """'22.2% to 37.4% more'."""
-    return more([c.share for c in found])
+    """'22.2% to 37.4% more', or in dollars where a percentage means nothing."""
+    shares = [c.share for c in found if c.share is not None]
+    if len(shares) < len(found):
+        return more([c.gap for c in found], show=money)
+    return more(shares)
 
 
 def fill_words(*found: Comparison) -> str:
@@ -279,12 +285,14 @@ def load_evidence(runs_dir: Path) -> Evidence:
     left = [(why, run) for run in found if (why := _why_left_out(run))]
     usable = [run for run in found if not _why_left_out(run)]
     sets: dict[str, list[RunSet]] = defaultdict(list)
-    for runs in _sets(run for run in usable if run.result["model"] is None):
-        if COMPARED <= {group.planner for group in runs.groups}:
-            sets[runs.groups[0].runs[0].plant].append(runs)
-        else:
-            why = "on a seed that the planners compared here didn't all run"
-            left += [(why, run) for group in runs.groups for run in group.runs]
+    alone = [run for run in usable if run.result["model"] is None]
+    for runs in _sets(alone):
+        sets[runs.groups[0].runs[0].plant].append(runs)
+    used = {
+        run.folder for its in sets.values() for runs in its for g in runs.groups for run in g.runs
+    }
+    why = "on seeds that the planners compared here didn't all run"
+    left += [(why, run) for run in alone if run.folder not in used]
     if not sets:
         raise NoRuns(f"No runs of {', '.join(sorted(COMPARED))} on the same seeds in {runs_dir}.")
     paid = [run for run in usable if run.result["model"] is not None]
@@ -305,30 +313,44 @@ def _why_left_out(run: Run) -> str | None:
     default = (DEFAULT_MODEL, REVIEWED_PLANNER, DEFAULT_TICKS)
     reasons = {
         "on a plant that isn't in `configs/`": not _config_file(run.config).is_file(),
+        "on a plant whose policy isn't in the repository": not _trained(run.plant),
         "in shadow mode, where the planner alone runs the plant": result.get("driver"),
         "incomplete": not result["complete"],
         "by a stand-in for Claude": result["model"] and not result["paid"],
         "a review on another model, planner or length than the default": review
         and (result["model"], run.planner, run.ticks) != default,
         f"shorter than {DEFAULT_TICKS} ticks": not run.chat and run.ticks < DEFAULT_TICKS,
+        "without orders from stock, or without any that fell due": not run.chat
+        and None in (run.metrics["fill_rate_pct"], run.metrics["on_time_delivery_pct"]),
     }
     return next((reason for reason, holds in reasons.items() if holds), None)
 
 
 def _sets(runs: Iterable[Run]) -> list[RunSet]:
-    """The planners' runs by plant and length, those of seeds that other planners ran apart."""
+    """The planners' runs by plant and length, the seeds that every planner ran apart from those
+    that only the planners compared did."""
     by_seed: dict[tuple[str, int, int], list[Run]] = defaultdict(list)
     for run in runs:
         by_seed[run.plant, run.ticks, run.seed].append(run)
-    found: dict[Any, dict[tuple[str, str], list[Run]]] = defaultdict(lambda: defaultdict(list))
-    for (plant, ticks, _), its in sorted(by_seed.items()):
-        deciders = [(run.config, run.who) for run in its]
-        for decider, run in zip(deciders, its, strict=True):
-            found[plant, ticks, tuple(deciders)][decider].append(run)
+    found: dict[tuple[str, int, bool], dict[str, list[Run]]] = defaultdict(
+        lambda: defaultdict(list)
+    )
+    for (plant, ticks, _), its in sorted(by_seed.items(), key=lambda one: one[0]):
+        ran = {run.planner for run in its if run.config == plant}
+        every = ran >= set(PLANNER_NAMES)
+        for run in its if ran >= COMPARED else ():
+            if every or run.config != plant or run.planner in COMPARED:
+                found[plant, ticks, every][f"{run.config} {run.who}"].append(run)
     return [
-        RunSet(key[1], by_profit(Group(tuple(its)) for its in groups.values()))
-        for key, groups in found.items()
+        RunSet(ticks, by_profit(Group(tuple(its)) for its in _on_every_seed(groups.values())))
+        for (_, ticks, _), groups in found.items()
     ]
+
+
+def _on_every_seed(groups: Iterable[list[Run]]) -> list[list[Run]]:
+    """Without the deciders that ran only some of the set's seeds, as those with no stock may."""
+    groups = list(groups)
+    return [its for its in groups if len(its) == max(map(len, groups))]
 
 
 def _plant(name: str, sets: Sequence[RunSet], paid: Iterable[Run]) -> Plant:
@@ -340,3 +362,8 @@ def _plant(name: str, sets: Sequence[RunSet], paid: Iterable[Run]) -> Plant:
 
 def _config_file(config: str) -> Path:
     return RUNS_DIR.parent / config_path(config)
+
+
+def _trained(plant: str) -> bool:
+    """Whether the plant has a policy here, whose training the report describes."""
+    return _config_file(plant).is_file() and has_policy(load(_config_file(plant)))

@@ -66,8 +66,9 @@ def shown(group: Group) -> list[str]:
 
 def signed(c: Comparison) -> list[str]:
     """The difference in profit and in the fill rate: '+$5,220 (+30.0%)' and '-15.0 points'."""
+    share = "" if c.share is None else f" ({c.share:+.1f}%)"
     return [
-        f"{'+' if c.gap > 0 else ''}{money(c.gap)} ({c.share:+.1f}%)",
+        f"{'+' if c.gap > 0 else ''}{money(c.gap)}{share}",
         f"{c.points:+.1f} points",
     ]
 
@@ -217,7 +218,8 @@ def _conclusion(plant: Plant, name: str) -> str:
             f"over {short.ticks} ticks at {fill_words(a)}, and {profit_words(b)} over {long.ticks} "
             f"at {fill_words(b)}."
         )
-        if not leads and found[0].share - a.share > abs(a.share - b.share):
+        shares = [c.share for c in (found[0], a, b) if c.share is not None]
+        if not leads and len(shares) == 3 and shares[0] - shares[1] > abs(shares[1] - shares[2]):
             text += (
                 f" So the larger lead on {seeds_named(plant.main.seeds)} comes from those seeds "
                 "more than from the length of the runs."

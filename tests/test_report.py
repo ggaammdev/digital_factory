@@ -181,11 +181,26 @@ class ReportTest(unittest.TestCase):
         self.store_planners([1500.0, 3600.0], [900.0, 3000.0], [1000.0, 3100.0], on_time=70.0)
         self.assertNotIn("What it gets for that", self.report())
 
+    def test_runs_that_do_not_fit_are_left_out_and_a_loss_is_told_in_dollars(self):
+        self.store_planners([1500.0, 3600.0], [900.0, 3000.0], [1000.0, 3100.0])
+        self.store(result("small", "planner-first_come", 1, 500.0))
+        self.store(result("small", RULE, 7, 500.0, fill=None))
+        text = self.report()
+        self.assert_all_in(
+            text,
+            "**The RL planner clearly earned more than `family_batch`",
+            "didn't all run: `small__planner-first_come__seed1`.",
+            "Without orders from stock, or without any that fell due: `small__planner-family",
+        )
+        self.store_planners([500.0, 700.0], [100.0, 100.0], [-1000.0, -900.0])
+        self.assertIn("$1,550 more profit a run ($1,550 more: $600 against -$950)", self.report())
+
     def test_a_first_lead_that_other_seeds_and_longer_runs_do_not_bear_out(self):
         rule = [1000.0, 1100.0]
         self.store_planners([2000.0, 2110.0], [1000.0, 1100.0], rule)
-        for seed in (0, 1):  # a planner that the other seeds don't have, so they are a set apart
-            self.store(result("small", "planner-first_come", seed, 500.0))
+        for seed in (0, 1):  # every planner ran these seeds, so they are a set apart
+            for who in ("planner-first_come", "planner-earliest_due"):
+                self.store(result("small", who, seed, 500.0))
         self.store_planners([1010.0, 1080.0], [1000.0, 1100.0], rule, first=2000)
         long = ([9000.0, 9900.0], [9900.0, 9100.0], [8000.0, 8000.0])
         self.store_planners(*long, first=2000, ticks=200)
@@ -286,7 +301,7 @@ class ReportTest(unittest.TestCase):
             f"- Incomplete: `small__{REVIEW}__seed0`.",
             "- Shorter than 50 ticks: `small__planner-earliest_due__seed0__12ticks`.",
             f"- By a stand-in for Claude: `small__{REVIEW}__seed1`.",
-            "- On a seed that the planners compared here didn't all run: `small__planner-first_",
+            "- On seeds that the planners compared here didn't all run: `small__planner-first_",
             f"- In shadow mode, where the planner alone runs the plant: `small__shadow-{OPUS}",
             f"- By Claude on a plant or seed that the planners didn't run: `small__{REVIEW}__s",
             "- On a plant that isn't in `configs/`: `other__planner-rl__seed0`.",
