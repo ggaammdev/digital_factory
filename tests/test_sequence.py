@@ -372,6 +372,14 @@ class TestExplain(PlantTest):
             passed_over,
         )
 
+    def test_an_explanation_never_contradicts_the_queue_it_explains(self):
+        # Not planned yet: the choice would go to J2, but the queue still shows J1 before it.
+        self.assertTrue(self.explain("hand_set", "J1").startswith("J1 is due at tick 20, stands"))
+        for other in ("J1", "J3"):
+            self.act(self.tiny, "hold_job", job=other)
+        alone = self.explain("hand_set", "J2")
+        self.assertIn("No machine had to choose between J2 and another job in this tick.", alone)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -226,13 +226,15 @@ class SequencePlanner(ABC):
         job: str,
     ) -> str:
         """The choice that put the job where it is, or another one ahead of it, made again on
-        the state the plan left; then where the job stands, and the planner's rule."""
+        the state the plan left; then where the job stands, and the planner's rule. A choice that
+        now comes out otherwise than the queues show is left out: moves change what it is made
+        on."""
         if (known := standing(snapshot, settings, job)) is not None:
             return known
         _, made = decide(choices(snapshot, forecast, settings, config), self.choose)
-        machine = next(view.machine for view in snapshot.jobs if view.id == job)
-        why = self._why(made, job, machine)
-        return f"{why} {place_facts(snapshot, forecast, config, job)} {self.rule}"
+        why = self._why(made, job, _places(snapshot))
+        facts = (why, place_facts(snapshot, forecast, config, job), self.rule)
+        return " ".join(fact for fact in facts if fact)
 
     def chosen(self, choice: Choice, index: int) -> str:
         """Why the choice went to the job at `index`, in a sentence."""
@@ -250,21 +252,31 @@ class SequencePlanner(ABC):
             f"{difference(choice, index, other)}"
         )
 
-    def _why(self, made: Iterable[tuple[Choice, int]], job: str, machine: str) -> str:
+    def _why(
+        self,
+        made: Iterable[tuple[Choice, int]],
+        job: str,
+        places: Mapping[str, tuple[str, int]],
+    ) -> str:
         """The sentence on the choice that settled the job's place: the one it won; else the last
-        one it lost, on its own machine if there is one; else that there was none."""
+        one it lost, on its own machine if there is one; else that there was none. Empty when
+        that choice doesn't agree with the `places` the jobs have."""
+        machine, position = places[job]
         lost = None
         for choice, index in made:
             at = next((i for i, slot in enumerate(choice.jobs) if slot_name(slot) == job), None)
             if at == index:
-                return self.chosen(choice, index)
+                return self.chosen(choice, index) if choice.machine == machine else ""
             if at is not None and (
                 lost is None or choice.machine == machine or lost[0].machine != machine
             ):
                 lost = choice, index, at
-        if lost is not None:
-            return self.put_ahead(*lost)
-        return f"{job} wasn't among the jobs to choose from in this tick, so it keeps its place."
+        if lost is None:
+            return f"No machine had to choose between {job} and another job in this tick."
+        choice, index, _ = lost
+        where, ahead = places.get(slot_name(choice.jobs[index]), ("", 0))
+        agrees = where == choice.machine and (where != machine or ahead < position)
+        return self.put_ahead(*lost) if agrees else ""
 
 
 class HandSet(SequencePlanner):
@@ -279,6 +291,15 @@ class HandSet(SequencePlanner):
     def choose(self, choice: Choice) -> int:
         """The first: the candidates come by falling score."""
         return 0
+
+
+def _places(snapshot: Snapshot) -> dict[str, tuple[str, int]]:
+    """Each job's machine, and its position in that machine's queue."""
+    return {
+        job: (machine.name, at)
+        for machine in snapshot.machines
+        for at, job in enumerate(machine.queue)
+    }
 
 
 def difference(choice: Choice, first: int, second: int) -> str:
