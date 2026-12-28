@@ -16,7 +16,7 @@ from digital_factory.plant.interface import Action
 from digital_factory.policies.base import PlannerSettings, plan_and_apply
 from digital_factory.policies.locks import Lock, add_lock
 from digital_factory.policies.loop import ControlLoop
-from digital_factory.policies.registry import DISPATCH_PLANNERS, PLANNER_NAMES, make_planner
+from digital_factory.policies.registry import DISPATCH_PLANNERS, make_planner
 from digital_factory.policies.sequence import (
     CANDIDATES,
     EARLY_REPAIR_HEALTH,
@@ -346,7 +346,7 @@ class TestExplain(PlantTest):
 
     def test_every_planner_says_what_a_person_did_and_what_is_not_there(self):
         self.act(self.tiny, "hold_job", job="J3")
-        for name in PLANNER_NAMES:
+        for name in (*DISPATCH_PLANNERS, "hand_set"):
             locked = self.explain(name, "J1", (Lock("J1", "M01", 0),))
             self.assertTrue(locked.startswith("A person locked J1 on M01"), locked)
             self.assertIn("A person holds J3: M01 skips it", self.explain(name, "J3"))

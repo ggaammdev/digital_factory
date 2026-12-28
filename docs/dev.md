@@ -11,7 +11,13 @@ python3.13 -m venv venv
 venv/bin/pip install -r requirements.txt -r requirements-dev.txt
 ```
 
-- `requirements.txt`: what the app needs (LangGraph, LangChain, Streamlit, Altair, pandas).
+On Linux, install PyTorch's CPU build first: the default build brings gigabytes of GPU libraries that nothing here uses. It satisfies the pin in `requirements.txt`, and CI does the same.
+
+```bash
+venv/bin/pip install --index-url https://download.pytorch.org/whl/cpu "$(grep '^torch==' requirements.txt)"
+```
+
+- `requirements.txt`: what the app needs (LangGraph, LangChain, Streamlit, Altair, pandas), and what a policy is trained and run with (Stable-Baselines3 and its companion sb3-contrib, Gymnasium, PyTorch, NumPy).
 - `requirements-dev.txt`: the checking tools (ruff, import-linter).
 
 Run Python through `venv/bin/python`, so the pinned versions are the ones in use. Running the app needs Claude credentials, as the README describes. The checks and the tests don't.
@@ -24,13 +30,13 @@ CI runs these on every push and pull request to `main` (`.github/workflows/ci.ym
 venv/bin/ruff check .
 venv/bin/ruff format --check .
 PYTHONPATH=. venv/bin/lint-imports
-grep -rnE '^\s*(import random|from random)' digital_factory | grep -vE '^digital_factory/plant/'
+grep -rnE '^\s*(import random|from random)' digital_factory | grep -vE '^digital_factory/(plant|training)/'
 venv/bin/python -m unittest discover -s tests -t .
 ```
 
 - `ruff check` lints, and `ruff format --check` checks formatting. `venv/bin/ruff format .` fixes the formatting.
 - `lint-imports` checks the import rules below.
-- The `grep` must print nothing: only `digital_factory/plant/` may import `random`.
+- The `grep` must print nothing: only `digital_factory/plant/` and `digital_factory/training/` may import `random`.
 - The tests replace Claude with a scripted chat model, so they need no credentials and make no paid calls. CI has no secrets and never calls the Claude API. Keep tests small: a few smoke tests for each change.
 
 The settings for ruff and import-linter are in `pyproject.toml`. It holds tool settings only: the package isn't built or published.
@@ -54,10 +60,18 @@ digital_factory/
   policies/
     base.py                 Planner, Plan and PlannerSettings; planner_tick: one tick of a planner's part
     registry.py             make_planner: a planner by its name; which planner is the default, and which ones Claude can review
+    rl.py                   the RL planner: a policy, trained beforehand, makes the choices of sequence.py
+    rl_network.py           JobPolicy: the policy's network, which scores each job to choose from
+    policy_files.py         where the policies are, whether a plant has one, and whether it fits the code
     loop.py                 ControlLoop: a planner runs a plant without Claude, plans around a person's changes, and runs on autopilot
     planners.py             the dispatch planners first_come, earliest_due and family_batch, and the steps every planner shares
     sequence.py             hand_set, which decides again every tick what each machine makes next, and the choices such a planner makes
     locks.py                Lock: a job a person placed, which every planner schedules the rest around, and the rules for keeping locks
+  training/
+    __main__.py             python -m digital_factory.training: train a policy for a plant
+    train.py                train: PPO, the trials on the choosing seeds, and the policy file
+    env.py                  GroupEnv: a machine group of the emulated plant as a Gymnasium environment
+    person.py               asked_move: a scripted person who moves jobs, which are then locked
   agent/
     control.py              FactoryAgent: the control logic, a LangGraph loop around Claude's review of the schedule
     tools.py                PlantTools: the state feed and write-back path, which enforces the write-back limits
@@ -109,6 +123,7 @@ Data the app and the harness write is git-ignored: `factory.db` and its `factory
 venv/bin/streamlit run app.py                     # the chat UI; DIGITAL_FACTORY_CONFIG picks the plant config
 venv/bin/python -m digital_factory --help         # the command line: --config, --seed, --planner, --autopilot
 venv/bin/python -m digital_factory.evaluation --help   # run, shadow, records, report and budget
+venv/bin/python -m digital_factory.training --help     # train a policy for a plant
 ```
 
 The chat UI and the command line call Claude on every turn, and write the plant's history and the decision log to `factory.db` in the working directory. Every session starts at tick 0 in that file and replaces rows only as it reaches them, so rows of an earlier session stay between its own; the chat UI reads its metrics from a temporary file that holds its session's rows alone (`SessionHistory` in `ui/session.py`). A `factory.db` of an older schema version is renamed to `factory.db.bak-<version>` and a new one started; nothing deletes it. `DIGITAL_FACTORY_MODEL` picks the interactive model (default `claude-opus-5-5`).
@@ -123,14 +138,29 @@ The evaluation harness (`evaluation/harness.py`, through the `run` and `shadow` 
 
 Tests run the harness on the scripted model in temporary folders, so they make no paid calls and never add to the ledger.
 
+## Training and policy files
+
+The RL planner (`policies/rl.py`) plans every tick as `hand_set` does, except that a policy chooses which waiting job a free machine makes next. A policy is a small network trained for one plant with PPO (`MaskablePPO` from sb3-contrib) in the emulated plant. Training is a command of its own, free and offline. When the planner runs, its policy is fixed. No plant has a policy yet, so no planner uses this code.
+
+```bash
+venv/bin/python -m digital_factory.training --config configs/small.toml
+```
+
+- **What it does.** Two starts, one after the other, each on six processes. A step is one choice, and an episode is 100 ticks of one machine group. At the beginning, every 50,000 steps and at the end, the policy as it is runs the whole plant for 100 ticks on the choosing seeds, which training never uses, beside `family_batch`; the command prints the gain, and the best policy of the two starts is written. `training/env.py` explains the reward, and `--help` lists the settings.
+- **Settings that depend on the plant.** A plant with up to 10 machines gets 400,000 steps a start and 40 choosing seeds, a larger one 800,000 and 12. `--steps` and `--choosing-seeds` set others.
+- **Seeds.** The choosing seeds start at 50000. The training's order sets start at 1000000 for `--seed 0` and at 2000000 for `--seed 1`, 80 for each process. Keep any seed you test a policy on out of both. The length is counted in steps, so the same command gives the same policy on the same machine. Another processor may round differently, so no test compares the planner's profit with a stored figure.
+- **The files.** `policies/models/<name>.zip` holds the policy in Stable-Baselines3's format, without the state of the training. `<name>.json` beside it holds the features it was trained on, the settings, the trials, the package versions and the command. `<name>` is the config's `name`, or its optional top-level key `trained_planner`, with which plants that differ only in their limits share a policy. `--out` writes elsewhere.
+- **A policy fits one version of the features.** The planner refuses one that was trained on other features than those in `policies/sequence.py`, and names the command that trains it again.
+- **Only load policy files you trust.** A Stable-Baselines3 file can run code when it is loaded, for example with `MaskablePPO.load`. The app loads only the ones in its own folder, `policies/models/`, and reads nothing but the weights from them. Don't add a policy file from elsewhere: train it.
+
 ## Architecture rules
 
 Seven rules keep the code easy to change, and the large plant cheap and quick to run. CI checks what a tool or a test can check.
 
-1. **Imports go downward only:** `ui` > `evaluation` > `agent` > `policies` > `decision_log` > `plant`, and `plant/` imports none of the others, so the emulated plant can be replaced by a real data feed (import-linter).
-2. **The agent and the planners see only the plant interface:** `agent/` and `policies/` use `plant/interface.py`, `plant/config.py` and `plant/summary.py`, never `plant/emulated.py` or `plant/history.py`, so the same control logic and planners run against any plant (import-linter).
-3. **Claude and LangChain stay in `agent/`:** `anthropic`, `langchain_core`, `langchain_anthropic` and `langgraph` are imported nowhere else, so the plant and the planners run offline and free (import-linter).
-4. **Random numbers come only from `random.Random` instances created in `plant/`:** the module-level functions of `random` are banned everywhere, so every decider faces the same orders (ruff `TID251` and the `grep` above).
+1. **Imports go downward only:** `ui` > `evaluation` > `agent` > `training` > `policies` > `decision_log` > `plant`, and `plant/` imports none of the others, so the emulated plant can be replaced by a real data feed. `agent/` doesn't import `training/` either, so the control logic doesn't depend on it (import-linter).
+2. **The agent and the planners see only the plant interface:** `agent/` and `policies/` use `plant/interface.py`, `plant/config.py` and `plant/summary.py`, never `plant/emulated.py` or `plant/history.py`, so the same control logic and planners run against any plant. `training/` may use the emulated plant (import-linter).
+3. **Claude and LangChain stay in `agent/`, and the learning packages in `training/` and the RL planner:** `anthropic`, `langchain_core`, `langchain_anthropic` and `langgraph` are imported only in `agent/`; `stable_baselines3`, `sb3_contrib`, `gymnasium` and `torch` only in `training/`, `policies/rl.py` and `policies/rl_network.py`, which `policies/registry.py` imports only when an RL planner is asked for. So the plant and the planners run offline and free, and the app starts quickly on the other planners (import-linter and `tests/test_training.py`).
+4. **Random numbers come only from `random.Random` instances created in `plant/` or `training/`, seeded with a string,** and while a policy is trained from Stable-Baselines3 with a fixed seed. Planning draws none. The module-level functions of `random` are banned everywhere, so every decider faces the same orders and a training can be repeated (ruff `TID251` and the `grep` above).
 5. **Functions stay small and honest:** complexity at most 10, at most 6 arguments, no blind or silent `except`, and type hints on public functions; the only deliberate `except Exception` are where `agent/control.py` turns any failure of a turn into an event, each marked `# noqa: BLE001` with a comment, and where `ui/cli.py` ends the command, and `ui/chat.py`'s worker thread keeps the message for the page, on a failure of the planner or the plant (ruff).
 6. **Nothing Claude is sent grows with the number of SKUs:** on `configs/large.toml`, with its 5,000 SKUs, the system instruction and the tool descriptions together stay under 16,000 characters, each tool answer under 6,000 (`agent/answers.py` cuts longer ones and says how to narrow the search), and the summary of the state that the decision log stores under 20,000 (`tests/test_agent.py`, `test_tools.py` and `test_summary.py`).
 7. **A tick's work grows with the orders, jobs and machines in play, never with the square of anything:** three ticks of the large plant, with their history, take under 15 seconds (`tests/test_large_plant.py`).

@@ -16,6 +16,9 @@ carry the names of the file's keys.
   `path` is relative to the config file.
 - `[limits]`, optional: the write-back limits on Claude's changes (see
   `LimitsConfig`).
+- `trained_planner`, optional: the name of the policy file the RL planner uses
+  for this plant (`policies/policy_files.py`), a plain name without a path.
+  Without it, the file is named after the config.
 
 A config file may start with `extends = "<file>"`, a path relative to it: it
 then takes every top-level key of that file, a table or list of tables as a
@@ -28,6 +31,7 @@ file it extends can't extend another.
 
 import math
 import os
+import re
 import tomllib
 from collections.abc import Iterable
 from dataclasses import dataclass, field, fields
@@ -183,6 +187,12 @@ class PlantConfig:
     machines: tuple[MachineConfig, ...]
     families: tuple[FamilyConfig, ...]
     limits: LimitsConfig = field(default_factory=LimitsConfig)  # none by default
+    trained_planner: str | None = None  # see `policy_name`
+
+    @property
+    def policy_name(self) -> str:
+        """The name of the plant's policy file: `trained_planner`, or else the config's name."""
+        return self.trained_planner or self.name
 
     @property
     def sku_count(self) -> int:
@@ -468,7 +478,7 @@ def _check_table(data: Any, where: str) -> None:
 
 
 def _plant(data: dict[str, Any], folder: Path) -> PlantConfig:
-    table = _Table(data, "", _keys(PlantConfig), optional=("limits",))
+    table = _Table(data, "", _keys(PlantConfig), optional=("limits", "trained_planner"))
     groups = tuple(
         GroupConfig(name=_Table(item, where, _keys(GroupConfig)).text("name"))
         for item, where in table.items("groups")
@@ -492,7 +502,21 @@ def _plant(data: dict[str, Any], folder: Path) -> PlantConfig:
         machines=machines,
         families=families,
         limits=_limits(table) if "limits" in table.data else LimitsConfig(),
+        trained_planner=_file_name(table, "trained_planner"),
     )
+
+
+def _file_name(table: _Table, key: str) -> str | None:
+    """An optional key that names a file without its path or ending."""
+    if key not in table.data:
+        return None
+    value = table.text(key)
+    if not re.fullmatch(r"[\w-]+", value):
+        raise ConfigError(
+            f"{table.name(key)!r} must be a plain name of letters, digits, '_' and '-', "
+            f"not {value!r}."
+        )
+    return value
 
 
 def _unique_names(items: Iterable[Any], kind: str) -> set[str]:

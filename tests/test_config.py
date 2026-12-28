@@ -135,6 +135,23 @@ class TestConfigErrors(unittest.TestCase):
         with self.assertRaisesRegex(ConfigError, r"'limits\.allowed_actions' .* 'queue_job'"):
             load(path)
 
+    def test_a_plant_s_policy_is_named_after_it_unless_the_config_names_another(self):
+        path = self.folder / "other.toml"
+        path.write_text('extends = "small.toml"\nname = "other"\n')
+        self.assertEqual(load(path).policy_name, "other")
+
+        path.write_text(path.read_text() + 'trained_planner = "small"\n')
+        self.assertEqual((load(path).name, load(path).policy_name), ("other", "small"))
+        (self.folder / "small.toml").write_text(f'trained_planner = "best"\n{SMALL}')
+        self.assertEqual(load(path).policy_name, "small")
+        path.write_text('extends = "small.toml"\nname = "other"\n')
+        self.assertEqual(load(path).policy_name, "best")
+
+        for wrong in ("../small", "small.zip", ""):
+            path.write_text(f'extends = "small.toml"\ntrained_planner = "{wrong}"\n')
+            with self.assertRaisesRegex(ConfigError, "'trained_planner' must be a"):
+                load(path)
+
 
 if __name__ == "__main__":
     unittest.main()

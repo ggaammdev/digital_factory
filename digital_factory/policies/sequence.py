@@ -237,14 +237,14 @@ class SequencePlanner(ABC):
     def chosen(self, choice: Choice, index: int) -> str:
         """Why the choice went to the job at `index`, in a sentence."""
         return (
-            f"{self.name} chose {_name(choice.jobs[index])} for {choice.machine}, out of "
+            f"{self.name} chose {slot_name(choice.jobs[index])} for {choice.machine}, out of "
             f"{len(choice.jobs)} jobs."
         )
 
     def put_ahead(self, choice: Choice, index: int, other: int) -> str:
         """Why the choice went to the job at `index` and not to the one at `other`, in a
         sentence or two: the facts that differ."""
-        ahead, behind = _name(choice.jobs[index]), _name(choice.jobs[other])
+        ahead, behind = slot_name(choice.jobs[index]), slot_name(choice.jobs[other])
         return (
             f"{self.name} put {ahead} ahead of {behind} on {choice.machine}. "
             f"{difference(choice, index, other)}"
@@ -255,7 +255,7 @@ class SequencePlanner(ABC):
         one it lost, on its own machine if there is one; else that there was none."""
         lost = None
         for choice, index in made:
-            at = next((i for i, slot in enumerate(choice.jobs) if _name(slot) == job), None)
+            at = next((i for i, slot in enumerate(choice.jobs) if slot_name(slot) == job), None)
             if at == index:
                 return self.chosen(choice, index)
             if at is not None and (
@@ -285,7 +285,7 @@ def difference(choice: Choice, first: int, second: int) -> str:
     """The facts in which two candidates of a choice differ, in a sentence: due tick, changeover,
     work, and whether they are for orders or for stock."""
     pairs = list(zip(_facts(choice, first), _facts(choice, second), strict=True))
-    one, other = _name(choice.jobs[first]), _name(choice.jobs[second])
+    one, other = slot_name(choice.jobs[first]), slot_name(choice.jobs[second])
     differ = [pair for pair in pairs if pair[0] != pair[1]]
     if not differ:
         return f"{one} and {other} have the same due tick, changeover, work and purpose."
@@ -304,7 +304,7 @@ def _facts(choice: Choice, index: int) -> tuple[str, ...]:
     )
 
 
-def _name(slot: Slot) -> str:
+def slot_name(slot: Slot) -> str:
     """A job's id, or for one the plan queues, which has none yet, what it is."""
     return slot.job.id if isinstance(slot.job, JobView) else f"a new job of {slot.job.sku}"
 

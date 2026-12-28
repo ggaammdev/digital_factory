@@ -5,8 +5,8 @@ the plant's config, and nothing else. It has no access to the plant, draws no
 random numbers and does no input or output, so the same arguments always give
 the same plan. That is what lets one planner run the plant alone as a
 benchmark, propose the schedule Claude reviews, and drive the plant in
-shadow mode. A learning planner could take its place behind the same
-interface.
+shadow mode. The RL planner (`policies/rl.py`), whose policy is trained
+beforehand, is one more behind the same interface.
 
 `planner_tick` is one tick of a planner's part: it plans, applies the plan and
 records it. The control loop (`policies/loop.py`) does the same with

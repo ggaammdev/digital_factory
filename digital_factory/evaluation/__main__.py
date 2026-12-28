@@ -48,7 +48,6 @@ from digital_factory.plant.config import (
     load,
     plural,
 )
-from digital_factory.plant.orders import OrderError
 from digital_factory.policies.registry import (
     DISPATCH_PLANNERS,
     PLANNER_NAMES,
@@ -363,7 +362,8 @@ def _check_run_args(args: argparse.Namespace) -> None:
         _parser().error("--ticks needs at least 1 tick")
     try:
         RunSpec(args.config, args.seeds[0], args.ticks).check()
-    except OrderError as error:
+        _deciders(args)  # the RL planner needs a policy for the plant
+    except ValueError as error:
         _parser().error(str(error))
 
 

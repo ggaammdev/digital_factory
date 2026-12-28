@@ -10,7 +10,12 @@ from digital_factory.plant.interface import Action
 from digital_factory.policies.base import PlannerSettings, planner_tick
 from digital_factory.policies.locks import Lock
 from digital_factory.policies.loop import MAX_AUTOPILOT_TICKS, ControlLoop
-from digital_factory.policies.registry import DEFAULT_PLANNER, PLANNER_NAMES, make_planner
+from digital_factory.policies.registry import (
+    DEFAULT_PLANNER,
+    PLANNER_NAMES,
+    RL_PLANNER,
+    make_planner,
+)
 from tests.test_planners import one_machine_for_two_families
 from tests.test_plant import ROOT, PlantTest
 
@@ -167,9 +172,8 @@ class TestAutopilot(LoopTest):
 class TestRegistry(PlantTest):
     def test_each_planner_is_found_by_its_name_and_another_name_is_refused(self):
         config = self.plant([]).config
-        self.assertEqual(
-            [make_planner(name, config).name for name in PLANNER_NAMES], [*PLANNER_NAMES]
-        )
+        others = [name for name in PLANNER_NAMES if name != RL_PLANNER]  # see tests.test_training
+        self.assertEqual([make_planner(name, config).name for name in others], others)
         self.assertIn(DEFAULT_PLANNER, PLANNER_NAMES)
         with self.assertRaisesRegex(ValueError, "No planner is named 'best': the planners are"):
             make_planner("best", config)

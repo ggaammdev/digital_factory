@@ -6,6 +6,10 @@ from `make_planner`. Claude's review is offered the
 `DISPATCH_PLANNERS` only: they place a job once and never move it again, so
 a job Claude moves stays there. A planner that decides the order of the
 queues again every tick would undo its moves.
+
+The RL planner needs PyTorch, which is slow to import, and a policy trained for
+the plant. So it is imported and made only when it is asked for;
+`policy_files.has_policy` says whether a plant has a policy, at no cost.
 """
 
 from digital_factory.plant.config import PlantConfig, names
@@ -17,11 +21,13 @@ from digital_factory.policies.sequence import HandSet
 # evaluation report compares.
 DISPATCH_PLANNERS = tuple(PLANNERS)
 
+RL_PLANNER = "rl"
+
 _PLANNERS: dict[str, Planner] = {**PLANNERS, HandSet.name: HandSet()}
 
 # Every planner `make_planner` knows: the dispatch planners, and those that decide the order of
 # the queues again every tick.
-PLANNER_NAMES = tuple(_PLANNERS)
+PLANNER_NAMES = (*_PLANNERS, RL_PLANNER)
 
 # The planner that runs a plant when nobody names one.
 DEFAULT_PLANNER = "family_batch"
@@ -33,7 +39,11 @@ REVIEWED_PLANNER = "family_batch"
 
 def make_planner(name: str, config: PlantConfig) -> Planner:
     """The planner called `name`, for the plant of `config`. Raises ValueError for a name that
-    isn't in `PLANNER_NAMES`."""
+    isn't in `PLANNER_NAMES`, and for the RL planner when the plant has no policy it can use."""
     if name not in PLANNER_NAMES:
         raise ValueError(f"No planner is named {name!r}: the planners are {names(PLANNER_NAMES)}.")
+    if name == RL_PLANNER:
+        from digital_factory.policies.rl import RLPlanner  # it imports PyTorch
+
+        return RLPlanner.trained(config)
     return _PLANNERS[name]

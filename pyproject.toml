@@ -16,16 +16,16 @@ max-args = 6
 "tests/*" = ["ANN", "C901", "PLR0913"]
 
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
-"random.random".msg = "Use a random.Random instance created in plant/."
-"random.randint".msg = "Use a random.Random instance created in plant/."
-"random.uniform".msg = "Use a random.Random instance created in plant/."
-"random.choice".msg = "Use a random.Random instance created in plant/."
-"random.choices".msg = "Use a random.Random instance created in plant/."
-"random.shuffle".msg = "Use a random.Random instance created in plant/."
-"random.sample".msg = "Use a random.Random instance created in plant/."
-"random.gauss".msg = "Use a random.Random instance created in plant/."
-"random.randrange".msg = "Use a random.Random instance created in plant/."
-"random.seed".msg = "Use a random.Random instance created in plant/."
+"random.random".msg = "Use a random.Random instance created in plant/ or training/."
+"random.randint".msg = "Use a random.Random instance created in plant/ or training/."
+"random.uniform".msg = "Use a random.Random instance created in plant/ or training/."
+"random.choice".msg = "Use a random.Random instance created in plant/ or training/."
+"random.choices".msg = "Use a random.Random instance created in plant/ or training/."
+"random.shuffle".msg = "Use a random.Random instance created in plant/ or training/."
+"random.sample".msg = "Use a random.Random instance created in plant/ or training/."
+"random.gauss".msg = "Use a random.Random instance created in plant/ or training/."
+"random.randrange".msg = "Use a random.Random instance created in plant/ or training/."
+"random.seed".msg = "Use a random.Random instance created in plant/ or training/."
 
 [tool.importlinter]
 root_package = "digital_factory"
@@ -38,10 +38,17 @@ layers = [
   "digital_factory.ui",
   "digital_factory.evaluation",
   "digital_factory.agent",
+  "digital_factory.training",
   "digital_factory.policies",
   "digital_factory.decision_log",
   "digital_factory.plant",
 ]
+
+[[tool.importlinter.contracts]]
+name = "The agent doesn't depend on the training"
+type = "forbidden"
+source_modules = ["digital_factory.agent"]
+forbidden_modules = ["digital_factory.training"]
 
 [[tool.importlinter.contracts]]
 name = "The agent and planners see only the plant interface"
@@ -55,6 +62,7 @@ name = "Claude and LangChain only in agent"
 type = "forbidden"
 source_modules = [
   "digital_factory.plant",
+  "digital_factory.training",
   "digital_factory.policies",
   "digital_factory.decision_log",
   "digital_factory.evaluation",
@@ -62,3 +70,25 @@ source_modules = [
 ]
 forbidden_modules = ["anthropic", "langchain_core", "langchain_anthropic", "langgraph"]
 allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "Stable-Baselines3, Gymnasium and PyTorch only in training and the RL planner"
+type = "forbidden"
+source_modules = [
+  "digital_factory.plant",
+  "digital_factory.decision_log",
+  "digital_factory.policies",
+  "digital_factory.agent",
+  "digital_factory.evaluation",
+  "digital_factory.ui",
+]
+forbidden_modules = ["stable_baselines3", "sb3_contrib", "gymnasium", "torch"]
+allow_indirect_imports = true
+ignored_imports = [
+  "digital_factory.policies.rl -> stable_baselines3",
+  "digital_factory.policies.rl -> torch",
+  "digital_factory.policies.rl_network -> gymnasium",
+  "digital_factory.policies.rl_network -> sb3_contrib",
+  "digital_factory.policies.rl_network -> stable_baselines3",
+  "digital_factory.policies.rl_network -> torch",
+]
