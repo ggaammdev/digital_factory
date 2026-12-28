@@ -75,8 +75,10 @@ digital_factory/
     person.py               asked_move: a scripted person who moves jobs, which are then locked
   agent/
     control.py              FactoryAgent: the control logic, a LangGraph loop around Claude's review of the schedule
-    tools.py                PlantTools: the state feed and write-back path, which enforces the write-back limits
+    tools.py                PlantTools: the review's state feed and write-back path, which enforces the write-back limits; ScheduleTools: the part the operator's tools share
     answers.py              the text of the tools' answers, each kept under a size limit
+    operator_tools.py       OperatorTools: Claude's tools as the operator in the chat, on a ControlLoop: lookups, the autopilot, and changes the planner works around
+    operator_answers.py     the text of the answers that only the operator reads
     autopilot.py            closed_loop_tick: one tick of closed-loop control, with the fallback to the planner's schedule
     usage.py                RequestUsage: the tokens of each request to Claude, as the API reports them
     system_instruction.txt  the agent's system prompt; the plant's rules go where it says {rules}
@@ -163,7 +165,7 @@ Seven rules keep the code easy to change, and the large plant cheap and quick to
 3. **Claude and LangChain stay in `agent/`, and the learning packages in `training/` and the RL planner:** `anthropic`, `langchain_core`, `langchain_anthropic` and `langgraph` are imported only in `agent/`; `stable_baselines3`, `sb3_contrib`, `gymnasium` and `torch` only in `training/`, `policies/rl.py` and `policies/rl_network.py`, which `policies/registry.py` imports only when an RL planner is asked for. So the plant and the planners run offline and free, and the app starts quickly on the other planners (import-linter and `tests/test_training.py`).
 4. **Random numbers come only from `random.Random` instances created in `plant/` or `training/`, seeded with a string,** and while a policy is trained from Stable-Baselines3 with a fixed seed. Planning draws none. The module-level functions of `random` are banned everywhere, so every decider faces the same orders and a training can be repeated (ruff `TID251` and the `grep` above).
 5. **Functions stay small and honest:** complexity at most 10, at most 6 arguments, no blind or silent `except`, and type hints on public functions; the only deliberate `except Exception` are where `agent/control.py` turns any failure of a turn into an event, each marked `# noqa: BLE001` with a comment, and where `ui/cli.py` ends the command, and `ui/chat.py`'s worker thread keeps the message for the page, on a failure of the planner or the plant (ruff).
-6. **Nothing Claude is sent grows with the number of SKUs:** on `configs/large.toml`, with its 5,000 SKUs, the system instruction and the tool descriptions together stay under 16,000 characters, each tool answer under 6,000 (`agent/answers.py` cuts longer ones and says how to narrow the search), and the summary of the state that the decision log stores under 20,000 (`tests/test_agent.py`, `test_tools.py` and `test_summary.py`).
+6. **Nothing Claude is sent grows with the number of SKUs:** on `configs/large.toml`, with its 5,000 SKUs, the system instruction and the tool descriptions together stay under 16,000 characters, each tool answer under 6,000 (`agent/answers.py` cuts longer ones and says how to narrow the search), and the summary of the state that the decision log stores under 20,000 (`tests/test_agent.py`, `test_tools.py`, `test_operator_tools.py` and `test_summary.py`).
 7. **A tick's work grows with the orders, jobs and machines in play, never with the square of anything:** three ticks of the large plant, with their history, take under 15 seconds (`tests/test_large_plant.py`).
 
 `tests/` is exempt from rule 5's size and type-hint checks, and tests may import anything, including `plant/emulated.py` and LangChain.

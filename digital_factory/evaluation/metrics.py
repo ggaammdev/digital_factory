@@ -305,7 +305,9 @@ def _ratio(part: float, whole: float, scale: float = 1) -> float | None:
 
 
 def _decisions(conn: sqlite3.Connection, params: Mapping[str, Any]) -> tuple[int, dict[str, int]]:
-    """The actions the plant refused, and Claude's changes by kind (none if there is no log)."""
+    """The actions the plant refused, and Claude's changes by kind (none if there is no log).
+    What else it did as the operator, dropping a lock or setting the autopilot, is no change to
+    the schedule and isn't counted."""
     changes = dict.fromkeys(CHANGE_KINDS, 0)
     has_log = conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'decisions'"
@@ -313,8 +315,8 @@ def _decisions(conn: sqlite3.Connection, params: Mapping[str, Any]) -> tuple[int
     if not has_log:
         return 0, changes
     refused = conn.execute(REFUSED_QUERY, params).fetchone()[0]
-    changes.update(conn.execute(CHANGES_QUERY, params).fetchall())
-    return refused, changes
+    made = dict(conn.execute(CHANGES_QUERY, params).fetchall())
+    return refused, {kind: made.get(kind, 0) for kind in changes}
 
 
 @contextmanager

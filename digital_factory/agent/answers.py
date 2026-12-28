@@ -1,8 +1,9 @@
 """The text of the tools' answers: what Claude reads of the plant, and what its changes did.
 
 `agent/tools.py` calls the functions here with the plant's `State`, and each
-writes a short plain text for the model. None of the answers grows with the
-number of SKUs:
+writes a short plain text for the model. `agent/operator_answers.py` has the
+texts that only the operator in the chat reads. None of the answers grows with
+the number of SKUs:
 
 - every list is cut (`cut`) at `OVERVIEW_ROWS` in the overview and
   `LOOKUP_ROWS` in a lookup, and then says how many more there are and how to
@@ -32,6 +33,8 @@ What the answers say, beyond the plant's own numbers:
   no finish: the answers give what each tick without stock loses.
 - A position counts the jobs waiting in a machine's queue after the running
   one, held jobs included, as `move_job` does: 0 is next to start.
+- A job a person placed (`policies/locks.py`) is marked as locked wherever its
+  place is given. During Claude's review no job is.
 - What a change does (`job_effect`, `repair_effect`, `cover_effect`) is read
   from the plant's state before and after it. The losses are compared over the
   orders and SKUs with an expected finish in both, so a hold doesn't look like
@@ -59,6 +62,7 @@ from digital_factory.plant.config import (
 from digital_factory.plant.interface import JobView, MachineView, OrderView, Snapshot
 from digital_factory.plant.summary import is_at_risk, is_late, queued_ticks, summarize
 from digital_factory.policies.base import Forecast, Plan, PlannerSettings
+from digital_factory.policies.locks import Lock
 from digital_factory.policies.planners import (
     MIN_STOCK_TARGET,
     jobs_for_stock,
@@ -172,6 +176,11 @@ class State:
     @cached_property
     def orders(self) -> dict[str, OrderView]:
         return {order.id: order for order in self.snapshot.orders}
+
+    @cached_property
+    def locks(self) -> dict[str, Lock]:
+        """The locks a person set, by job."""
+        return {lock.job: lock for lock in self.settings.locks}
 
     @cached_property
     def urgent_first(self) -> list[OrderView]:
@@ -288,9 +297,15 @@ class State:
     def place(self, job: JobView) -> str:
         """Where a job is: its machine and its position in the queue."""
         position = self.positions[job.id]
-        if position is None:
-            return f"{job.machine} running"
-        return f"{job.machine} pos {position}{' held' if job.state == 'held' else ''}"
+        where = "running" if position is None else f"pos {position}"
+        return f"{job.machine} {where}{self.marks(job)}"
+
+    def marks(self, job: JobView) -> str:
+        """What a person did to a job, to follow its place: ' held', ' locked', ' held and
+        locked' or ''."""
+        marks = (("held", job.state == "held"), ("locked", job.id in self.locks))
+        found = " and ".join(mark for mark, yes in marks if yes)
+        return f" {found}" if found else ""
 
 
 def _finish(job: JobView) -> float:
@@ -345,14 +360,17 @@ def _order_row(state: State, order: OrderView, new: frozenset[str] = frozenset()
 
 def _job_details(state: State, job: JobView) -> list[str]:
     """What a job makes, for which orders or stock, when it is due and expected to finish."""
+    return job_facts(state, job) + _prospects(state, job)
+
+
+def job_facts(state: State, job: JobView) -> list[str]:
+    """What a job makes, for which orders and by when, or for stock."""
     parts = [f"{job.sku} x{job.qty}"]
     if job.orders:
-        parts += [_orders_of(job), f"due {job.due_at}"]
-    elif job.family in state.demand:
-        parts.append(_stock_left(state, job.sku))
-    else:
-        parts.append("for stock")
-    return parts + _prospects(state, job)
+        return [*parts, _orders_of(job), f"due {job.due_at}"]
+    if job.family in state.demand:
+        return [*parts, _stock_left(state, job.sku)]
+    return [*parts, "for stock"]
 
 
 def _prospects(state: State, job: JobView) -> list[str]:
@@ -379,7 +397,7 @@ def _stock_left(state: State, sku: str) -> str:
     return f"for stock ({left} left{lasts})"
 
 
-def _job_row(state: State, job: JobView) -> str:
+def job_row(state: State, job: JobView) -> str:
     """A job's line in a list of jobs of several machines."""
     return ", ".join([f"{job.id} {state.place(job)}", *_job_details(state, job)])
 
@@ -387,9 +405,10 @@ def _job_row(state: State, job: JobView) -> str:
 # --- get_overview ---
 
 
-def overview_text(state: State, plan: Plan | None, rows: int) -> str:
+def overview_text(state: State, plan: Plan | None, rows: int, more: Sequence[str] = ()) -> str:
+    """The overview, with the lines `more` after the totals."""
     summary = summarize(state.snapshot, state.forecast, state.config)
-    lines = _totals(state, summary["totals"])
+    lines = [*_totals(state, summary["totals"]), *more]
     lines += ["", "Machine groups (for each machine: ticks of queued work, health):"]
     lines += _group_lines(state, summary["groups"])
     lines += ["", f"The planner this tick: {_planned(state, plan)}"]
@@ -570,7 +589,7 @@ def _broken_rows(state: State, machines: Iterable[MachineView]) -> list[str]:
 def _held_row(state: State, job: JobView) -> str:
     """A held job's line, with what its orders are worth."""
     worth = f", worth {_whole_dollars(_job_worth(state, job))}" if job.orders else ""
-    return f"{_job_row(state, job)}{worth}"
+    return f"{job_row(state, job)}{worth}"
 
 
 def _stock_rows(state: State) -> list[str]:
@@ -583,7 +602,7 @@ def _stock_rows(state: State) -> list[str]:
     return [
         f"{family} ({state.config.family(family).group}): "
         f"{_shortage_losses(state.shortages[family])}; "
-        f"worst {_job_row(state, state.shortages[family][0].job)}"
+        f"worst {job_row(state, state.shortages[family][0].job)}"
         for family in sorted(state.shortages, key=lambda family: -loses(family))
     ]
 
@@ -618,6 +637,7 @@ class Search:
     family: str | None
     sku: str | None
     machine: str | None
+    order: str | None = None  # one order's id, which only the operator can ask for
 
     def problem(self, config: PlantConfig) -> str | None:
         """What is wrong with the search, in words, or None."""
@@ -638,11 +658,17 @@ class Search:
             and (not self.family or order.family == self.family)
             and (not self.sku or order.sku == self.sku)
             and (not self.machine or (job is not None and job.machine == self.machine))
+            and (not self.order or order.id == self.order)
         )
 
     def words(self) -> str:
         """The search in words: 'status late, family F001'."""
-        filters = (("family", self.family), ("SKU", self.sku), ("machine", self.machine))
+        filters = (
+            ("family", self.family),
+            ("SKU", self.sku),
+            ("machine", self.machine),
+            ("order", self.order),
+        )
         return ", ".join([f"status {self.status}", *(f"{k} {v}" for k, v in filters if v)])
 
     def narrower(self) -> str:
@@ -681,13 +707,15 @@ def orders_text(state: State, search: Search, rows: int) -> str:
 
 
 def _why_none(config: PlantConfig, search: Search) -> str:
-    """Why no order can match a search in a stock family; '' for another."""
+    """Why no order matches a search in a stock family, or for one order; '' for another."""
     name = config.family_of(search.sku).name if search.sku else search.family
     if name and config.family(name).kind == "stock":
         return (
             f" {name} is made to stock: its orders are filled from stock when they arrive, so "
             f"none stays open. get_family shows its stock."
         )
+    if search.order:
+        return " An order that shipped or was cancelled isn't open any more."
     return ""
 
 
@@ -754,8 +782,8 @@ def _queue_rows(state: State, view: MachineView) -> list[str]:
         if position is None:
             place = "paused" if view.broken else "running"
         else:
-            place = f"pos {position}{' held' if job.state == 'held' else ''}"
-        parts = [f"{place}: {job.id}", *_job_details(state, job)]
+            place = f"pos {position}"
+        parts = [f"{place}{state.marks(job)}: {job.id}", *_job_details(state, job)]
         if job.id in state.changeovers:
             parts.append("changeover")
         rows.append(", ".join(parts))
@@ -784,7 +812,7 @@ def family_text(state: State, name: str, rows: int) -> str:
         return "\n".join([*lines, "No job in the queues."])
     lines.append(f"Its jobs: {len(jobs)}, by expected finish:")
     narrow = "they finish later; get_machine shows a machine's whole queue."
-    return "\n".join(lines + cut([_job_row(state, job) for job in jobs], rows, narrow))
+    return "\n".join(lines + cut([job_row(state, job) for job in jobs], rows, narrow))
 
 
 def _open(state: State, family: FamilyConfig) -> list[str]:
@@ -805,7 +833,7 @@ def _cover_lines(state: State, family: FamilyConfig) -> list[str]:
     return [
         f"Cover: {plural(cover, 'tick')} of expected demand (the plant's own setting is "
         f"{family.stock_cover}). When a SKU's stock and jobs fall below that, the planner "
-        f"queues a job for it. {_stocked(state, family)} {_lot(state, family)}",
+        f"queues a job for it. {stocked(state, family)} {_lot(state, family)}",
         f"Below cover now: {_short_now(state, family)}. Its orders are filled from stock when "
         "they arrive and what is missing is lost, so none stays open.",
     ]
@@ -813,15 +841,29 @@ def _cover_lines(state: State, family: FamilyConfig) -> list[str]:
 
 def _short_now(state: State, family: FamilyConfig) -> str:
     """How many of a stock family's SKUs are below cover, those with no job yet included, as
-    after a cover is raised: one pass over the family's SKUs."""
-    in_jobs = {job.sku for job in state.snapshot.jobs}
-    short = [sku for sku in state.config.skus(family.name) if state.is_short(sku)]
+    after a cover is raised."""
+    short = short_skus(state, family)
     counts = _short_counts(len(short), sum(sku not in state.snapshot.stock for sku in short))
-    waiting = sum(sku not in in_jobs for sku in short)
+    waiting = without_job(state, short)
+    if waiting and state.locks:
+        left = "too little cash is left after the locked jobs' materials"
+        return f"{counts}, {waiting} with no job ({left})"
     return f"{counts}, {waiting} with no job until the next plan" if waiting else counts
 
 
-def _stocked(state: State, family: FamilyConfig) -> str:
+def short_skus(state: State, family: FamilyConfig) -> list[str]:
+    """A stock family's SKUs below cover: one pass over its SKUs."""
+    return [sku for sku in state.config.skus(family.name) if state.is_short(sku)]
+
+
+def without_job(state: State, short: Iterable[str]) -> int:
+    """How many of a family's SKUs below cover have no job. While jobs are locked, the planner
+    leaves out the jobs for stock that the cash left after their materials doesn't cover."""
+    in_jobs = {job.sku for job in state.snapshot.jobs}
+    return sum(sku not in in_jobs for sku in short)
+
+
+def stocked(state: State, family: FamilyConfig) -> str:
     """How many of a stock family's SKUs the planner stocks at the cover in force, from what
     cover on it stocks the others, and the sales lost until then."""
     cover, more, lost = state.cover(family.name), [], 0.0
@@ -832,7 +874,7 @@ def _stocked(state: State, family: FamilyConfig) -> str:
             more.append(f"; {count} more from a cover of about {plural(needed, 'tick')}{above}")
             lost += count * expected
     text = (
-        f"At this cover it stocks {_skus_stocked(state, family)} of the "
+        f"At this cover it stocks {skus_stocked(state, family)} of the "
         f"{plural(family.skus, 'SKU')}, the best sellers first{''.join(more)}."
     )
     if not more:
@@ -871,7 +913,7 @@ def _rate(units: float) -> str:
     return plural(float(f"{units:.2g}") if units < 1 else round(units, 1), "unit")
 
 
-def _skus_stocked(state: State, family: FamilyConfig) -> int:
+def skus_stocked(state: State, family: FamilyConfig) -> int:
     """How many of a stock family's SKUs have a cover target worth a job for stock."""
     cover = state.cover(family.name)
     return sum(
@@ -899,7 +941,7 @@ def job_effect(before: State, after: State, name: str) -> str:
     before, what a hold keeps waiting, and how the changeovers and losses changed."""
     was, now = before.jobs[name], after.jobs[name]
     lines = [
-        f"{_job_row(after, now)}. Before: "
+        f"{job_row(after, now)}. Before: "
         f"{', '.join([before.place(was), *_prospects(before, was)])}."
     ]
     if now.expected_finish is not None and after.machine(now.machine).broken:
@@ -1007,7 +1049,7 @@ def _difference(change: float) -> str:
 def repair_effect(before: State, after: State, name: str) -> str:
     """What a repair did: the machine as it was, the jobs that go on, and the cash left."""
     config, was = named(before.config.machines, name), before.machine(name)
-    jobs = plural(len(before.queues[name]), "job")
+    jobs = plural(len(after.queues[name]), "job")
     if was.broken:
         state = f"It was broken; the finishes shown counted it as repaired. Its queue: {jobs}"
     else:
@@ -1020,8 +1062,8 @@ def cover_effect(before: State, after: State, name: str) -> str:
     the jobs it would queue for them if it planned now."""
     family = after.config.family(name)
     lines = [
-        f"{_stocked(after, family)} At the cover before, it stocked "
-        f"{_skus_stocked(before, family)}. "
+        f"{stocked(after, family)} At the cover before, it stocked "
+        f"{skus_stocked(before, family)}. "
         f"{_lot(after, family)}",
         "It takes effect in the planner's next plan, at the next tick. With the stock and jobs "
         f"there are now, that plan would queue {_stock_plan(after, family)}.",

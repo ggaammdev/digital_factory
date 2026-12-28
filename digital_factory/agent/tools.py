@@ -1,4 +1,5 @@
-"""The tools Claude is given: reads of the plant, and the changes it may make to the schedule.
+"""The tools Claude is given in a review: reads of the plant, and the changes it may make to the
+schedule.
 
 `PlantTools` is Claude's only access to the plant, through the `Plant`
 interface:
@@ -13,9 +14,14 @@ interface:
 A plant whose config has write-back limits has its changes checked against
 them first (`WriteBackLimits`). The answers are short plain text written for
 the model, by `agent/answers.py`, and none grows with the number of SKUs.
+
+`ScheduleTools` is the part that the operator's tools in the chat
+(`agent/operator_tools.py`) share: the lookups, the five changes and the record
+of both.
 """
 
-from collections.abc import Callable
+from abc import ABC, abstractmethod
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -54,7 +60,8 @@ NOT_PLANNED = Plan((), "nothing yet. It schedules the tick when the tick's turn 
 
 @dataclass
 class TurnActivity:
-    """What Claude saw and did in one turn, for the decision log.
+    """What Claude saw and did in one turn, or as the operator in all its turns at one tick, for
+    the decision log.
 
     `snapshot` is the plant's state when the turn began, after the planner's
     actions, and `state` its summary (`plant/summary.py`). `plan` is what the
@@ -68,6 +75,12 @@ class TurnActivity:
     plan: Plan | None = None
     reads: list[str] = field(default_factory=list)
     actions: list[dict[str, Any]] = field(default_factory=list)
+
+    @classmethod
+    def on(cls, plant: Plant, plan: Plan | None = None) -> "TurnActivity":
+        """The activity of a turn that begins on the plant's state now."""
+        snapshot = plant.snapshot()
+        return cls(snapshot, summarize(snapshot, plant.forecast(), plant.config), plan)
 
 
 class WriteBackLimits:
@@ -121,60 +134,41 @@ class WriteBackLimits:
         return machine.repair_cost if machine else 0.0
 
 
-class PlantTools:
-    """The tools Claude is given: its only access to the plant, through the `Plant` interface.
+class ScheduleTools(ABC):
+    """The tools that a review and the operator share: the lookups, the five changes to the
+    schedule, and the record of both.
 
-    `get_overview`, `find_orders`, `get_machine` and `get_family` read the
-    plant as it is when called, so they show the changes made earlier in the
-    turn. `move_job`, `hold_job`, `release_job` and `repair_machine` send the
-    plant an `Action`; `set_stock_cover` replaces `settings`. Each answers with
-    what the plant says and, when it accepted, what the change did. `log_issue`
-    changes nothing. `status_text` isn't a tool: it is the overview for a person.
+    `find_orders`, `get_machine` and `get_family` read the plant as it is when
+    called, so they show the changes made earlier in the turn. A change is
+    checked against the config's write-back limits (`limits`), then made, and
+    recorded in `turn` whether it was accepted or refused. It answers with what
+    the plant says and, when it was accepted, with what it did.
 
-    `descriptions` holds the description Claude reads for each tool
-    (`tool_descriptions`), each method's docstring describes its arguments to
-    Claude, and `functions` gives the methods by tool name.
+    `descriptions` holds the description Claude reads for each tool, and each
+    method's docstring describes its arguments to Claude.
 
-    `settings` are the planner's settings in force: plan the next tick with
-    them. On a plant that doesn't apply actions (shadow mode) a changed cover
-    lasts for the turn only, as the other changes do: `begin_turn` goes back to
-    the settings given here.
-
-    `limits` holds the config's write-back limits, checked before a change
-    reaches the plant or the settings. `turn` collects what the current turn
-    read and did, for the decision log; `begin_turn` starts a new one.
+    A subclass gives the planner's `settings` in force, the `turn`, the text on
+    what each change did (`effects`), and how one is made (`_send`, `_use_cover`).
     """
 
-    def __init__(self, plant: Plant, settings: PlannerSettings) -> None:
+    settings: PlannerSettings
+    turn: TurnActivity
+    # Kind of change -> what it did, in words, from the states before and after it and the name
+    # of the job, machine or family it was made to.
+    effects: Mapping[str, Callable[[State, State, str], str]]
+
+    def __init__(self, plant: Plant, descriptions: Mapping[str, str]) -> None:
         self.plant = plant
-        self.settings = self._given = settings
-        self.descriptions = tool_descriptions(plant.config)
+        self.descriptions = descriptions
         self.limits = WriteBackLimits(plant.config)
-        self.begin_turn()
 
-    def begin_turn(self, plan: Plan | None = None) -> None:
-        """Start collecting a new turn from the plant's state now, after the planner carried
-        out its `plan` for the tick."""
-        if not self.plant.applies_actions:
-            self.settings = self._given
-        snapshot = self.plant.snapshot()
-        state = summarize(snapshot, self.plant.forecast(), self.plant.config)
-        self.turn = TurnActivity(snapshot, state, plan)
+    @abstractmethod
+    def _send(self, action: Action) -> ActionResult:
+        """Have the plant perform an action."""
 
-    def functions(self) -> dict[str, Callable[..., str]]:
-        """The tool functions Claude is given, by tool name, in order."""
-        return {
-            "get_overview": self.get_overview,
-            "find_orders": self.find_orders,
-            "get_machine": self.get_machine,
-            "get_family": self.get_family,
-            "move_job": self.move_job,
-            "hold_job": self.hold_job,
-            "release_job": self.release_job,
-            "repair_machine": self.repair_machine,
-            "set_stock_cover": self.set_stock_cover,
-            "log_issue": self.log_issue,
-        }
+    @abstractmethod
+    def _use_cover(self, family: str, ticks: int) -> None:
+        """Put a new stock cover of a family into the planner's settings."""
 
     def _state(self) -> State:
         """The plant's state now, to write an answer from."""
@@ -198,21 +192,6 @@ class PlantTools:
         state = self._state()
         return fitted(lambda most: write(state, most), rows)
 
-    def get_overview(self) -> str:
-        """The plant's state in short, and what needs attention."""
-        plan = self.turn.plan
-        return self._read(
-            "get_overview", lambda state, rows: overview_text(state, plan, rows), OVERVIEW_ROWS
-        )
-
-    def status_text(self) -> str:
-        """The overview for a person, at any time. It isn't one of Claude's reads, and it changes
-        nothing, so the turn in progress or to come is as if nobody had asked."""
-        state = self._state()
-        planned = self.turn.plan if self.turn.snapshot.tick == state.snapshot.tick else None
-        plan = planned or NOT_PLANNED
-        return fitted(lambda rows: overview_text(state, plan, rows), OVERVIEW_ROWS)
-
     def find_orders(
         self,
         status: str | None = None,
@@ -229,8 +208,12 @@ class PlantTools:
             sku: Only orders of this SKU, such as F001-002.
             machine: Only orders whose job is in this machine's queue, such as M01.
         """
+        return self._find(status, family, sku, machine)
+
+    def _find(self, status: str | None, *given: str | None) -> str:
+        """What `find_orders` answers to a status and the names in a `Search`, in its order."""
         words = (status or "open").strip().lower().replace(" ", "_")  # "At risk" as at_risk
-        search = Search(words, *(name and self._name(name) for name in (family, sku, machine)))
+        search = Search(words, *(name and self._name(name) for name in given))
         return self._read(
             "find_orders", lambda state, rows: orders_text(state, search, rows), LOOKUP_ROWS
         )
@@ -266,30 +249,30 @@ class PlantTools:
         """How an answer that doesn't come from the plant starts: as the plant's own do."""
         return "" if self.plant.applies_actions else SHADOW_PREFIX
 
-    def _act(self, kind: str, effect: Callable[[State, State], str], **args: Any) -> str:
-        """Send the plant an action, and answer as `_change` does."""
-        return self._change(Action(kind, args), self.plant.apply, effect)
+    def _record(self, change: Action, result: ActionResult) -> None:
+        """Note in the turn a change and what became of it, accepted or refused."""
+        self.turn.actions.append(action_entry(change, result, self.plant.applies_actions))
 
-    def _change(
-        self,
-        change: Action,
-        perform: Callable[[Action], ActionResult],
-        effect: Callable[[State, State], str],
-    ) -> str:
-        """Make a change with `perform`, unless it would pass a write-back limit, and record it
-        in the turn, accepted or refused.
+    def _change(self, change: Action, name: str) -> str:
+        """Make a change, unless it would pass a write-back limit, and record it. `name` is that
+        of the job, machine or family it is made to.
 
         The answer is the message of who took or refused it and, for an accepted
-        change, what `effect` says of the states before and after it.
+        change, what `effects` say of the states before and after it.
         """
         before = self._state()
         refusal = self.limits.refusal(change, before.snapshot.tick)
-        result = ActionResult(False, self._prefix + refusal) if refusal else perform(change)
-        self.turn.actions.append(action_entry(change, result, self.plant.applies_actions))
+        if refusal is not None:
+            result = ActionResult(False, self._prefix + refusal)
+        elif change.kind == "set_stock_cover":  # a setting of the planner's: no plant sees it
+            result = self._set_cover(change)
+        else:
+            result = self._send(change)
+        self._record(change, result)
         if not result.ok:
             return capped(result.message)
         self.limits.count(change)
-        return capped(f"{result.message}\n{effect(before, self._state())}")
+        return capped(f"{result.message}\n{self.effects[change.kind](before, self._state(), name)}")
 
     def move_job(self, job: str, machine: str, position: int) -> str:
         """
@@ -301,13 +284,8 @@ class PlantTools:
             position: Its place among the jobs waiting there. 0 is next after the running job.
         """
         name = self._name(job)
-        return self._act(
-            "move_job",
-            lambda before, after: job_effect(before, after, name),
-            job=name,
-            machine=self._name(machine),
-            position=position,
-        )
+        args = {"job": name, "machine": self._name(machine), "position": position}
+        return self._change(Action("move_job", args), name)
 
     def hold_job(self, job: str) -> str:
         """
@@ -317,9 +295,7 @@ class PlantTools:
             job: The job's id, such as J12.
         """
         name = self._name(job)
-        return self._act(
-            "hold_job", lambda before, after: job_effect(before, after, name), job=name
-        )
+        return self._change(Action("hold_job", {"job": name}), name)
 
     def release_job(self, job: str) -> str:
         """
@@ -329,9 +305,7 @@ class PlantTools:
             job: The job's id, such as J12.
         """
         name = self._name(job)
-        return self._act(
-            "release_job", lambda before, after: job_effect(before, after, name), job=name
-        )
+        return self._change(Action("release_job", {"job": name}), name)
 
     def repair_machine(self, machine: str) -> str:
         """
@@ -341,9 +315,7 @@ class PlantTools:
             machine: The machine's name, such as M01.
         """
         name = self._name(machine)
-        return self._act(
-            "repair_machine", lambda before, after: repair_effect(before, after, name), machine=name
-        )
+        return self._change(Action("repair_machine", {"machine": name}), name)
 
     def set_stock_cover(self, family: str, ticks: int) -> str:
         """
@@ -353,12 +325,8 @@ class PlantTools:
             family: The family's name, such as F002.
             ticks: Ticks of expected demand to keep in stock, a whole number from 0 to 48.
         """
-        # Recorded like the plant's actions, but `_set_cover` takes it: the plant never sees it.
         name = self._name(family)
-        change = Action("set_stock_cover", {"family": name, "ticks": ticks})
-        return self._change(
-            change, self._set_cover, lambda before, after: cover_effect(before, after, name)
-        )
+        return self._change(Action("set_stock_cover", {"family": name, "ticks": ticks}), name)
 
     def _set_cover(self, change: Action) -> ActionResult:
         """Change the planner's settings, or refuse to and say why: what the plant's `apply` is
@@ -367,9 +335,8 @@ class PlantTools:
         problem = self._cover_problem(family, ticks)
         if problem is not None:
             return ActionResult(False, self._prefix + problem)
-        covers = self.settings.stock_cover
-        was = covers.get(family, 0)
-        self.settings = replace(self.settings, stock_cover={**covers, family: ticks})
+        was = self.settings.stock_cover.get(family, 0)
+        self._use_cover(family, ticks)
         return ActionResult(
             True,
             f"{self._prefix}Stock cover of {family} set to {plural(ticks, 'tick')}; it was {was}.",
@@ -400,16 +367,94 @@ class PlantTools:
         return self.plant.log_issue(category, description)
 
 
+class PlantTools(ScheduleTools):
+    """The tools Claude is given in a review: its only access to the plant, through the `Plant`
+    interface.
+
+    To the lookups and changes it shares (`ScheduleTools`) it adds
+    `get_overview`. `move_job`, `hold_job`, `release_job` and `repair_machine`
+    send the plant an `Action`; `set_stock_cover` replaces `settings`.
+    `log_issue` changes nothing. `functions` gives the methods by tool name.
+    `status_text` isn't a tool: it is the overview for a person.
+
+    `settings` are the planner's settings in force: plan the next tick with
+    them. On a plant that doesn't apply actions (shadow mode) a changed cover
+    lasts for the turn only, as the other changes do: `begin_turn` goes back to
+    the settings given here.
+
+    `turn` collects what the current turn read and did, for the decision log;
+    `begin_turn` starts a new one.
+    """
+
+    effects = {
+        "move_job": job_effect,
+        "hold_job": job_effect,
+        "release_job": job_effect,
+        "repair_machine": repair_effect,
+        "set_stock_cover": cover_effect,
+    }
+
+    def __init__(self, plant: Plant, settings: PlannerSettings) -> None:
+        super().__init__(plant, tool_descriptions(plant.config))
+        self.settings = self._given = settings
+        self.begin_turn()
+
+    def begin_turn(self, plan: Plan | None = None) -> None:
+        """Start collecting a new turn from the plant's state now, after the planner carried
+        out its `plan` for the tick."""
+        if not self.plant.applies_actions:
+            self.settings = self._given
+        self.turn = TurnActivity.on(self.plant, plan)
+
+    def functions(self) -> dict[str, Callable[..., str]]:
+        """The tool functions Claude is given, by tool name, in order."""
+        return {
+            "get_overview": self.get_overview,
+            "find_orders": self.find_orders,
+            "get_machine": self.get_machine,
+            "get_family": self.get_family,
+            "move_job": self.move_job,
+            "hold_job": self.hold_job,
+            "release_job": self.release_job,
+            "repair_machine": self.repair_machine,
+            "set_stock_cover": self.set_stock_cover,
+            "log_issue": self.log_issue,
+        }
+
+    def get_overview(self) -> str:
+        """The plant's state in short, and what needs attention."""
+        plan = self.turn.plan
+        return self._read(
+            "get_overview", lambda state, rows: overview_text(state, plan, rows), OVERVIEW_ROWS
+        )
+
+    def status_text(self) -> str:
+        """The overview for a person, at any time. It isn't one of Claude's reads, and it changes
+        nothing, so the turn in progress or to come is as if nobody had asked."""
+        state = self._state()
+        planned = self.turn.plan if self.turn.snapshot.tick == state.snapshot.tick else None
+        plan = planned or NOT_PLANNED
+        return fitted(lambda rows: overview_text(state, plan, rows), OVERVIEW_ROWS)
+
+    def _send(self, action: Action) -> ActionResult:
+        return self.plant.apply(action)
+
+    def _use_cover(self, family: str, ticks: int) -> None:
+        cover = {**self.settings.stock_cover, family: ticks}
+        self.settings = replace(self.settings, stock_cover=cover)
+
+
 def tool_descriptions(config: PlantConfig) -> dict[str, str]:
     """The description Claude reads for each tool, by name.
 
     They give the plant's totals and its machine groups, and never list its
     families or SKUs, so they are as long for a large catalog as for a small one.
     """
-    return _read_descriptions(config) | _change_descriptions()
+    return read_descriptions(config) | _change_descriptions()
 
 
-def _read_descriptions(config: PlantConfig) -> dict[str, str]:
+def read_descriptions(config: PlantConfig) -> dict[str, str]:
+    """The descriptions of the read tools that a review and the operator share."""
     plant = (
         f"{plural(len(config.machines), 'machine')} in "
         f"{plural(len(config.groups), 'machine group')} "

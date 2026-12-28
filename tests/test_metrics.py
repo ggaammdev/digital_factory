@@ -16,7 +16,7 @@ from digital_factory.evaluation.runner import run_planner
 from digital_factory.plant.config import BreakdownConfig, load
 from digital_factory.plant.emulated import EmulatedPlant
 from digital_factory.plant.history import History
-from digital_factory.plant.interface import Action
+from digital_factory.plant.interface import Action, ActionResult
 from digital_factory.plant.orders import csv_text
 from digital_factory.policies.registry import make_planner
 from tests.test_plant import LAST_ROW, tiny_config, with_family, with_machine
@@ -82,6 +82,8 @@ class TestHandCalculatedRun(unittest.TestCase):
             act(plant, "hold_job", job="J4"),
             act(plant, "release_job", job="J4"),
             act(plant, "move_job", job="J99", machine="M02", position=0),  # refused
+            # The operator's own: no change to the schedule, so not among `claude_changes`.
+            action_entry(Action("start_autopilot", {"ticks": 5}), ActionResult(True, ""), True),
         ])  # fmt: skip
         plant.tick()  # 2: O2-1 ($40), O0-2 ($150 less $15) and O0-5 ($150) ship; J4 $50
         plant.tick()  # 3: O0-3 cancelled; 1 in stock ($0.50) at ticks 2 and 3
