@@ -74,14 +74,18 @@ digital_factory/
     env.py                  GroupEnv: a machine group of the emulated plant as a Gymnasium environment
     person.py               asked_move: a scripted person who moves jobs, which are then locked
   agent/
-    control.py              FactoryAgent: the control logic, a LangGraph loop around Claude's review of the schedule
+    claude.py               make_claude: the Claude model class through LangChain, its settings and the API's limits
+    conversation.py         Conversation: a LangGraph loop around Claude, which calls tools; its turns as events. The review and the operator are two of them
+    control.py              FactoryAgent: the control logic, Claude's review of the schedule, a turn for each tick
     tools.py                PlantTools: the review's state feed and write-back path, which enforces the write-back limits; ScheduleTools: the part the operator's tools share
     answers.py              the text of the tools' answers, each kept under a size limit
+    operator.py             Operator: Claude in the chat, which answers and carries out what a person asks and takes no part in a tick
     operator_tools.py       OperatorTools: Claude's tools as the operator in the chat, on a ControlLoop: lookups, the autopilot, and changes the planner works around
     operator_answers.py     the text of the answers that only the operator reads
     autopilot.py            closed_loop_tick: one tick of closed-loop control, with the fallback to the planner's schedule
     usage.py                RequestUsage: the tokens of each request to Claude, as the API reports them
-    system_instruction.txt  the agent's system prompt; the plant's rules go where it says {rules}
+    system_instruction.txt  the review's system prompt; the plant's rules go where it says {rules}
+    operator_instruction.txt  the operator's, in the same way
   evaluation/
     __main__.py             python -m digital_factory.evaluation run|shadow|records|report|budget
     harness.py              run_planner_run, run_agent and run_agent_in_shadow: one run into runs/<config>__<who>__seed<k>/, skipped once done
@@ -164,8 +168,8 @@ Seven rules keep the code easy to change, and the large plant cheap and quick to
 2. **The agent and the planners see only the plant interface:** `agent/` and `policies/` use `plant/interface.py`, `plant/config.py` and `plant/summary.py`, never `plant/emulated.py` or `plant/history.py`, so the same control logic and planners run against any plant. `training/` may use the emulated plant (import-linter).
 3. **Claude and LangChain stay in `agent/`, and the learning packages in `training/` and the RL planner:** `anthropic`, `langchain_core`, `langchain_anthropic` and `langgraph` are imported only in `agent/`; `stable_baselines3`, `sb3_contrib`, `gymnasium` and `torch` only in `training/`, `policies/rl.py` and `policies/rl_network.py`, which `policies/registry.py` imports only when an RL planner is asked for. So the plant and the planners run offline and free, and the app starts quickly on the other planners (import-linter and `tests/test_training.py`).
 4. **Random numbers come only from `random.Random` instances created in `plant/` or `training/`, seeded with a string,** and while a policy is trained from Stable-Baselines3 with a fixed seed. Planning draws none. The module-level functions of `random` are banned everywhere, so every decider faces the same orders and a training can be repeated (ruff `TID251` and the `grep` above).
-5. **Functions stay small and honest:** complexity at most 10, at most 6 arguments, no blind or silent `except`, and type hints on public functions; the only deliberate `except Exception` are where `agent/control.py` turns any failure of a turn into an event, each marked `# noqa: BLE001` with a comment, and where `ui/cli.py` ends the command, and `ui/chat.py`'s worker thread keeps the message for the page, on a failure of the planner or the plant (ruff).
-6. **Nothing Claude is sent grows with the number of SKUs:** on `configs/large.toml`, with its 5,000 SKUs, the system instruction and the tool descriptions together stay under 16,000 characters, each tool answer under 6,000 (`agent/answers.py` cuts longer ones and says how to narrow the search), and the summary of the state that the decision log stores under 20,000 (`tests/test_agent.py`, `test_tools.py`, `test_operator_tools.py` and `test_summary.py`).
+5. **Functions stay small and honest:** complexity at most 10, at most 6 arguments, no blind or silent `except`, and type hints on public functions; the only deliberate `except Exception` are where `agent/conversation.py` turns any failure of a turn into an event, and `agent/control.py` into a reply, each marked `# noqa: BLE001` with a comment, and where `ui/cli.py` ends the command, and `ui/chat.py`'s worker thread keeps the message for the page, on a failure of the planner or the plant (ruff).
+6. **Nothing Claude is sent grows with the number of SKUs:** on `configs/large.toml`, with its 5,000 SKUs, the system instruction and the tool descriptions together stay under 16,000 characters, for the review and for the operator, each tool answer under 6,000 (`agent/answers.py` cuts longer ones and says how to narrow the search), and the summary of the state that the decision log stores under 20,000 (`tests/test_agent.py`, `test_operator.py`, `test_tools.py`, `test_operator_tools.py` and `test_summary.py`).
 7. **A tick's work grows with the orders, jobs and machines in play, never with the square of anything:** three ticks of the large plant, with their history, take under 15 seconds (`tests/test_large_plant.py`).
 
 `tests/` is exempt from rule 5's size and type-hint checks, and tests may import anything, including `plant/emulated.py` and LangChain.

@@ -25,7 +25,7 @@ from pathlib import Path
 from statistics import mean
 from typing import Any
 
-from digital_factory.agent.control import DEFAULT_MODEL
+from digital_factory.agent.claude import DEFAULT_MODEL
 from digital_factory.evaluation.harness import DEFAULT_TICKS, RESULT_FILE, RUNS_DIR
 from digital_factory.plant.config import names, plural
 from digital_factory.policies.registry import DISPATCH_PLANNERS, REVIEWED_PLANNER

@@ -20,7 +20,10 @@ log's (one per decider) and the history's `ticks` row:
 they are what `proposed` was decided on. Claude's own row describes the plant
 after the planner's part, which `state` and `proposed` give already. A stock
 cover Claude changes is in `changes` at its tick, and in `settings` from the
-next one.
+next one. As the operator in the chat, though, Claude changes the schedule on a
+control loop (`policies/loop.py`), which plans the tick again after each change:
+`proposed` then has the planner's actions before and after it, and `settings`
+the new cover.
 
 `changes` is empty for a planner alone, and also when Claude changed nothing
 or had stopped. In shadow mode each of them has `applied` false, with `ok`

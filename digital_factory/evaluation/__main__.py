@@ -24,7 +24,7 @@ from pathlib import Path
 from statistics import mean
 from typing import Any
 
-from digital_factory.agent.control import DEFAULT_MODEL
+from digital_factory.agent.claude import DEFAULT_MODEL
 from digital_factory.evaluation import budget, harness
 from digital_factory.evaluation.harness import (
     DB_FILE,

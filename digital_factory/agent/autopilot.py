@@ -34,12 +34,17 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from textwrap import shorten
 
-from digital_factory.agent.control import AgentEvent, FactoryAgent, Turn, autopilot_message_id
+from digital_factory.agent.control import FactoryAgent
+from digital_factory.agent.conversation import (
+    FAILED_TURN_NOTE,
+    AgentEvent,
+    Turn,
+    autopilot_message_id,
+)
 from digital_factory.plant.config import plural
 
 NOTES_KEPT = 5  # how many ticks' notes the next message carries
 NOTE_LIMIT = 500  # characters of a note the message carries; the decision log keeps it whole
-FAILED_TURN_NOTE = "The turn failed: "  # starts the note of a failed turn's decision row
 FAILURE_LIMIT = 3  # failed turns in a row that stop the run
 FAILURE_STOP_REASON = f"the agent failed {FAILURE_LIMIT} ticks in a row"
 

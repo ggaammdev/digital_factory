@@ -147,8 +147,9 @@ class ScheduleTools(ABC):
     `descriptions` holds the description Claude reads for each tool, and each
     method's docstring describes its arguments to Claude.
 
-    A subclass gives the planner's `settings` in force, the `turn`, the text on
-    what each change did (`effects`), and how one is made (`_send`, `_use_cover`).
+    A subclass gives the tools it has (`functions`), the planner's `settings` in
+    force, the `turn`, the text on what each change did (`effects`), and how one
+    is made (`_send`, `_use_cover`).
     """
 
     settings: PlannerSettings
@@ -161,6 +162,10 @@ class ScheduleTools(ABC):
         self.plant = plant
         self.descriptions = descriptions
         self.limits = WriteBackLimits(plant.config)
+
+    @abstractmethod
+    def functions(self) -> dict[str, Callable[..., str]]:
+        """The tool functions Claude is given, by tool name, in order."""
 
     @abstractmethod
     def _send(self, action: Action) -> ActionResult:

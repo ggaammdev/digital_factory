@@ -16,7 +16,7 @@ from unittest.mock import patch
 from langchain_core.messages import AIMessage
 from streamlit.testing.v1 import AppTest
 
-from digital_factory.agent import control
+from digital_factory.agent import conversation
 from digital_factory.evaluation.metrics import compute
 from digital_factory.plant.emulated import EmulatedPlant
 from digital_factory.plant.history import History
@@ -45,7 +45,7 @@ class TestChatApp(InTemporaryFolder):
         os.environ[CONFIG_VARIABLE] = str(CONFIGS / f"{config}.toml")
         self.llm = ScriptedChatModel(replies=list(replies))
         # Replaces the real Claude: nothing here reaches the Anthropic API.
-        self.enterContext(patch.object(control, "make_claude", lambda model: self.llm))
+        self.enterContext(patch.object(conversation, "make_claude", lambda model: self.llm))
         app = AppTest.from_file(APP, default_timeout=30).run()
         self.assertFalse(app.exception, app.exception)
         return app

@@ -21,14 +21,12 @@ from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, Syst
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 from pydantic import Field
 
-from digital_factory.agent.control import (
-    COMPACTION_BETA,
-    COMPACTION_TRIGGER_TOKENS,
+from digital_factory.agent.claude import COMPACTION_BETA, COMPACTION_TRIGGER_TOKENS, make_claude
+from digital_factory.agent.control import FactoryAgent
+from digital_factory.agent.conversation import (
     MAX_REQUESTS_PER_TURN,
     REFUSAL_TEXT,
-    FactoryAgent,
     autopilot_message_id,
-    make_claude,
 )
 from digital_factory.agent.usage import USAGE_AT_START, RequestUsage, is_reported
 from digital_factory.decision_log import DecisionLog
@@ -196,7 +194,7 @@ class TestTurn(AgentTest):
     def test_a_refusal_and_an_error_end_the_turn_without_a_tick(self):
         refusal = AIMessage("", response_metadata={"stop_reason": "refusal"})
         agent = self.make_agent(refusal, refusal, OVERLOADED, OVERLOADED)
-        with self.assertLogs("digital_factory.agent.control", "ERROR"):
+        with self.assertLogs("digital_factory.agent", "ERROR"):
             replies = [agent.send_message("Go on")]
             events = [*agent.stream_message("Go on"), *agent.stream_message("Go on")]
             replies.append(agent.send_message("Go on"))
@@ -212,7 +210,7 @@ class TestTurn(AgentTest):
         look = tool_calls(("get_overview", {}))
         agent = self.make_agent(*[look] * MAX_REQUESTS_PER_TURN, AIMessage("Enough."))
 
-        with self.assertLogs("digital_factory.agent.control", "ERROR"):
+        with self.assertLogs("digital_factory.agent", "ERROR"):
             *_, error = agent.stream_message("Review.")
 
         self.assertEqual(error.kind, "error")
@@ -243,7 +241,7 @@ class TestTurn(AgentTest):
             AIMessage("Two of them failed."),
         )
 
-        with self.assertLogs("digital_factory.agent.control", "ERROR"):
+        with self.assertLogs("digital_factory.agent", "ERROR"):
             self.assertEqual(agent.send_message("Try these"), "Two of them failed.")
 
         held, released, repaired, moved = self.results(1)
@@ -264,7 +262,7 @@ class TestOneTickIsPlannedOnce(AgentTest):
             AIMessage("The cover of F002 is 40 ticks now."),
             AIMessage("Nothing needs changing."),
         )
-        with self.assertLogs("digital_factory.agent.control", "ERROR"):
+        with self.assertLogs("digital_factory.agent", "ERROR"):
             agent.send_message("Stock more of F002")
         jobs, planned = self.plant.snapshot().jobs, self.rows()[0, PLANS]
 
@@ -295,7 +293,7 @@ class TestOneTickIsPlannedOnce(AgentTest):
             tool_calls(("release_job", {"job": job})), AIMessage("Released it."),
             OVERLOADED, AIMessage("Nothing needs changing."),
         )  # fmt: skip
-        with self.assertLogs("digital_factory.agent.control", "ERROR"):
+        with self.assertLogs("digital_factory.agent", "ERROR"):
             list(agent.stream_message("Review.", message_id=autopilot_message_id()))
             agent.record_unfinished_turn("It failed.")
             row = self.rows()[0, CLAUDE]

@@ -16,7 +16,7 @@ from digital_factory.agent.autopilot import (
     review_prompt,
     start_run,
 )
-from digital_factory.agent.control import REFUSAL_TEXT
+from digital_factory.agent.conversation import REFUSAL_TEXT
 from tests.test_agent import CLAUDE, OVERLOADED, PLANS, AgentTest, tool_calls
 
 LOOK = tool_calls(("get_overview", {}))

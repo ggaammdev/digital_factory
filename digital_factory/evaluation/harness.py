@@ -65,7 +65,8 @@ from digital_factory.agent.autopilot import (
     closed_loop_stop_reason,
     closed_loop_tick,
 )
-from digital_factory.agent.control import FactoryAgent, is_stand_in, make_claude
+from digital_factory.agent.claude import is_stand_in, make_claude
+from digital_factory.agent.control import FactoryAgent
 from digital_factory.agent.usage import totals
 from digital_factory.decision_log import DecisionLog
 from digital_factory.evaluation import budget

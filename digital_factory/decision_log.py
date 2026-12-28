@@ -6,9 +6,11 @@ started Claude's turn, the summary of the state the decider saw
 (`plant/summary.py`), which read tools Claude called, what was done (each
 action with the plant's answer: the planner's actions in its row, Claude's
 changes in Claude's), the planner settings in force afterwards, and the
-note: Claude's reply or the planner's own. It is a record to inspect and
-evaluate, not a saved conversation: nothing reads it back to restore a chat.
-What the tick brought is in the history's `ticks` table.
+note: Claude's reply or the planner's own. As the operator in the chat Claude
+may take several turns at a tick (`agent/operator.py`). They share its row,
+which then has all their messages, reads, changes and replies, in order. It is
+a record to inspect and evaluate, not a saved conversation: nothing reads it
+back to restore a chat. What the tick brought is in the history's `ticks` table.
 
 The table shares the file, and the file's schema version, with the plant's
 history, so a change to its columns needs a new `SCHEMA_VERSION` in

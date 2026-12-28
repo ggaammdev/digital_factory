@@ -18,7 +18,8 @@ from digital_factory.agent.autopilot import (
     handover,
     start_run,
 )
-from digital_factory.agent.control import AgentEvent, FactoryAgent, Turn
+from digital_factory.agent.control import FactoryAgent
+from digital_factory.agent.conversation import AgentEvent, Turn
 from digital_factory.plant.config import (
     CHANGE_KINDS,
     ConfigError,

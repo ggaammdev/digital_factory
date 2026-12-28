@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from langchain_core.messages import AIMessage
 
-from digital_factory.agent import control
+from digital_factory.agent import conversation
 from digital_factory.agent.autopilot import ClosedLoop
 from digital_factory.decision_log import DecisionLog
 from digital_factory.plant.history import History
@@ -45,7 +45,7 @@ class TestAutopilot(AgentTest):
             LOOK, tool_calls(("hold_job", {"job": job})), AIMessage(f"Held {job}."), OVERLOADED
         )
 
-        with self.assertLogs("digital_factory.agent.control", "ERROR"):
+        with self.assertLogs("digital_factory.agent", "ERROR"):
             output = self.run_autopilot(agent, 2)
 
         self.assertEqual(self.plant.clock, 2)
@@ -102,7 +102,7 @@ class TestMain(AgentTest):
         self.llm, out = ScriptedChatModel(replies=list(replies)), io.StringIO()
         with (
             # Replaces the real Claude: nothing here reaches the Anthropic API.
-            patch.object(control, "make_claude", lambda model: self.llm),
+            patch.object(conversation, "make_claude", lambda model: self.llm),
             patch("builtins.input", side_effect=inputs),
             redirect_stdout(out),
         ):

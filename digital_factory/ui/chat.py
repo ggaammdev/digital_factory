@@ -43,7 +43,8 @@ from digital_factory.agent.autopilot import (
     review_prompt,
     start_run,
 )
-from digital_factory.agent.control import AgentEvent, FactoryAgent
+from digital_factory.agent.control import FactoryAgent
+from digital_factory.agent.conversation import AgentEvent
 from digital_factory.evaluation.metrics import Metrics, compute
 from digital_factory.plant.config import CHANGE_KINDS, ConfigError, load, plural
 from digital_factory.plant.interface import JobView, MachineView, OrderView

@@ -15,7 +15,7 @@ from unittest import mock
 
 from langchain_core.messages import AIMessage
 
-from digital_factory.agent.control import make_claude
+from digital_factory.agent.claude import make_claude
 from digital_factory.decision_log import DecisionLog
 from digital_factory.evaluation import __main__ as cli
 from digital_factory.evaluation import budget

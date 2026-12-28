@@ -50,7 +50,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
-from digital_factory.agent.control import MAX_OUTPUT_TOKENS
+from digital_factory.agent.claude import MAX_OUTPUT_TOKENS
 
 CEILING = 125.00
 # The ledger of this repository, wherever the command is run from.

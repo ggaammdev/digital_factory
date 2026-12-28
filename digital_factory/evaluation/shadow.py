@@ -26,12 +26,12 @@ from dataclasses import asdict, dataclass
 from typing import Any
 
 from digital_factory.agent.autopilot import (
-    FAILED_TURN_NOTE,
     ClosedLoop,
     closed_loop_stop_reason,
     closed_loop_tick,
 )
 from digital_factory.agent.control import FactoryAgent
+from digital_factory.agent.conversation import FAILED_TURN_NOTE
 from digital_factory.agent.tools import SHADOW_PREFIX
 from digital_factory.decision_log import DecisionLog
 from digital_factory.evaluation.metrics import read_only
