@@ -1,5 +1,5 @@
-"""python -m digital_factory.evaluation: runs of the benchmark planners and of Claude's review,
-the check of the chat, the runs' tick records, the report on them, and the budget.
+"""python -m digital_factory.evaluation: runs of the planners and of Claude's review, the check
+of the chat, the runs' tick records, the report on them, and the budget.
 
 run --config configs/small.toml --who planners|<planner> --seeds 0-19 --ticks 50
     [--runs-dir runs]
@@ -53,13 +53,17 @@ from digital_factory.plant.config import (
     names,
     plural,
 )
+from digital_factory.policies.policy_files import TRAINING_COMMAND
 from digital_factory.policies.registry import (
     DISPATCH_PLANNERS,
     PLANNER_NAMES,
     REVIEWED_PLANNER,
+    RL_PLANNER,
     make_planner,
+    runnable_planners,
 )
 
+ALL_PLANNERS = "planners"  # `run --who planners`: every planner that can run the plant, alone
 AGENT = "agent"  # `run --who agent`: Claude's review, in closed-loop control
 ROW = "{:<40} {:>4} {:>7} {:>12} {:>9} {:>7} {:>7}"
 REVIEW_COLUMNS = " {:>7} {:>7} {:>6} {:>8}"  # what a row of a run on Claude adds
@@ -96,18 +100,18 @@ def plant_config(path: str) -> PlantConfig:
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m digital_factory.evaluation",
-        description="Run the benchmark planners and Claude's review on the emulated plant, check "
-        "the chat with Claude, export a run's tick records, write the evaluation report, and show "
-        "the budget.",
+        description="Run the planners and Claude's review on the emulated plant, check the chat "
+        "with Claude, export a run's tick records, write the evaluation report, and show the "
+        "budget.",
     )
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("run", help="run deciders over seeds and print a table")
     run.add_argument(
         "--who",
         required=True,
-        choices=["planners", AGENT, *PLANNER_NAMES],
-        help=f"'planners' for every dispatch planner, one planner's name, or '{AGENT}' for "
-        "Claude's review in closed-loop control (billed)",
+        choices=[ALL_PLANNERS, AGENT, *PLANNER_NAMES],
+        help=f"'{ALL_PLANNERS}' for every planner ('{RL_PLANNER}' only if the plant has a policy), "
+        f"one planner's name, or '{AGENT}' for Claude's review in closed-loop control (billed)",
     )
     _add_run_arguments(run)
     shadow = commands.add_parser(
@@ -293,11 +297,17 @@ def _deciders(args: argparse.Namespace) -> list[Callable[[RunSpec], Outcome]]:
                 review, model=args.model, planner=planner, runs_dir=args.runs_dir, paid=args.paid
             )
         ]
-    wanted = DISPATCH_PLANNERS if args.who == "planners" else [args.who]
+    wanted = runnable_planners(args.config) if args.who == ALL_PLANNERS else [args.who]
     planners = [make_planner(name, args.config) for name in wanted]
     return [
         partial(run_planner_run, planner=planner, runs_dir=args.runs_dir) for planner in planners
     ]
+
+
+def _leaves_out_rl(args: argparse.Namespace) -> bool:
+    """Whether every planner is asked for, on a plant that the RL planner can't run."""
+    everyone = args.command == "run" and args.who == ALL_PLANNERS
+    return everyone and RL_PLANNER not in runnable_planners(args.config)
 
 
 def run(args: argparse.Namespace) -> int:
@@ -307,6 +317,11 @@ def run(args: argparse.Namespace) -> int:
     A run on Claude that ends incomplete is the last one started: whatever
     stopped it could stop the next one too, at a cost.
     """
+    if _leaves_out_rl(args):
+        print(
+            f"{RL_PLANNER} is left out: the plant {args.config.name!r} has no policy for it. Train "
+            f"one with `{TRAINING_COMMAND}`."
+        )
     print(header(_reviews(args)), flush=True)
     specs = [RunSpec(args.config, seed, args.ticks) for seed in args.seeds]
     outcomes: list[Outcome] = []

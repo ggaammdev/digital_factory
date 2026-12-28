@@ -32,7 +32,7 @@ from digital_factory.evaluation.harness import (
 from digital_factory.plant.config import load
 from digital_factory.plant.emulated import EmulatedPlant
 from digital_factory.plant.history import History
-from digital_factory.policies.registry import make_planner
+from digital_factory.policies.registry import PLANNER_NAMES, make_planner
 from tests.test_agent import (
     OVERLOADED,
     PLANNER,
@@ -439,6 +439,22 @@ class CommandLineTest(unittest.TestCase):
             self.assertIn("$1.50 of $125.00 spent", out)
             for told in ("Stage 2: $1.50", "Stage 3: $0.00", "opus-5-5: $6.00", "opus-5-5: $1.50"):
                 self.assertIn(told, out)
+
+    def test_planners_runs_every_planner_and_rl_only_with_a_policy(self):
+        with tempfile.TemporaryDirectory() as folder:
+            bare = Path(folder) / "bare.toml"  # the small plant under a name without a policy
+            bare.write_text(f'extends = "{ROOT / "configs" / "small.toml"}"\nname = "bare"\n')
+            for config, name in ((ROOT / "configs" / "small.toml", "small"), (bare, "bare")):
+                runs = Path(folder) / f"runs-{name}"
+                args = ("--config", str(config), "--ticks", "1", "--runs-dir", str(runs))
+                code, out = self.command("run", "--who", "planners", *args)
+                self.assertEqual(code, 0)
+                left_out = {"rl"} if name == "bare" else set()
+                wanted = {f"{name}__planner-{p}__seed0" for p in {*PLANNER_NAMES} - left_out}
+                self.assertEqual({run.name for run in runs.iterdir()}, wanted)
+                self.assertEqual(
+                    "rl is left out: the plant 'bare' has no policy" in out, bool(left_out)
+                )
 
     def test_a_run_on_claude_without_paid_exits_with_2_and_does_nothing(self):
         with tempfile.TemporaryDirectory() as runs:

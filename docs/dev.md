@@ -59,7 +59,7 @@ digital_factory/
     rules_text.py           the plant's rules in words, written from its config, for the system instruction
   policies/
     base.py                 Planner, Plan and PlannerSettings; planner_tick: one tick of a planner's part
-    registry.py             make_planner: a planner by its name; default_planner: the one that runs a plant when nobody names one; and which ones Claude can review
+    registry.py             make_planner: a planner by its name; runnable_planners: those that can run a plant; default_planner: the one that does when nobody names one; and which ones Claude can review
     rl.py                   the RL planner: a policy, trained beforehand, makes the choices of sequence.py
     rl_network.py           JobPolicy: the policy's network, which scores each job to choose from
     policy_files.py         where the policies are, whether a plant has one, and whether it fits the code

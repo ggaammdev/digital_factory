@@ -1,5 +1,5 @@
-"""The planners by name: which there are, which runs a plant when nobody names one, and which
-Claude can review.
+"""The planners by name: which there are, which can run a plant, which one does when nobody
+names one, and which Claude can review.
 
 Whoever is given a planner's name, such as a command's option, gets the planner
 from `make_planner`. Claude's review is offered the
@@ -19,8 +19,7 @@ from digital_factory.policies.planners import PLANNERS
 from digital_factory.policies.policy_files import has_policy
 from digital_factory.policies.sequence import HandSet
 
-# The planners that never move a job once it is queued: those Claude can review, and those the
-# evaluation report compares.
+# The planners that never move a job once it is queued: those Claude can review.
 DISPATCH_PLANNERS = tuple(PLANNERS)
 
 RL_PLANNER = "rl"
@@ -44,6 +43,12 @@ REVIEWED_PLANNER = "family_batch"
 def default_planner(config: PlantConfig) -> str:
     """The name of the planner that runs the plant of `config` when nobody names one."""
     return DEFAULT_PLANNER if has_policy(config) else WITHOUT_POLICY
+
+
+def runnable_planners(config: PlantConfig) -> tuple[str, ...]:
+    """The names of the planners that can run the plant of `config`: all of them, the RL planner
+    only if the plant has a policy."""
+    return tuple(name for name in PLANNER_NAMES if name != RL_PLANNER or has_policy(config))
 
 
 def make_planner(name: str, config: PlantConfig) -> Planner:
