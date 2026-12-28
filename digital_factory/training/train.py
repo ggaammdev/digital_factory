@@ -47,15 +47,13 @@ from digital_factory.policies.rl_network import (
     weights_of,
 )
 from digital_factory.training.env import BENCHMARK, TICKS, GroupEnv
+from digital_factory.training.seeds import FIRST_CHOOSING_SEED, choosing_seeds, order_seeds
 
 # A plant with more machines than this is trained for longer and tried on fewer seeds: each choice
 # matters less there, and a run of it varies less and takes longer.
 MANY_MACHINES = 10
 DEFAULTS = {"steps": 400_000, "choosing_seeds": 40}
 DEFAULTS_MANY_MACHINES = {"steps": 800_000, "choosing_seeds": 12}
-
-FIRST_CHOOSING_SEED = 50_000
-FIRST_ORDER_SETS = 1_000_000  # of the start with seed 0; those of seed 1 start at twice this
 
 PACKAGES = ("stable-baselines3", "sb3-contrib", "gymnasium", "torch", "numpy")
 
@@ -176,13 +174,13 @@ def _start(config: PlantConfig, settings: Settings, seed: int, say: Callable[[st
 def _environments(config: PlantConfig, settings: Settings, seed: int) -> Iterator[VecEnv]:
     """The environments of a start, each with its own order sets and its share of the choosing
     seeds. One alone needs no process of its own."""
-    first = FIRST_ORDER_SETS * (seed + 1)
-    choosing = range(FIRST_CHOOSING_SEED, FIRST_CHOOSING_SEED + settings.choosing_seeds)
+    orders = order_seeds(seed, settings.order_sets * settings.processes)
+    choosing = choosing_seeds(settings.choosing_seeds)
     makers = [
         partial(
             GroupEnv,
             config,
-            range(first + settings.order_sets * n, first + settings.order_sets * (n + 1)),
+            orders[settings.order_sets * n : settings.order_sets * (n + 1)],
             choosing[n :: settings.processes],
             settings.ticks,
         )
@@ -288,14 +286,14 @@ def _save(path: Path, settings: Settings, policy: JobPolicy) -> None:
 def _facts(config: PlantConfig, settings: Settings, starts: list[Start]) -> dict[str, Any]:
     """What a reader of the policy file may want to know, and what the planner checks."""
     best = starts[0]
-    last = FIRST_CHOOSING_SEED + settings.choosing_seeds - 1
+    choosing = choosing_seeds(settings.choosing_seeds)
     return {
         "plant": config.name,
         **inputs(),
         "seed": best.seed,
         "steps": best.best.steps,
         "choosing": {
-            "seeds": f"{FIRST_CHOOSING_SEED}-{last}",
+            "seeds": f"{choosing[0]}-{choosing[-1]}",
             "ticks": settings.ticks,
             "benchmark": BENCHMARK,
             "benchmark_mean_profit": round(best.best.benchmark, 2),

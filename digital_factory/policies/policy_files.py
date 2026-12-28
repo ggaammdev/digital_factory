@@ -36,6 +36,12 @@ def has_policy(config: PlantConfig, folder: Path = MODELS) -> bool:
     return policy_path(config, folder).is_file()
 
 
+def policy_facts(path: Path) -> dict[str, Any]:
+    """The facts kept beside the policy file at `path`. Raises OSError or ValueError if they can't
+    be read."""
+    return json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))
+
+
 def inputs() -> dict[str, Any]:
     """What a network trained by this code sees at a choice, in order: kept with each policy."""
     return {
@@ -55,7 +61,7 @@ def check_policy(path: Path) -> None:
         )
     facts = path.with_suffix(".json")
     try:
-        trained_on = json.loads(facts.read_text())
+        trained_on = policy_facts(path)
     except (OSError, ValueError) as error:
         raise ValueError(
             f"The policy {path.name} can't be used: {facts.name}, which says what it was trained "

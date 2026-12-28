@@ -321,12 +321,17 @@ def invented(texts: Iterable[str], sources: Sources) -> list[str]:
 def too_many_worn(texts: Iterable[str], health: Mapping[str, float]) -> list[str]:
     """The counts of machines below a health, in percent, that are more than there are. A smaller
     count may be of a part of the plant."""
-    return [
-        match[0]
+    return [words for words, _ in miscounted_worn(texts, health)]
+
+
+def miscounted_worn(texts: Iterable[str], health: Mapping[str, float]) -> list[tuple[str, int]]:
+    """Those counts as they are written, each with how many such machines there are."""
+    found = [
+        (match[0], int(match[1]), sum(one < float(match[2]) for one in health.values()))
         for text in texts
         for match in _WORN.finditer(_plain(text))
-        if int(match[1]) > sum(one < float(match[2]) for one in health.values())
     ]
+    return [(words, there) for words, told, there in found if told > there]
 
 
 def estimates(texts: Iterable[str], sources: Sources) -> list[str]:

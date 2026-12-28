@@ -44,7 +44,8 @@ from digital_factory.evaluation.harness import (
     run_planner_run,
 )
 from digital_factory.evaluation.records import json_lines, tick_records
-from digital_factory.evaluation.report import REPORT_PATH, NoRuns, write_report
+from digital_factory.evaluation.report import REPORT_PATH, write_report
+from digital_factory.evaluation.report_runs import NoRuns
 from digital_factory.plant.config import (
     DEFAULT_CONFIG_PATH,
     ConfigError,
@@ -433,7 +434,7 @@ def export_records(args: argparse.Namespace) -> int:
 
 
 def export_report(args: argparse.Namespace) -> int:
-    """The `report` command: the evaluation report, from the stored runs alone."""
+    """The `report` command: the evaluation report, from the stored runs."""
     try:
         runs = write_report(args.runs, args.out)
     except NoRuns as error:

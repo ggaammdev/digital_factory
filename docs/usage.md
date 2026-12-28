@@ -76,7 +76,7 @@ python -m digital_factory.evaluation run --config configs/small.toml --who agent
 python -m digital_factory.evaluation shadow --config configs/small.toml --seeds 0 --ticks 50 --paid
 ```
 
-- `--who` (only `run`, required): `planners` for every planner, one planner's name, or `agent` for Claude's review. The planners are `first_come`, `earliest_due`, `family_batch`, `hand_set` and `rl`, the RL planner; the report leaves out the last two. `rl` needs a policy trained for the plant: without one, `planners` leaves it out and says so.
+- `--who` (only `run`, required): `planners` for every planner, one planner's name, or `agent` for Claude's review. The planners are `first_come`, `earliest_due`, `family_batch`, `hand_set` and `rl`, the RL planner. `rl` needs a policy trained for the plant: without one, `planners` leaves it out and says so.
 - `--config PATH`: the plant config (default `configs/small.toml`).
 - `--seeds`: such as `0-19` or `0-2,7` (default `0`).
 - `--ticks`: ticks per run (default 50).
@@ -96,7 +96,7 @@ python -m digital_factory.evaluation budget
 ```
 
 - `records` exports a run's tick records, one JSON line per tick. Without `--out` it prints them.
-- `report` writes the evaluation report from the runs in `runs/`, over the one in `docs/`. It takes complete runs of 50 ticks, and of Claude's review only those on the default model and planner, and names the runs it leaves out. `--runs FOLDER` and `--out FILE` choose other paths.
+- `report` writes the evaluation report from the runs in `runs/`, over the one in `docs/`. It takes the planners' complete runs of 50 ticks or more, the paid checks of the chat, and of Claude's review only paid runs of 50 ticks on the default model and planner. It names the runs it leaves out. `--runs FOLDER` and `--out FILE` choose other paths.
 - `budget` prints what paid runs have spent, what remains, and an estimate per model. The "stages" it prints are groups of past paid runs, not the stages on the way to a digital twin. `--settle` enters a paid run that was killed in the ledger, and `--runs-dir FOLDER` names another runs folder.
 
 ## Plant configs
