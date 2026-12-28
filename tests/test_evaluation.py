@@ -289,7 +289,8 @@ class PaidRunTest(ReviewTest):
                 ):
                     self.review(run, *[reply()] * 4, paid=True)
                 (line,) = self.ledger_lines()
-                self.assertEqual((line["run"], line["model"], line["stage"]), (name, HAIKU, 2))
+                self.assertEqual((line["run"], line["model"], line["stage"]), (name, HAIKU, 3))
+                self.assertEqual(line["kind"], "review")
                 self.assertEqual((line["ticks"], line["ticks_completed"]), (4, 2))
                 self.assertEqual(line["stop_reason"], "the run was interrupted")
                 self.assertFalse(line["complete"])
@@ -327,7 +328,7 @@ class PaidRunTest(ReviewTest):
         result = self.review(run_agent, *[AIMessage("Fine.")] * 4, paid=True).result
         self.assertEqual((result["ticks_completed"], result["complete"]), (1, False))
         self.assertIn("didn't report", result["stop_reason"])
-        self.assertIsNone(budget.measured_cost_per_tick(HAIKU, self.ledger_lines()))
+        self.assertIsNone(budget.measured_cost_per_turn(HAIKU, self.ledger_lines()))
 
     def test_a_failed_write_stops_a_paid_run_and_one_at_the_start_costs_nothing(self):
         for run in REVIEWS:
@@ -375,7 +376,7 @@ class BudgetTest(unittest.TestCase):
             self.assertAlmostEqual(budget.check(HAIKU, 12, ledger).spent_before, 0.5)
 
     def test_the_next_request_may_bring_the_longest_reply(self):
-        guard = budget.RunGuard(OPUS, estimate=6.0, spent_before=124.67, ticks=50)
+        guard = budget.RunGuard(OPUS, estimate=6.0, spent_before=124.67, turns=50)
         self.assertIsNone(guard.stop_reason([]))
         guard.check_request([])  # 16,000 output tokens at $20 a million: $0.32
         guard.spent_before = 124.69
@@ -383,7 +384,7 @@ class BudgetTest(unittest.TestCase):
         with self.assertRaisesRegex(budget.Refused, "another request"):
             guard.check_request([])
 
-    def test_the_spend_counts_every_stage_and_new_lines_are_stage_2(self):
+    def test_the_spend_counts_every_stage_and_new_lines_are_stage_3(self):
         with tempfile.TemporaryDirectory() as folder:
             ledger = Path(folder) / "ledger.jsonl"
             ledger.write_text(
@@ -392,9 +393,10 @@ class BudgetTest(unittest.TestCase):
             entry = budget.LedgerEntry("r", "claude-haiku-5-5", 12, 12, True, None, {}, 0.5, False)
             budget.record(ledger, entry)
             entries = budget.read_ledger(ledger)
-            self.assertEqual(entries[-1]["stage"], 2)
+            self.assertEqual(entries[-1]["stage"], 3)
             self.assertAlmostEqual(budget.spent(entries), 20.5)
-            self.assertEqual(budget.spent_by_stage(entries), {1: (20.0, 1), 2: (0.5, 1)})
+            by_stage = {1: (20.0, 1), 2: (0.0, 0), 3: (0.5, 1)}
+            self.assertEqual(budget.spent_by_stage(entries), by_stage)
             budget.record(ledger, replace(entry, cost=104.6))  # $125.10 spent
             with self.assertRaises(budget.Refused):
                 budget.check("claude-haiku-5-5", 12, ledger)
@@ -409,8 +411,10 @@ class BudgetTest(unittest.TestCase):
             ledger_line(opus, 2.0, 50),  # $0.04 a tick
             ledger_line(opus, 0.6, 12),  # $0.05 a tick: the largest
             ledger_line(opus, 9.0, 50, complete=False),
+            ledger_line(opus, 1.2, 12, stage=3) | {"kind": "chat"},  # $0.10 a message
         ]
         self.assertAlmostEqual(budget.estimate(opus, 50, entries), 0.05 * 50 * 1.25)
+        self.assertAlmostEqual(budget.estimate(opus, 12, entries, budget.CHAT), 1.2 * 1.25)
 
 
 class CommandLineTest(unittest.TestCase):
@@ -433,7 +437,8 @@ class CommandLineTest(unittest.TestCase):
             code, out = self.command("budget", "--runs-dir", runs)
             self.assertEqual(code, 0)
             self.assertIn("$1.50 of $125.00 spent", out)
-            self.assertIn("claude-opus-5-5: $6.00", out)
+            for told in ("Stage 2: $1.50", "Stage 3: $0.00", "opus-5-5: $6.00", "opus-5-5: $1.50"):
+                self.assertIn(told, out)
 
     def test_a_run_on_claude_without_paid_exits_with_2_and_does_nothing(self):
         with tempfile.TemporaryDirectory() as runs:

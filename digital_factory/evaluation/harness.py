@@ -49,12 +49,20 @@ A run on Claude is billed. It needs `paid`, and then the budget guard
 (`budget.py`) decides whether it may start, watches it, and enters its cost
 in the ledger however it ends. A stand-in for Claude, such as the tests'
 scripted model, runs free without `paid`.
+
+The check of the chat (`chat_check.py`) is a run on Claude of another kind, in
+messages rather than ticks. It shares the run folders, the ledger's rules
+(`ledger_for`) and the accounts of a run (`ClaudeRun`, `accounted`) with the
+runs here.
 """
 
 import json
 import logging
 import os
 import subprocess
+from abc import ABC, abstractmethod
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -67,6 +75,7 @@ from digital_factory.agent.autopilot import (
 )
 from digital_factory.agent.claude import is_stand_in, make_claude
 from digital_factory.agent.control import FactoryAgent
+from digital_factory.agent.conversation import Conversation
 from digital_factory.agent.usage import totals
 from digital_factory.decision_log import DecisionLog
 from digital_factory.evaluation import budget
@@ -85,8 +94,6 @@ DB_FILE = "plant.db"
 DEFAULT_TICKS = 50  # how long a run is unless asked otherwise, and every run the report takes
 # Where git is asked which commit is measured: the repository of this package.
 PACKAGE_DIR = Path(__file__).resolve().parent
-# What a stored result must share with the run asked for, for the run to be skipped.
-SAME_RUN_KEYS = ("config", "seed", "who", "ticks", "paid")
 
 PAID_REFUSAL = (
     "a run on Claude calls the Claude API, which is billed. Add --paid to allow it: the budget "
@@ -133,6 +140,17 @@ class RunSpec:
     def check(self) -> None:
         """Raise OrderError (a ValueError), saying why, if the orders end before the run would."""
         EmulatedPlant(self.config, self.seed).check_run(self.ticks)
+
+    def asked(self, who: str, paid: bool) -> dict[str, Any]:
+        """What a stored result must say for it to be this run, by the decider `who`. A stand-in's
+        run is no evidence of Claude's, so `paid` counts too."""
+        return {
+            "config": self.config.name,
+            "seed": self.seed,
+            "who": who,
+            "ticks": self.ticks,
+            "paid": paid,
+        }
 
 
 @dataclass(frozen=True)
@@ -185,10 +203,10 @@ def run_planner_run(spec: RunSpec, planner: Planner, runs_dir: Path = RUNS_DIR) 
     spec.check()
     who = f"planner-{planner.name}"
     folder = spec.folder(runs_dir, who)
-    if (done := _finished(folder, spec, who, paid=False)) is not None:
+    if (done := finished(folder, spec.asked(who, paid=False))) is not None:
         return Outcome(done, skipped=True)
-    code = _code_measured()
-    plant, history, decisions = _new_plant(spec, folder)
+    code = code_measured()
+    plant, history, decisions = new_plant(spec, folder)
     run_planner(plant, planner, spec.ticks, decisions)
     gaps = _history_gaps(history, decisions)
     result = Result(
@@ -206,10 +224,148 @@ def run_planner_run(spec: RunSpec, planner: Planner, runs_dir: Path = RUNS_DIR) 
         tokens=None,
         cost=0.0,
     )
-    return Outcome(_save(folder, result, code), skipped=False)
+    return Outcome(save(folder, asdict(result), code), skipped=False)
 
 
 # --- Runs on Claude ---
+
+
+def ledger_for(paid: bool, llm: Any, runs_dir: Path) -> Path:
+    """The ledger of a run on Claude: this repository's for whatever calls Claude itself, since
+    the ceiling is counted over that one, and the runs folder's for a stand-in (`llm`).
+
+    Raises `budget.Refused` if the run could call Claude outside the budget
+    guard, or a stand-in write to the real ledger.
+    """
+    if llm is None:
+        if not paid:
+            raise budget.Refused(PAID_REFUSAL)
+        return budget.LEDGER_PATH
+    if not is_stand_in(llm):
+        raise budget.Refused(STAND_IN_REFUSAL)
+    ledger = runs_dir / budget.LEDGER_PATH.name
+    if paid and ledger.resolve() == budget.LEDGER_PATH.resolve():
+        raise budget.Refused(REHEARSAL_REFUSAL)
+    return ledger
+
+
+def chat_model(model: str, llm: Any) -> Any:
+    """What answers in a run on Claude: the stand-in `llm`, or Claude `model` itself."""
+    return make_claude(model) if llm is None else llm
+
+
+@dataclass
+class ClaudeRun(ABC):
+    """The accounts of a run on Claude as it goes: what it cost, and why it stopped.
+
+    In a paid run `guard` watches the cost, and `open-run.json` beside `ledger`
+    holds the line the run leaves if it is killed. A subclass counts its turns.
+    """
+
+    name: str  # its folder's
+    claude: Conversation
+    turns: int  # those Claude is to have: a tick each in a review, a message each in the chat
+    guard: budget.RunGuard | None  # None for a free run
+    ledger: Path
+    history: History  # the plant's
+    decisions: DecisionLog
+    stop_reason: str | None = field(default=INTERRUPTED, kw_only=True)  # None once complete
+
+    @property
+    @abstractmethod
+    def completed_turns(self) -> int:
+        """The turns Claude completed."""
+
+    @property
+    @abstractmethod
+    def failed_turns(self) -> int:
+        """The turns that failed or were refused."""
+
+    @property
+    @abstractmethod
+    def last_failure(self) -> str:
+        """What the last failed turn failed with."""
+
+    @property
+    def cost(self) -> float:
+        """What its requests so far cost in USD, each priced on its own; 0 for a free run."""
+        return 0.0 if self.guard is None else budget.cost(self.guard.model, self.claude.usage)
+
+    @property
+    def compaction(self) -> bool:
+        return any(step.compaction for step in self.claude.usage)
+
+    def gaps(self) -> str | None:
+        """Why what the run stored is incomplete, or None if every write succeeded."""
+        return _history_gaps(self.history, self.decisions)
+
+    def unreported(self) -> str | None:
+        """Why the cost of a paid run can't be known, or None if every reply reported its tokens."""
+        return UNREPORTED if self.guard is not None and self.claude.unreported_requests else None
+
+    def before_request(self) -> None:
+        """Refuse a paid run's next request if the budget can't take it, or can't tell."""
+        if reason := self.unreported():
+            raise budget.Refused(reason)
+        self.guard.check_request(self.claude.usage)
+        budget.update_open_run(self.ledger, self.ledger_entry(KILLED))
+
+    def after_turn(self) -> str | None:
+        """Bring the note of a paid run up to date. Returns why the run must stop there, or None."""
+        if self.guard is None:
+            return None
+        budget.update_open_run(self.ledger, self.ledger_entry(KILLED))
+        return self.unreported() or self.gaps() or self.guard.stop_reason(self.claude.usage)
+
+    def finish(self, reason: str | None) -> None:
+        """Settle why the run is incomplete, or that it is complete: `reason` is what stopped it
+        with turns left, if anything did. Raises `Unanswered` if a paid run ended without a
+        single answer from Claude."""
+        if self.guard is not None and not (self.claude.usage or self.claude.unreported_requests):
+            self.stop_reason = (
+                f"Claude answered no request, the last of which failed with: {self.last_failure}"
+            )
+            raise Unanswered(
+                f"{self.stop_reason}\nNo result is stored, so the run can be run again."
+            )
+        # A run stopped for its unreported tokens, or its gaps, has that reason twice.
+        reasons = dict.fromkeys(r for r in (reason, self.unreported(), self.gaps()) if r)
+        self.stop_reason = "; ".join(reasons) or None
+
+    def ledger_entry(self, stop_reason: str | None) -> budget.LedgerEntry:
+        """The run's ledger line, as far as it got."""
+        return budget.LedgerEntry(
+            run=self.name,
+            model=self.guard.model,
+            ticks=self.turns,
+            ticks_completed=self.completed_turns,
+            complete=stop_reason is None,
+            stop_reason=stop_reason,
+            tokens=totals(self.claude.usage),
+            cost=self.cost,
+            compaction=self.compaction,
+            failed_turns=self.failed_turns,
+            kind=self.guard.kind.name,
+        )
+
+
+@contextmanager
+def accounted(run: ClaudeRun) -> Iterator[None]:
+    """Accounts for whatever is asked of Claude inside: ask nothing of it before. A paid run is
+    noted beside the ledger, checked before each request, and entered in the ledger however it
+    ends. Store its result inside too: a run that ends just after that is never paid for again.
+    """
+    if run.guard is not None:
+        run.claude.before_request = run.before_request
+        budget.open_run(run.ledger, run.ledger_entry(KILLED))
+    try:
+        yield
+    finally:
+        if run.guard is not None:
+            budget.close_run(run.ledger, run.ledger_entry(run.stop_reason))
+
+
+# --- Claude's review ---
 
 
 @dataclass(frozen=True)
@@ -232,111 +388,46 @@ class Reviewer:
             return f"shadow-{self.model}-vs-{self.planner.name}"
         return f"agent-{self.model}-with-{self.planner.name}"
 
-    def ledger(self, runs_dir: Path) -> Path:
-        """The ledger of a paid run: this repository's for whatever calls Claude itself, since the
-        ceiling is counted over that one, and the runs folder's for a stand-in.
-
-        Raises `budget.Refused` if the run could call Claude outside the budget
-        guard, or a stand-in write to the real ledger.
-        """
-        if self.llm is None:
-            if not self.paid:
-                raise budget.Refused(PAID_REFUSAL)
-            return budget.LEDGER_PATH
-        if not is_stand_in(self.llm):
-            raise budget.Refused(STAND_IN_REFUSAL)
-        ledger = runs_dir / budget.LEDGER_PATH.name
-        if self.paid and ledger.resolve() == budget.LEDGER_PATH.resolve():
-            raise budget.Refused(REHEARSAL_REFUSAL)
-        return ledger
-
 
 @dataclass
-class ReviewRun:
-    """A run on Claude as it goes: how far it got, what it cost, and why it stopped.
+class ReviewRun(ClaudeRun):
+    """A review as it goes: how far it got.
 
     Called with the run's loop after each tick but the last, it says why the
-    run must stop there, or None. In a paid run `guard` watches the cost, and
-    `open-run.json` beside `ledger` holds the line the run leaves if it is
-    killed.
+    run must stop there, or None.
     """
 
-    name: str  # its folder's
-    agent: FactoryAgent
-    ticks: int
-    guard: budget.RunGuard | None  # None for a free run
-    ledger: Path
-    history: History  # the plant's: its decision log is the agent's
     loop: ClosedLoop = field(default_factory=ClosedLoop)
-    stop_reason: str | None = INTERRUPTED  # until it gets to its end; then None if complete
+
+    @property
+    def completed_turns(self) -> int:
+        return self.loop.reviewed_ticks
+
+    @property
+    def failed_turns(self) -> int:
+        return self.loop.failed_turns
+
+    @property
+    def last_failure(self) -> str:
+        return self.loop.last_turn.events[-2].text  # a failed turn ends: an "error", a "fallback"
 
     @property
     def ticks_run(self) -> int:
         """The ticks Claude had a turn at, failed ones included."""
-        return self.loop.reviewed_ticks + self.loop.failed_turns
-
-    @property
-    def cost(self) -> float:
-        """What its requests so far cost in USD, each priced on its own; 0 for a free run."""
-        return 0.0 if self.guard is None else budget.cost(self.guard.model, self.agent.usage)
-
-    @property
-    def compaction(self) -> bool:
-        return any(step.compaction for step in self.agent.usage)
+        return self.completed_turns + self.failed_turns
 
     def __call__(self, loop: ClosedLoop) -> str | None:
         self.loop = loop  # in shadow mode, `run_shadow` made it
-        changes = sum(action["ok"] for action in self.agent.tools.turn.actions)
+        changes = sum(action["ok"] for action in self.claude.tools.turn.actions)
         logger.info(
             "%s: tick %d of %d, %s; $%.2f so far",
             self.name,
             self.ticks_run,
-            self.ticks,
+            self.turns,
             "the turn failed" if loop.failed_in_a_row else plural(changes, "change"),
             self.cost,
         )
-        if self.guard is None:
-            return None
-        budget.update_open_run(self.ledger, self.ledger_entry(KILLED))
-        return self.unreported() or self.gaps() or self.guard.stop_reason(self.agent.usage)
-
-    def gaps(self) -> str | None:
-        """Why what the run stored is incomplete, or None if every write succeeded."""
-        return _history_gaps(self.history, self.agent.decisions)
-
-    def check_answered(self) -> None:
-        """Raise `Unanswered` if a paid run ended without a single answer from Claude."""
-        if self.guard is None or self.agent.usage or self.agent.unreported_requests:
-            return
-        error = self.loop.last_turn.events[-2].text  # every turn failed: an "error", a "fallback"
-        self.stop_reason = f"Claude answered no request, the last of which failed with: {error}"
-        raise Unanswered(f"{self.stop_reason}\nNo result is stored, so the run can be run again.")
-
-    def unreported(self) -> str | None:
-        """Why the cost of a paid run can't be known, or None if every reply reported its tokens."""
-        return UNREPORTED if self.guard is not None and self.agent.unreported_requests else None
-
-    def before_request(self) -> None:
-        """Refuse a paid run's next request if the budget can't take it, or can't tell."""
-        if reason := self.unreported():
-            raise budget.Refused(reason)
-        self.guard.check_request(self.agent.usage)
-        budget.update_open_run(self.ledger, self.ledger_entry(KILLED))
-
-    def ledger_entry(self, stop_reason: str | None) -> budget.LedgerEntry:
-        """The run's ledger line, as far as it got."""
-        return budget.LedgerEntry(
-            run=self.name,
-            model=self.guard.model,
-            ticks=self.ticks,
-            ticks_completed=self.loop.reviewed_ticks,
-            complete=stop_reason is None,
-            stop_reason=stop_reason,
-            tokens=totals(self.agent.usage),
-            cost=self.cost,
-            compaction=self.compaction,
-            failed_turns=self.loop.failed_turns,
-        )
+        return self.after_turn()
 
 
 def run_agent(
@@ -384,31 +475,19 @@ def run_agent_in_shadow(
 
 def _run_review(spec: RunSpec, reviewer: Reviewer, runs_dir: Path) -> Outcome:
     """A run on Claude, in closed-loop control or in shadow mode, unless it is done."""
-    ledger = reviewer.ledger(runs_dir)
+    ledger = ledger_for(reviewer.paid, reviewer.llm, runs_dir)
     spec.check()
     folder = spec.folder(runs_dir, reviewer.who)
-    if (done := _finished(folder, spec, reviewer.who, reviewer.paid)) is not None:
+    if (done := finished(folder, spec.asked(reviewer.who, reviewer.paid))) is not None:
         return Outcome(done, skipped=True)
     guard = budget.check(reviewer.model, spec.ticks, ledger) if reviewer.paid else None
-    code = _code_measured()
-    plant, history, decisions = _new_plant(spec, folder)
+    code = code_measured()
+    plant, history, decisions = new_plant(spec, folder)
     agent = _reviewing_agent(reviewer, plant, decisions)
-    run = ReviewRun(folder.name, agent, spec.ticks, guard, ledger, history)
-    if guard is not None:
-        agent.before_request = run.before_request
-        budget.open_run(ledger, run.ledger_entry(KILLED))
-    # Nothing is asked of Claude before this line, and whatever is asked after it is accounted for.
-    try:
-        reason = _drive(run, reviewer, decisions)
-        run.check_answered()
-        reasons = (reason, run.unreported(), run.gaps())
-        # A run stopped for its unreported tokens, or its gaps, has that reason twice.
-        run.stop_reason = "; ".join(dict.fromkeys(r for r in reasons if r)) or None
-        # Stored before the ledger line is: a run that ends in between is never paid for again.
-        result = _save(folder, _review_result(spec, reviewer, run, history.db_path), code)
-    finally:
-        if guard is not None:
-            budget.close_run(ledger, run.ledger_entry(run.stop_reason))
+    run = ReviewRun(folder.name, agent, spec.ticks, guard, ledger, history, decisions)
+    with accounted(run):
+        run.finish(_drive(run, reviewer))
+        result = save(folder, asdict(_review_result(spec, reviewer, run)), code)
     return Outcome(result, skipped=False)
 
 
@@ -417,36 +496,37 @@ def _reviewing_agent(
 ) -> FactoryAgent:
     """The agent of the run: on the plant, with the planner; or on a shadow of it, without one."""
     settings = PlannerSettings.default(plant.config)
-    llm = make_claude(reviewer.model) if reviewer.llm is None else reviewer.llm
+    llm = chat_model(reviewer.model, reviewer.llm)
     if reviewer.shadow:
         return FactoryAgent(ShadowPlant(plant), None, settings, decisions, llm)
     return FactoryAgent(plant, reviewer.planner, settings, decisions, llm)
 
 
-def _drive(run: ReviewRun, reviewer: Reviewer, decisions: DecisionLog) -> str | None:
+def _drive(run: ReviewRun, reviewer: Reviewer) -> str | None:
     """The run's ticks. Returns why it stopped with ticks left for Claude, or None."""
     if reviewer.shadow:
-        settings = run.agent.tools.settings
-        shadow = run_shadow(run.agent, reviewer.planner, settings, run.ticks, decisions, stop=run)
+        agent, settings = run.claude, run.claude.tools.settings
+        shadow = run_shadow(agent, reviewer.planner, settings, run.turns, run.decisions, stop=run)
         run.loop, reason = shadow.loop, shadow.stop_reason
     else:
         reason = _closed_loop(run)
-    return reason if run.ticks_run < run.ticks else None
+    return reason if run.ticks_run < run.turns else None
 
 
 def _closed_loop(run: ReviewRun) -> str | None:
     """Closed-loop control for the run's ticks, or until something stops it: returns what."""
-    for step in range(1, run.ticks + 1):
-        for _ in closed_loop_tick(run.agent, run.loop, step, run.ticks):
+    for step in range(1, run.turns + 1):
+        for _ in closed_loop_tick(run.claude, run.loop, step, run.turns):
             pass  # the turn runs as its events are read
-        if step < run.ticks:
-            reason = closed_loop_stop_reason(run.agent, run.loop) or run(run.loop)
+        if step < run.turns:
+            reason = closed_loop_stop_reason(run.claude, run.loop) or run(run.loop)
             if reason is not None:
                 return reason
     return None
 
 
-def _review_result(spec: RunSpec, reviewer: Reviewer, run: ReviewRun, db_path: str) -> ReviewResult:
+def _review_result(spec: RunSpec, reviewer: Reviewer, run: ReviewRun) -> ReviewResult:
+    db_path = run.history.db_path
     return ReviewResult(
         config=spec.config.name,
         seed=spec.seed,
@@ -455,13 +535,13 @@ def _review_result(spec: RunSpec, reviewer: Reviewer, run: ReviewRun, db_path: s
         planner=reviewer.planner.name,
         paid=reviewer.paid,
         ticks=spec.ticks,
-        ticks_completed=run.loop.reviewed_ticks,
+        ticks_completed=run.completed_turns,
         complete=run.stop_reason is None,
         stop_reason=run.stop_reason,
         metrics=compute(db_path).as_dict(),
-        tokens=totals(run.agent.usage),
+        tokens=totals(run.claude.usage),
         cost=run.cost,
-        failed_turns=run.loop.failed_turns,
+        failed_turns=run.failed_turns,
         compaction=run.compaction,
         driver=reviewer.planner.name if reviewer.shadow else None,
         comparison=compare(db_path).as_dict(),
@@ -471,21 +551,19 @@ def _review_result(spec: RunSpec, reviewer: Reviewer, run: ReviewRun, db_path: s
 # --- Run folders ---
 
 
-def _finished(folder: Path, spec: RunSpec, who: str, paid: bool) -> dict[str, Any] | None:
-    """The stored result of the run, if it is done, or None.
+def finished(folder: Path, asked: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The stored result of the run in `folder`, if it is done, or None.
 
-    Raises `MismatchedRun` when the folder's result is of another run.
+    Raises `MismatchedRun` when it is the result of another run: one that
+    differs from this one in what is `asked`.
     """
     path = folder / RESULT_FILE
     if not path.exists():
         return None
-    with path.open() as f:
-        stored = json.load(f)
-    wanted = {"config": spec.config.name, "seed": spec.seed, "who": who, "ticks": spec.ticks}
-    wanted["paid"] = paid  # a stand-in's run is no evidence of Claude's
-    differ = [key for key in SAME_RUN_KEYS if stored.get(key) != wanted[key]]
+    stored = json.loads(path.read_text())
+    differ = [key for key, value in asked.items() if stored.get(key) != value]
     if differ:
-        found = ", ".join(f"{key} {stored.get(key)!r} (asked: {wanted[key]!r})" for key in differ)
+        found = ", ".join(f"{key} {stored.get(key)!r} (asked: {asked[key]!r})" for key in differ)
         raise MismatchedRun(
             f"{folder} holds the result of another run: {found}. Move that folder out of the "
             "runs folder, or use another --runs-dir, to run this one."
@@ -498,7 +576,7 @@ def _history_gaps(history: History, decisions: DecisionLog) -> str | None:
     return GAPS if history.failed_writes + decisions.failed_writes else None
 
 
-def _new_plant(spec: RunSpec, folder: Path) -> tuple[EmulatedPlant, History, DecisionLog]:
+def new_plant(spec: RunSpec, folder: Path) -> tuple[EmulatedPlant, History, DecisionLog]:
     """A new plant for the run, writing to a new history and decision log, `plant.db`, in its
     folder.
 
@@ -525,22 +603,30 @@ def _new_plant(spec: RunSpec, folder: Path) -> tuple[EmulatedPlant, History, Dec
     return plant, history, DecisionLog(history.db_path)
 
 
-def _save(folder: Path, result: Result, code: dict[str, Any]) -> dict[str, Any]:
-    """Write `result.json` whole, or not at all, and return what it holds.
+def save(folder: Path, result: Mapping[str, Any], code: Mapping[str, Any]) -> dict[str, Any]:
+    """Store a run's result, and return what `result.json` holds.
 
     Besides the result it holds what was measured (`code`, which
-    `_code_measured` gave when the run started) and the time (UTC) the run
+    `code_measured` gave when the run started) and the time (UTC) the run
     finished.
     """
-    finished_at = datetime.now(UTC).isoformat(timespec="seconds")
-    data = {**asdict(result), **code, "finished_at": finished_at}
-    partial = folder / f"{RESULT_FILE}.partial"
-    partial.write_text(json.dumps(data, indent=2) + "\n")
-    os.replace(partial, folder / RESULT_FILE)
+    data = {**result, **code, "finished_at": utc_now()}
+    write_result(folder, data)
     return data
 
 
-def _code_measured() -> dict[str, Any]:
+def write_result(folder: Path, data: Mapping[str, Any]) -> None:
+    """Write `result.json` whole, or not at all."""
+    partial = folder / f"{RESULT_FILE}.partial"
+    partial.write_text(json.dumps(data, indent=2) + "\n")
+    os.replace(partial, folder / RESULT_FILE)
+
+
+def utc_now() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def code_measured() -> dict[str, Any]:
     """The commit checked out (None if git can't tell), and whether tracked files had changes
     not committed. A run on Claude takes a while, so ask before it, not after."""
     commit = _git("rev-parse", "HEAD")

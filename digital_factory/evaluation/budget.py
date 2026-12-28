@@ -1,35 +1,42 @@
 """The budget guard: prices, the spend ledger and the ceiling for paid runs.
 
-Every run of Claude's review is billed. The guard keeps all paid evaluation,
-stage 1's runs included, under a ceiling of $125.00:
+Every run on Claude is billed. The guard keeps all paid evaluation, stage 1's
+runs included, under a ceiling of $125.00.
+
+There are two kinds of them (`RunKind`): Claude's review of a schedule, a turn
+of Claude's for each tick, and the check of the chat, a turn for each message.
+What one kind costs says nothing about the other, so each has estimates of its
+own.
 
 - Before a paid run, `check` refuses it when the spend so far (the whole
   ledger's total) plus the run's estimate would pass the ceiling, or when its
-  model has no price here. Until a complete stage-2 run on the model is in
-  the ledger, the estimate is the first estimate below, scaled to the run's
-  ticks; after that, it is the largest cost per tick of a complete stage-2
-  run on the model, times the run's ticks, times 1.25.
-- During the run, `RunGuard.stop_reason` stops it after a tick once another
-  tick could take the spend past the ceiling. A run may cost more than its
+  model has no price here. Until a complete run of its kind on the model is in
+  the ledger, the estimate is the kind's first estimate below, scaled to the
+  run's turns; after that, it is the largest cost per turn of such a run,
+  times the run's turns, times 1.25.
+- During the run, `RunGuard.stop_reason` stops it after a turn once another
+  one could take the spend past the ceiling. A run may cost more than its
   estimate: the estimate only decides whether a run may start.
 - Before each request of the run, `RunGuard.check_request` refuses it once it
   could take the spend past the ceiling, so a turn of many requests can't
   either. What it could cost is the run's costliest request so far plus the
   longest reply the agent allows (`full_reply_cost`).
 - Every paid run adds one line to the ledger, `runs/ledger.jsonl`, however
-  it ends, with its tokens by type, its cost and `"stage": 2`. Stage 1's
-  lines have no stage and count as stage 1.
+  it ends, with its kind, its tokens by type, its cost and `"stage": 3`. A
+  line without a stage is stage 1's, and one without a kind is a review's.
 - While a paid run goes on, the line it would leave is in `open-run.json`
   beside the ledger, brought up to date before each request and after each
-  tick. A run ends by adding its line and deleting that file (`close_run`). If
+  turn. A run ends by adding its line and deleting that file (`close_run`). If
   the process is killed first, the file stays, and no paid run may start
   before `settle` enters it in the ledger. As it refuses a second run beside
   one that is going on too, the spend a run starts from doesn't change under
   it.
 
-The ledger counts in two stages. Stage 1 is the paid runs of the project's
-first version, on other plants; stage 2 is every one since. Stage 1's cost
-still counts under the ceiling, but no estimate uses it.
+The ledger counts in three stages. Stage 1 is the paid runs of the project's
+first version, on other plants. Stage 2 is the runs of Claude's review of the
+schedule at every tick, and stage 3 is every run since Claude became the
+operator in the chat. Stage 1's cost still counts under the ceiling, but no
+estimate uses it.
 
 What the ledger can't show is a request that failed, or whose reply broke off
 on the way: the final usage report never comes, though the API may bill it. A
@@ -56,14 +63,23 @@ CEILING = 125.00
 # The ledger of this repository, wherever the command is run from.
 LEDGER_PATH = Path(__file__).resolve().parents[2] / "runs" / "ledger.jsonl"
 OPEN_RUN_FILE = "open-run.json"  # beside the ledger: the paid run in progress
-STAGE = 2  # the stage every new ledger line belongs to
+STAGE = 3  # the stage every new ledger line belongs to
 FIRST_STAGE = 1  # the stage of a ledger line that names none
 
-# The estimate of a run on a model before a complete stage-2 run on it is measured,
-# per FIRST_ESTIMATE_TICKS ticks.
-FIRST_ESTIMATE_TICKS = 50
-FIRST_ESTIMATES = {"claude-opus-5-5": 6.00, "claude-haiku-5-5": 0.25}
-ESTIMATE_MARGIN = 1.25  # on the largest measured cost per tick
+
+@dataclass(frozen=True)
+class RunKind:
+    """A kind of paid run, and what one is estimated to cost before any is measured."""
+
+    name: str  # as its ledger lines have it
+    turn: str  # what starts each of Claude's turns
+    turns: int  # the length of a usual run, which `first_estimates` are for
+    first_estimates: Mapping[str, float]  # model -> $
+
+
+REVIEW = RunKind("review", "tick", 50, {"claude-opus-5-5": 6.00, "claude-haiku-5-5": 0.25})
+CHAT = RunKind("chat", "message", 12, {"claude-opus-5-5": 1.50, "claude-haiku-5-5": 0.10})
+ESTIMATE_MARGIN = 1.25  # on the largest measured cost per turn
 
 MILLION = 1_000_000
 # The table has no price for cache writes kept for 1 hour (the agent keeps them
@@ -158,14 +174,15 @@ class LedgerEntry:
 
     run: str  # the run's folder name
     model: str
-    ticks: int  # the ticks the run was set to last
-    ticks_completed: int  # the ticks Claude reviewed
-    complete: bool  # every tick was reviewed, or for a failed turn the planner's schedule stood
+    ticks: int  # the turns Claude was to have: a review's ticks, or a chat check's messages
+    ticks_completed: int  # those it completed
+    complete: bool  # Claude had every one of its turns, failed ones included
     stop_reason: str | None
     tokens: dict[str, int]
     cost: float
     compaction: bool  # the conversation was summarized
     failed_turns: int = 0  # turns that failed or were refused: a failed request isn't counted
+    kind: str = REVIEW.name
     stage: int = STAGE
     time: str = field(default_factory=_now)
 
@@ -253,39 +270,46 @@ def spent(entries: Iterable[Mapping[str, Any]]) -> float:
 
 
 def spent_by_stage(entries: Iterable[Mapping[str, Any]]) -> dict[int, tuple[float, int]]:
-    """Each stage's spend and number of paid runs, by stage; this stage always listed."""
-    by_stage: dict[int, tuple[float, int]] = {STAGE: (0.0, 0)}
+    """Each stage's spend and number of paid runs, by stage, those without one included."""
+    by_stage = {stage: (0.0, 0) for stage in range(FIRST_STAGE, STAGE + 1)}
     for entry in entries:
-        total, runs = by_stage.get(stage_of(entry), (0.0, 0))
+        total, runs = by_stage[stage_of(entry)]
         by_stage[stage_of(entry)] = (total + entry["cost"], runs + 1)
-    return dict(sorted(by_stage.items()))
+    return by_stage
 
 
-def measured_cost_per_tick(model: str, entries: Iterable[Mapping[str, Any]]) -> float | None:
-    """The largest cost per tick of a complete stage-2 run on `model`; None before one exists.
+def measured_cost_per_turn(
+    model: str, entries: Iterable[Mapping[str, Any]], kind: RunKind = REVIEW
+) -> float | None:
+    """The largest cost per turn of a complete run of this kind on `model`; None before one
+    exists. Stage 1's runs don't count.
 
-    Per tick Claude reviewed: a failed turn's cost may be missing, and would
-    make the ticks look cheaper than they are.
+    Per turn Claude completed: a failed turn's cost may be missing, and would
+    make the turns look cheaper than they are.
     """
-    per_tick = [
+    per_turn = [
         entry["cost"] / entry["ticks_completed"]
         for entry in entries
-        if stage_of(entry) == STAGE
+        if stage_of(entry) > FIRST_STAGE
+        and entry.get("kind", REVIEW.name) == kind.name
         and entry["model"] == model
         and entry["complete"]
         and entry["ticks_completed"] > 0
     ]
-    return max(per_tick) if per_tick else None
+    return max(per_turn) if per_turn else None
 
 
-def estimate(model: str, ticks: int, entries: Iterable[Mapping[str, Any]]) -> float:
-    """The estimated cost in USD of a `ticks`-tick run on `model`, given the ledger."""
-    per_tick = measured_cost_per_tick(model, entries)
-    if per_tick is not None:
-        return per_tick * ticks * ESTIMATE_MARGIN
-    if model not in FIRST_ESTIMATES:
+def estimate(
+    model: str, turns: int, entries: Iterable[Mapping[str, Any]], kind: RunKind = REVIEW
+) -> float:
+    """The estimated cost in USD of a run of this kind and this many turns on `model`, given the
+    ledger."""
+    per_turn = measured_cost_per_turn(model, entries, kind)
+    if per_turn is not None:
+        return per_turn * turns * ESTIMATE_MARGIN
+    if model not in kind.first_estimates:
         raise Refused(f"{model} has no first estimate in the budget guard.")
-    return FIRST_ESTIMATES[model] * ticks / FIRST_ESTIMATE_TICKS
+    return kind.first_estimates[model] * turns / kind.turns
 
 
 # --- The guard ----------------------------------------------------------------------
@@ -298,20 +322,21 @@ class RunGuard:
     model: str
     estimate: float
     spent_before: float  # the ledger's total when the run started
-    ticks: int
+    turns: int
+    kind: RunKind = REVIEW
     cost: float = 0.0  # the run's cost at the last check
-    costliest_tick: float = 0.0
+    costliest_turn: float = 0.0
 
     def stop_reason(self, usage: Sequence[Usage]) -> str | None:
-        """Why the run must stop, given all its usage so far, or None. Call it after every tick."""
+        """Why the run must stop, given all its usage so far, or None. Call it after every turn."""
         now = cost(self.model, usage)
-        self.costliest_tick = max(self.costliest_tick, now - self.cost)
+        self.costliest_turn = max(self.costliest_turn, now - self.cost)
         self.cost = now
-        next_tick = max(
-            self.estimate / self.ticks, self.costliest_tick, self._next_request_cost(usage)
+        next_turn = max(
+            self.estimate / self.turns, self.costliest_turn, self._next_request_cost(usage)
         )
-        if self.spent_before + now + next_tick > CEILING:
-            return f"another tick could take the spend past the ${CEILING:.2f} ceiling"
+        if self.spent_before + now + next_turn > CEILING:
+            return f"another {self.kind.turn} could take the spend past the ${CEILING:.2f} ceiling"
         return None
 
     def check_request(self, usage: Sequence[Usage]) -> None:
@@ -327,8 +352,9 @@ class RunGuard:
         return costliest + full_reply_cost(self.model)
 
 
-def check(model: str, ticks: int, ledger: Path = LEDGER_PATH) -> RunGuard:
-    """The guard for a paid run of `ticks` ticks on `model`, if the budget allows the run.
+def check(model: str, turns: int, ledger: Path = LEDGER_PATH, kind: RunKind = REVIEW) -> RunGuard:
+    """The guard for a paid run of this kind and this many turns on `model`, if the budget allows
+    the run.
 
     Raises `Refused` when the model has no price, when another paid run is
     going on or was killed (`open-run.json`), or when the spend so far plus
@@ -338,10 +364,10 @@ def check(model: str, ticks: int, ledger: Path = LEDGER_PATH) -> RunGuard:
     if open_run_path(ledger).exists():
         raise Refused(_open_run_refusal(ledger))
     entries = read_ledger(ledger)
-    so_far, run_estimate = spent(entries), estimate(model, ticks, entries)
+    so_far, run_estimate = spent(entries), estimate(model, turns, entries, kind)
     if so_far + run_estimate > CEILING:
         raise Refused(
             f"${so_far:.2f} of the ${CEILING:.2f} budget is spent, and this run's estimate of "
             f"${run_estimate:.2f} would pass it."
         )
-    return RunGuard(model, run_estimate, so_far, ticks)
+    return RunGuard(model, run_estimate, so_far, turns, kind)

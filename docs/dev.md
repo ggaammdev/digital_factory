@@ -87,8 +87,12 @@ digital_factory/
     system_instruction.txt  the review's system prompt; the plant's rules go where it says {rules}
     operator_instruction.txt  the operator's, in the same way
   evaluation/
-    __main__.py             python -m digital_factory.evaluation run|shadow|records|report|budget
-    harness.py              run_planner_run, run_agent and run_agent_in_shadow: one run into runs/<config>__<who>__seed<k>/, skipped once done
+    __main__.py             python -m digital_factory.evaluation run|shadow|chat|records|report|budget
+    harness.py              run_planner_run, run_agent and run_agent_in_shadow: one run into runs/<config>__<who>__seed<k>/, skipped once done; what every paid run accounts for
+    chat_check.py           run_chat: a check of the chat, twelve messages to the operator, and recheck, which judges a stored one again
+    chat_script.py          the twelve messages, and how the names in them are picked from the plant's state
+    chat_verdicts.py        verdict: whether Claude did what a message asked, and nothing else
+    chat_figures.py         whether the figures in a reply are the plant's
     budget.py               the budget guard: prices, the spend ledger and the $125.00 ceiling for paid runs
     runner.py               run_planner: a planner runs a plant, its decisions in the decision log
     metrics.py              compute: a run's operational metrics, from its plant's SQLite file
@@ -133,7 +137,7 @@ Data the app and the harness write is git-ignored: `factory.db` and its `factory
 ```bash
 venv/bin/streamlit run app.py                     # the chat page; DIGITAL_FACTORY_CONFIG picks the plant config
 venv/bin/python -m digital_factory --help         # the command line: --config, --seed, --planner, --autopilot, --review
-venv/bin/python -m digital_factory.evaluation --help   # run, shadow, records, report and budget
+venv/bin/python -m digital_factory.evaluation --help   # run, shadow, chat, records, report and budget
 venv/bin/python -m digital_factory.training --help     # train a policy for a plant
 ```
 
@@ -141,10 +145,11 @@ Both call Claude only for a message; the command line's `--review` calls it on e
 
 ## Runs, the ledger and the report
 
-The evaluation harness (`evaluation/harness.py`, through the `run` and `shadow` commands) keeps three things apart:
+The evaluation harness (`evaluation/harness.py`, through the `run`, `shadow` and `chat` commands) keeps four things apart:
 
 - **A run** is one decider on one plant config and seed, for a set number of ticks: a planner alone (`run --who planners` or a planner's name, free), Claude reviewing a planner's schedule in closed-loop control (`run --who agent --paid`), or the same in shadow mode beside that planner (`shadow --paid`). It is stored in `runs/<config>__<who>__seed<k>/`, where `<config>` is the config's `name` (not its file name) and `<who>` is `planner-<name>`, `agent-<model>-with-<planner>` or `shadow-<model>-vs-<planner>`. The folder holds `plant.db`, the plant's history and decision log, started fresh, and `result.json`: what was run, how far it got, its operational metrics, the commit measured and when the run finished, and for a run on Claude its tokens, cost, failed turns and how Claude changed the planner's schedule. A run whose `result.json` exists is skipped, even if its config file changed since, so delete its folder to measure it again. A run cut short by an exception or Ctrl+C writes no `result.json`, so it runs again next time, and that attempt first moves the leftover files into `interrupted-<n>/` in the run's folder.
-- **The ledger**, `runs/ledger.jsonl`, has one line per paid run, however it ended: its tokens by type and its cost. The budget guard (`evaluation/budget.py`) reads it. Before a paid run starts, it refuses the run if the ledger's total plus the run's estimate would pass $125.00; the estimate is a fixed first guess per model until a complete run on that model is in the ledger (among the lines with `"stage": 2`), then the largest cost per tick of such a run, times the run's ticks, times 1.25. During the run, it refuses a request, and stops the run after a tick, once another could take the spend past the ceiling. `budget` prints what is spent, what remains and each model's estimate. A paid run whose process is killed leaves `runs/open-run.json`, and no other paid run starts until `budget --settle` enters it in the ledger. Deleting a run's folder doesn't take its cost out of the ledger.
+- **A check of the chat** (`chat --paid`) is a run of another kind: a fixed conversation of twelve messages with Claude as the operator, on seed 0 after 20 ticks of autopilot. Code, not a model, decides whether each message passed: from what changed on the plant and, for some, from the reply's words. It is stored in `runs/<config>__chat-<model>__seed0/`, and its `result.json` keeps everything the verdicts rest on. So when a check itself proves wrong, correct it and use `chat --recheck`, which judges the stored conversation again for free.
+- **The ledger**, `runs/ledger.jsonl`, has one line per paid run, however it ended: its tokens by type and its cost. The budget guard (`evaluation/budget.py`) reads it. Before a paid run starts, it refuses the run if the ledger's total plus the run's estimate would pass $125.00; the estimate is a fixed first guess for each model and kind of run (a review or a check of the chat) until a complete one is in the ledger (stage 1's lines, from the first version, don't count), then the largest cost per turn of such a run, times the run's turns, times 1.25. A turn is a tick of a review or a message of the chat. During the run, it refuses a request, and stops the run after a turn, once another could take the spend past the ceiling. `budget` prints what is spent, what remains and each model's estimate. A paid run whose process is killed leaves `runs/open-run.json`, and no other paid run starts until `budget --settle` enters it in the ledger. Deleting a run's folder doesn't take its cost out of the ledger.
 - **The report**, `docs/evaluation.md`, is written by `report` from the `result.json` files in `runs/` alone (`--runs` and `--out` choose other paths). It takes only runs that can be compared: complete ones of 50 ticks by the dispatch planners, and of Claude's review only paid ones in closed-loop control on the default model and planner. It names the runs it leaves out. It reads no ledger and no clock, so the same runs give the same file, and every number in it comes from the runs: costs are the reported runs' own, not the ledger's total. It is committed; `runs/` is not. To change it, change `evaluation/report.py` or the runs, then run `report` again.
 
 Tests run the harness on the scripted model in temporary folders, so they make no paid calls and never add to the ledger.
