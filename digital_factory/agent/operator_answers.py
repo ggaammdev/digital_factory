@@ -80,10 +80,14 @@ def _room(state: State, job: JobView) -> list[str]:
     return [f"at most {plural(lock.ahead, 'waiting job')} before it"]
 
 
+def placed_jobs(state: State) -> list[JobView]:
+    """The jobs a person locked or holds, machine by machine in queue order."""
+    return [job for job in state.snapshot.jobs if job.state == "held" or job.id in state.locks]
+
+
 def placed_text(state: State) -> str:
-    """The jobs a person locked or holds, a line each, machine by machine in queue order: for a
-    person to read."""
-    placed = [job for job in state.snapshot.jobs if job.state == "held" or job.id in state.locks]
+    """The jobs a person locked or holds, a line each: for a person to read."""
+    placed = placed_jobs(state)
     if not placed:
         return "No job is locked or held."
     return "\n".join(", ".join([job_row(state, job), *_room(state, job)]) for job in placed)

@@ -1,13 +1,13 @@
 # Digital Factory
 
-**Digital Factory** is the autonomous control loop of a digital twin for a manufacturing plant. Each tick, about an hour of plant time, a planner written in code schedules the customers' orders on the machines. Then Claude, an AI model, reviews the schedule and may change it, and the plant works the tick.
+**Digital Factory** is the autonomous control loop of a digital twin for a manufacturing plant. Each tick, about an hour of plant time, a planner written in code schedules the customers' orders on the machines, and the plant works them. Claude, an AI model, answers a person's questions and makes the changes they ask for. It can also review every tick's schedule and change it.
 
 Today the loop runs against an **emulated plant**: a simulated factory that stands in for a physical one. It becomes a digital twin when a real plant's data feeds it and its decisions are written back to that plant.
 
 ## What it does
 
 - **Plans in code, reviews with Claude**: Three planners schedule every order by a dispatch rule. Claude can then move, hold or release a job, repair a machine, or change how much stock a product family keeps, and nothing else.
-- **Runs on its own or with a person**: On autopilot Claude reviews tick after tick (closed-loop control). In the chat, a person asks questions, asks for changes, or overrules Claude (supervised mode).
+- **Runs on its own or with a person**: On autopilot the planner runs the plant tick after tick, with Claude's review if you want it (closed-loop control). In the chat, a person asks Claude questions or has it change something, and the planner works around the change (supervised mode).
 - **Keeps Claude within bounds**: If Claude's turn fails on autopilot, the planner's schedule stands as the fallback and the plant goes on. Write-back limits can cap what Claude changes in a tick.
 - **Scales**: Plants are config files, and a generator writes new ones. One with 20 SKUs and one with 5,000 are included, and what Claude is sent doesn't grow with the SKUs.
 - **Measures itself**: Every decision goes to a decision log. Claude's review is compared with the planners alone on the same orders, and shadow mode records what Claude would change without applying it.
@@ -41,15 +41,15 @@ pip install --index-url https://download.pytorch.org/whl/cpu torch==2.16.0
 python -m digital_factory.evaluation run --config configs/small.toml --who family_batch --seeds 0 --ticks 50
 ```
 
-### Run it with Claude (paid)
-
-Sign in with the Anthropic CLI (`ant auth login`), or set `ANTHROPIC_API_KEY` to a key from the [Claude Console](https://platform.claude.com/). Then start the chat page:
+### Watch it run and talk to Claude (messages are paid)
 
 ```bash
 streamlit run app.py
 ```
 
-Ask "What needs attention?", or set a number of ticks in the sidebar and click **Start autopilot**. Every tick calls Claude and is **billed to your Claude account**: about $0.02 a tick on the small plant in earlier autopilot runs. `python -m digital_factory --review` does the same in a terminal. Without `--review`, a planner runs the plant there by itself, and only your messages to Claude are billed.
+Click **Start** in the sidebar, and a planner runs the plant, which is free. Ask Claude "What needs attention?", or tell it what to change. Messages are **billed to your Claude account** and need credentials: sign in with the Anthropic CLI (`ant auth login`), or set `ANTHROPIC_API_KEY` to a key from the [Claude Console](https://platform.claude.com/).
+
+`python -m digital_factory` does the same in a terminal. With `--review`, Claude reviews every tick there, and each one is billed: about $0.02 on the small plant in earlier runs.
 
 [Usage](docs/usage.md) has every command and option, and how to write a plant config.
 

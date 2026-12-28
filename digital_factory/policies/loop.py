@@ -19,12 +19,17 @@ The tick at rest has one planner row in the decision log, however often it is
 planned: the state the planner saw the first time, everything it did since, and
 the settings it planned with last. A person's own changes aren't in it.
 
+An exception of the planner or the plant can leave a tick worked and the next one
+not planned, or a change made and not planned around. So the loop is `broken` from
+then on, and refuses to go on.
+
 One thread owns the loop and its plant. Nothing here is locked against another
 thread, so a user interface with several calls the loop from one of them only.
 """
 
 from collections import deque
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -65,8 +70,10 @@ class ControlLoop:
     more of them, until the next `start`; it is None when the autopilot ran them all or was
     paused. `recent` holds the last `RECENT_TICKS` ticks worked, oldest first.
 
-    An exception of the planner or the plant reaches the caller, who must not go on with the
-    loop after it: a tick may be worked and the next one not planned.
+    An exception of the planner or the plant reaches the caller, and stays in `broken`: whoever
+    didn't see it, because it came while Claude called a tool, finds it there. After it `step`,
+    `start` and every change raise RuntimeError. What the loop only refuses, with a ValueError,
+    changes nothing and doesn't break it.
     """
 
     def __init__(
@@ -84,12 +91,29 @@ class ControlLoop:
         self.remaining = 0
         self.stopped: str | None = None
         self.recent: deque[RecentTick] = deque(maxlen=RECENT_TICKS)
+        self.broken: BaseException | None = None
         self._planned = self._plan()
 
     @property
     def plan(self) -> Plan:
         """What the planner did at the tick at rest: all its actions so far, and its note."""
         return self._planned.plan
+
+    def _refuse_if_broken(self) -> None:
+        if self.broken is not None:
+            raise RuntimeError(
+                "The planner or the plant failed halfway through a tick or a change, so the plant "
+                f"can't go on ({type(self.broken).__name__}: {self.broken})."
+            ) from self.broken
+
+    @contextmanager
+    def _all_or_broken(self) -> Iterator[None]:
+        """Around what must be done to its end: whatever breaks it off leaves the loop broken."""
+        try:
+            yield
+        except BaseException as error:  # Ctrl+C leaves it half done too
+            self.broken = error
+            raise
 
     # --- The clock ---
 
@@ -101,15 +125,17 @@ class ControlLoop:
         nothing. The autopilot stops before that. A plant without the cash to go on can still
         be stepped: its time passes.
         """
+        self._refuse_if_broken()
         self.plant.check_run(1)
-        before = self.plant.snapshot()
-        self.plant.tick()
-        after = self.plant.snapshot()
-        self._set_locks(refresh(self.settings.locks, before, after))
-        self.recent.append(RecentTick(before.tick, after.last_tick, self.plan.note))
-        self.remaining = max(0, self.remaining - 1)
-        self._planned = self._plan()
-        self._stop_if_over()
+        with self._all_or_broken():
+            before = self.plant.snapshot()
+            self.plant.tick()
+            after = self.plant.snapshot()
+            self._set_locks(refresh(self.settings.locks, before, after))
+            self.recent.append(RecentTick(before.tick, after.last_tick, self.plan.note))
+            self.remaining = max(0, self.remaining - 1)
+            self._planned = self._plan()
+            self._stop_if_over()
 
     def start(self, ticks: int) -> None:
         """Set the autopilot to run `ticks` ticks from here, in place of any it had left.
@@ -118,12 +144,14 @@ class ControlLoop:
         the plant's orders: it stops where they end. If no tick can be run at all, it is over at
         once, and `stopped` says why.
         """
+        self._refuse_if_broken()
         if not isinstance(ticks, int) or not 1 <= ticks <= MAX_AUTOPILOT_TICKS:
             raise ValueError(
                 f"The autopilot runs 1 to {MAX_AUTOPILOT_TICKS} ticks at a time, not {ticks!r}."
             )
-        self.remaining, self.stopped = ticks, None
-        self._stop_if_over()
+        with self._all_or_broken():
+            self.remaining, self.stopped = ticks, None
+            self._stop_if_over()
 
     def pause(self) -> None:
         """End the autopilot's run. The plant stays where it is, with its tick planned."""
@@ -152,38 +180,44 @@ class ControlLoop:
         A job that was moved is locked at the place it got. After any other change the locks
         follow the queues.
         """
-        before = self.plant.snapshot()
-        result = self.plant.apply(action)
-        if result.ok:
-            locks, after = self.settings.locks, self.plant.snapshot()
-            if action.kind == "move_job":
-                self._set_locks(add_lock(locks, after, action.args["job"]))
-            else:
-                self._set_locks(refresh(locks, before, after))
-            self._plan_again()
+        self._refuse_if_broken()
+        with self._all_or_broken():
+            before = self.plant.snapshot()
+            result = self.plant.apply(action)
+            if result.ok:
+                locks, after = self.settings.locks, self.plant.snapshot()
+                if action.kind == "move_job":
+                    self._set_locks(add_lock(locks, after, action.args["job"]))
+                else:
+                    self._set_locks(refresh(locks, before, after))
+                self._plan_again()
         return result
 
     def set_cover(self, family: str, ticks: int) -> None:
         """Keep `ticks` ticks of expected demand in stock for each SKU of a family made to stock,
         and plan the tick again. Raises ValueError, in words, when `family` isn't such a family
         or `ticks` isn't a whole number from 0 up."""
+        self._refuse_if_broken()
         if not any(f.name == family and f.kind == "stock" for f in self.plant.config.families):
             raise ValueError(
                 f"No family made to stock is named {family!r}: only such a family has a cover."
             )
         if not isinstance(ticks, int) or ticks < 0:
             raise ValueError(f"A cover is a whole number of ticks, 0 or more, not {ticks!r}.")
-        cover = {**self.settings.stock_cover, family: ticks}
-        self.settings = replace(self.settings, stock_cover=cover)
-        self._plan_again()
+        with self._all_or_broken():
+            cover = {**self.settings.stock_cover, family: ticks}
+            self.settings = replace(self.settings, stock_cover=cover)
+            self._plan_again()
 
     def drop_lock(self, job: str) -> None:
         """Give a job a person placed back to the planner, and plan the tick again. A held job
         stays held. Raises ValueError, in words, when the job has no lock."""
+        self._refuse_if_broken()
         if all(lock.job != job for lock in self.settings.locks):
             raise ValueError(f"Job {job} isn't locked.")
-        self._set_locks(drop(self.settings.locks, job))
-        self._plan_again()
+        with self._all_or_broken():
+            self._set_locks(drop(self.settings.locks, job))
+            self._plan_again()
 
     def _set_locks(self, locks: tuple[Lock, ...]) -> None:
         self.settings = replace(self.settings, locks=locks)

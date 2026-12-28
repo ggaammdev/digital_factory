@@ -108,7 +108,7 @@ class AgentEvent:
 
 @dataclass
 class Turn:
-    """One turn of a session, as plain data: what the chat UI redraws.
+    """One turn of a session, as plain data: what a user interface shows of it.
 
     `prompt` is the text of the message that started the turn: a person's, or
     the autopilot's standing message (then `autopilot` is True). `message_id`

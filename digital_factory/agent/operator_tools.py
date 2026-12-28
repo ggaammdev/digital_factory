@@ -39,11 +39,14 @@ from digital_factory.agent.operator_answers import (
     released,
 )
 from digital_factory.agent.tools import ScheduleTools, TurnActivity, read_descriptions
-from digital_factory.plant.config import PlantConfig, plain_number, plural
+from digital_factory.plant.config import CHANGE_KINDS, PlantConfig, plain_number, plural
 from digital_factory.plant.interface import Action, ActionResult
 from digital_factory.policies.base import PlannerSettings
 from digital_factory.policies.loop import MAX_AUTOPILOT_TICKS, ControlLoop
 from digital_factory.policies.planners import MIN_STOCK_TARGET
+
+# The tools that change something, or are refused it: a person is shown what came of them.
+CHANGING_TOOLS = (*CHANGE_KINDS, "drop_lock", "start_autopilot", "pause_autopilot")
 
 
 class OperatorTools(ScheduleTools):

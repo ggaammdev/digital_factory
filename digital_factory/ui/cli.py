@@ -11,7 +11,6 @@ With `--review` it is the command line of Claude's review instead
 
 import logging
 import re
-import shlex
 import signal
 import sys
 from argparse import ArgumentParser, Namespace
@@ -23,19 +22,22 @@ from digital_factory.agent import conversation
 from digital_factory.agent.conversation import AgentEvent
 from digital_factory.agent.operator import Operator
 from digital_factory.agent.operator_answers import happened
-from digital_factory.plant.config import CHANGE_KINDS, PlantConfig, dollars, plural
+from digital_factory.agent.operator_tools import CHANGING_TOOLS
+from digital_factory.plant.config import PlantConfig, dollars, plural
 from digital_factory.plant.interface import Snapshot
 from digital_factory.plant.summary import is_at_risk, is_late
 from digital_factory.policies.loop import MAX_AUTOPILOT_TICKS, ControlLoop, RecentTick
 from digital_factory.policies.policy_files import TRAINING_COMMAND, check_policy, policy_path
 from digital_factory.policies.registry import PLANNER_NAMES, RL_PLANNER, default_planner
 from digital_factory.ui import review_cli
-from digital_factory.ui.session import new_operator, no_tick_reason
+from digital_factory.ui.session import (
+    NO_POLICY,
+    new_operator,
+    no_tick_reason,
+    training_command,
+)
 
 COMMANDS = "status, step, autopilot N, locks, drop J12, exit"
-
-# The tools whose answer is printed: all that change something.
-CHANGES = (*CHANGE_KINDS, "drop_lock", "start_autopilot", "pause_autopilot")
 
 # What failed is printed at the prompt, so its line in the log needn't be there too.
 _NOT_ON_SCREEN = logging.NullHandler()
@@ -215,6 +217,9 @@ def send(operator: Operator, text: str) -> None:
             "new one."
         )
         return
+    if loop.broken is not None:  # in a tool of Claude's, who was told of it and went on
+        with _failure_ends_the_command("during Claude's turn"):
+            raise loop.broken
     if loop.remaining:
         run_autopilot(loop)
 
@@ -237,7 +242,7 @@ def print_turn(events: Iterable[AgentEvent]) -> None:
             print(f"Claude: {event.text}")
             replied = True
         else:
-            review_cli.print_step(event, CHANGES)
+            review_cli.print_step(event, CHANGING_TOOLS)
     if writing:
         print()
     elif not replied:  # such as after a change that says enough
@@ -285,7 +290,7 @@ def _planner_name(parser: ArgumentParser, args: Namespace, config: PlantConfig) 
         try:
             check_policy(policy_path(config))
         except ValueError as error:
-            parser.error(str(error).replace(TRAINING_COMMAND, _training_command(args.config)))
+            parser.error(str(error).replace(TRAINING_COMMAND, training_command(args.config)))
     return name
 
 
@@ -295,15 +300,7 @@ def _planner_line(args: Namespace, name: str) -> str:
         return f"Planner: {name}, a reinforcement-learning planner."
     if args.planner:
         return f"Planner: {name}."
-    return (
-        f"Planner: {name}, since there is no trained policy of this plant for the {RL_PLANNER} "
-        f"planner. To train one:\n  {_training_command(args.config)}"
-    )
-
-
-def _training_command(config_path: str) -> str:
-    """The command that trains a policy for the plant of this config."""
-    return TRAINING_COMMAND.replace("<config file>", shlex.quote(config_path))
+    return f"Planner: {name}, since {NO_POLICY}. To train one:\n  {training_command(args.config)}"
 
 
 def _prompt(operator: Operator) -> None:

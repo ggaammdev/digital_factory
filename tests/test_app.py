@@ -1,7 +1,8 @@
-"""Tests for the Streamlit chat UI, run headless with Streamlit's AppTest.
+"""Tests for the Streamlit chat page, run headless with Streamlit's AppTest.
 
 Claude is replaced by the scripted chat model from test_agent, so these need no credentials or
-network access, and what the page stores goes to a temporary folder.
+network access, and what the page stores goes to a temporary folder. AppTest doesn't draw the page
+again by itself while the plant runs: `draw` does.
 """
 
 import os
@@ -9,7 +10,6 @@ import tempfile
 import threading
 import unittest
 from contextlib import chdir
-from functools import partial
 from pathlib import Path
 from unittest.mock import patch
 
@@ -17,17 +17,26 @@ from langchain_core.messages import AIMessage
 from streamlit.testing.v1 import AppTest
 
 from digital_factory.agent import conversation
+from digital_factory.agent.claude import make_claude
 from digital_factory.evaluation.metrics import compute
 from digital_factory.plant.emulated import EmulatedPlant
 from digital_factory.plant.history import History
 from digital_factory.policies.base import PlannerSettings, planner_tick
-from digital_factory.ui import chat
-from digital_factory.ui.session import CONFIG_VARIABLE, DB_PATH, SessionHistory
-from tests.test_agent import CONFIGS, OVERLOADED, PLANNER, SMALL, ScriptedChatModel, tool_calls
+from digital_factory.ui import chat, sidebar
+from digital_factory.ui.formatting import md
+from digital_factory.ui.session import CONFIG_VARIABLE, DB_PATH, SessionHistory, new_operator
+from tests.test_agent import (
+    CONFIGS,
+    PLANNER,
+    SMALL,
+    MockClaudeAPI,
+    ScriptedChatModel,
+    tool_calls,
+)
 
 # The launcher at the repository root, as `streamlit run app.py` starts it.
 APP = str(Path(__file__).resolve().parents[1] / "app.py")
-LOOK = tool_calls(("get_overview", {}))
+SECONDS = 30  # more than anything here takes
 
 
 class InTemporaryFolder(unittest.TestCase):
@@ -36,31 +45,70 @@ class InTemporaryFolder(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.enterContext(chdir(folder.name))  # factory.db goes to the working directory
         self.enterContext(patch.dict(os.environ))
-        os.environ.pop(CONFIG_VARIABLE, None)
+        for name in [n for n in os.environ if n.startswith("ANTHROPIC_") or n == CONFIG_VARIABLE]:
+            del os.environ[name]
+        os.environ["HOME"] = folder.name  # no login of the developer's is there
 
 
-class TestChatApp(InTemporaryFolder):
-    def run_app(self, *replies, config="small"):
-        """Start the page on a plant, with a scripted model that gives these replies in order."""
-        os.environ[CONFIG_VARIABLE] = str(CONFIGS / f"{config}.toml")
-        self.llm = ScriptedChatModel(replies=list(replies))
+class TestChatPage(InTemporaryFolder):
+    def run_app(self, *replies, config=CONFIGS / "small.toml", planner="hand_set", llm=None):
+        """Start the page on a plant with seed 0, and a scripted model that gives these replies in
+        order. `hand_set` needs no PyTorch; the page itself names no planner. The autopilot runs
+        without waiting."""
+        os.environ[CONFIG_VARIABLE] = str(config)
+        self.llm = llm or ScriptedChatModel(replies=list(replies))
+
+        def seeded(config, history):
+            self.loop = (operator := new_operator(config, planner, 0, history)).loop
+            return operator
+
         # Replaces the real Claude: nothing here reaches the Anthropic API.
         self.enterContext(patch.object(conversation, "make_claude", lambda model: self.llm))
-        app = AppTest.from_file(APP, default_timeout=30).run()
+        self.enterContext(patch.multiple(chat, new_operator=seeded, PACE=0.0))
+        return self.draw(AppTest.from_file(APP, default_timeout=SECONDS))
+
+    def draw(self, app):
+        app.run()
         self.assertFalse(app.exception, app.exception)
         return app
 
-    def send(self, app, text):
-        app.chat_input[0].set_value(text).run()
-        self.assertFalse(app.exception, app.exception)
+    def rest(self, app):
+        """Draw the page once nothing goes on any more."""
+        self.assertTrue(app.session_state["worker"].wait(SECONDS))
+        return self.draw(app)
 
-    def click(self, app, label):
-        next(button for button in app.button if button.label == label).click().run()
-        self.assertFalse(app.exception, app.exception)
+    def button(self, app, name):
+        """A button by its label or its key, or None."""
+        return next((b for b in app.button if name in (b.label, b.key)), None)
+
+    def click(self, app, name):
+        self.assertFalse(self.button(app, name).disabled)
+        self.button(app, name).click()
+        return self.draw(app)
+
+    def send(self, app, text):
+        app.chat_input[0].set_value(text)
+        return self.draw(app)
 
     def autopilot(self, app, ticks):
         app.sidebar.number_input[0].set_value(ticks)
-        self.click(app, "Start autopilot")
+        return self.click(app, "Start")
+
+    def hold(self, tick):
+        """Have the plant stand still in the middle of a tick, once it gets there: (an event that
+        says it is there, an event to set for it to go on)."""
+        work, there, go_on = self.loop.plant.tick, threading.Event(), threading.Event()
+
+        def work_and_wait():
+            now = self.loop.plant.clock
+            work()
+            if now == tick:
+                there.set()
+                go_on.wait(SECONDS)
+
+        self.loop.plant.tick = work_and_wait
+        self.addCleanup(go_on.set)
+        return there, go_on
 
     def tile(self, app, label):
         return next(tile.value for tile in app.sidebar.metric if tile.label == label)
@@ -68,120 +116,147 @@ class TestChatApp(InTemporaryFolder):
     def captions(self, block):
         return " | ".join(caption.value for caption in block.caption)
 
-    def test_a_message_shows_the_reply_and_its_steps_and_moves_the_plant_on(self):
+    def names(self, app):
+        return [message.name for message in app.chat_message]
+
+    def test_a_job_claude_moves_during_a_run_is_locked_until_it_is_dropped(self):
+        app = self.run_app()
+        self.assertIn("A planner runs this plant", app.main.markdown[0].value)
+        self.rest(self.autopilot(app, 5))
+        self.assertEqual((self.tile(app, "Tick"), self.names(app)), ("5", ["autopilot"]))
+        self.assertEqual(app.main.markdown[0].value, "Autopilot: 5 of 5 ticks, ticks 0 to 4")
+        self.assertRegex(
+            self.captions(app.main), r"\d+ orders shipped.* Cash down .*  \nFinished.$"
+        )
+
+        asked, answered = self.hold(8), self.hold(9)
+        self.autopilot(app, 20)
+        self.assertTrue(asked[0].wait(SECONDS))
+        job = self.loop.plant.snapshot().machines[0].queue[-1]  # the last one on M01
+        move = {"job": job, "machine": "M01", "position": 0}
+        self.llm.replies += [tool_calls(("move_job", move)), AIMessage("Done: $5 to ~$9.\nBye")]
+        self.send(app, f"Make {job} next on M01")
+        self.assertIn("Waiting for Claude", self.captions(app.main))
+        self.assertTrue(self.button(app, "Step").disabled)
+        asked[1].set()
+        self.assertTrue(answered[0].wait(SECONDS))
+        self.draw(app)
+
+        self.assertEqual(self.names(app), ["autopilot", "autopilot", "user", "assistant"])
+        self.assertIn("Autopilot: 4 of 20 ticks, ticks 5 to 8", [m.value for m in app.markdown])
+        self.assertIn("Done: \\$5 to \\~\\$9.  \nBye", [m.value for m in app.markdown])
+        (step,) = app.expander
+        self.assertTrue(step.label.startswith(f"Job {job} moved to M01"), step.label)
+        self.assertIn(f"**{job}** on M01, place 0, locked", [m.value for m in app.sidebar.markdown])
+        queue = app.sidebar.dataframe[-1].value.set_index("Job")["Place"]
+        self.assertEqual(queue[job], "0, locked")
+
+        self.click(app, f"drop-{job}")
+        answered[1].set()
+        self.rest(app)
+
+        self.assertIsNone(self.button(app, f"drop-{job}"))
+        self.assertIn("No job is locked or held.", self.captions(app.sidebar))
+        self.assertEqual(self.names(app)[-1], "person")
+        self.assertIn(f"{job}: lock dropped. It is on M0", self.captions(app.main))
+        self.assertIn("Autopilot: 20 of 20 ticks, ticks 5 to 24", [m.value for m in app.markdown])
+        self.assertEqual(self.tile(app, "Tick"), "25")
+
+    def test_only_ticks_move_the_clock_and_a_new_session_starts_over(self):
         app = self.run_app(
             tool_calls(
-                ("get_overview", {}), ("hold_job", {"job": "J99"}), ("get_machine", {"m": 1})
+                ("hold_job", {"job": "J3"}),
+                ("hold_job", {"job": "J99"}),
+                ("get_machine", {"m": 1}),
             ),
-            AIMessage("All fine: $5 to ~$9.\nGo on."),
+            AIMessage("I held J3."),
+            tool_calls(("start_autopilot", {"ticks": 2})),
+            AIMessage(""),
         )
+        self.rest(self.send(app, "Hold J3"))
         self.assertEqual(self.tile(app, "Tick"), "0")
-
-        self.send(app, "What needs attention?")
-
-        self.assertEqual([m.name for m in app.chat_message], ["user", "assistant"])
-        self.assertIn("All fine: \\$5 to \\~\\$9.  \nGo on.", [m.value for m in app.main.markdown])
-        self.assertIn("Tick 0. Planner: Queued", self.captions(app.main))
         self.assertEqual(
-            [(step.label, step.icon) for step in app.expander],
+            [(step.label.split(":")[0], step.icon) for step in app.expander],
             [
-                ("Read the overview", ":material/check:"),
-                # The plant refused the change.
+                ("Job J3 held", ":material/check:"),
                 ("No job 'J99' is queued, held or running\\.", ":material/error:"),
                 ("Look at machine ? · failed", ":material/error:"),
             ],
         )
-        self.assertEqual(self.tile(app, "Tick"), "1")
+
+        self.click(app, "release-J3")
+        self.click(app, "Step")
+        self.click(app, "Step")
+        self.assertEqual(self.names(app)[-2:], ["person", "step"])
+        self.assertIn("Stepped ticks 0 to 1: ", self.captions(app.main))
+        self.assertEqual(self.tile(app, "Tick"), "2")
+        self.rest(self.click(self.send(app, "Go on"), "New session"))
+
+        self.assertEqual((self.tile(app, "Tick"), self.names(app)), ("0", []))
         self.assertFalse(app.chat_input[0].disabled)
-        app.sidebar.selectbox[0].set_value("M04").run()  # a redraw changes nothing else
-        self.assertEqual((self.tile(app, "Tick"), len(app.chat_message)), ("1", 2))
 
+    def test_without_credentials_all_but_claude_works_and_a_message_says_what_is_missing(self):
+        api = MockClaudeAPI([])
+        claude = make_claude("claude-opus-5-5", http_client=api.client())
+        app = self.run_app(planner=None, llm=claude)  # the page's own planner: the RL planner
+        self.assertIn("Planner rl, a reinforcement-learning planner", self.captions(app.sidebar))
+
+        self.rest(self.send(app, "Hello"))
+        self.assertIn("No credentials for Claude were found", app.error[0].value)
+        self.click(app, "Step")
+
+        self.assertEqual((self.tile(app, "Tick"), api.requests), ("1", []))
+
+    def test_a_failure_of_the_planner_leaves_only_a_new_session(self):
+        app = self.run_app()
+        with (
+            patch.object(self.loop.plant, "forecast", side_effect=RuntimeError("the feed is down")),
+            self.assertLogs("digital_factory.ui.worker", "ERROR"),
+        ):
+            self.click(app, "Step")
+
+        failure = "At tick 0 the planner or the plant failed \\(RuntimeError: the feed is down\\)"
+        self.assertIn(failure, app.error[0].value)
+        usable = [button.label for button in app.button if not button.disabled]
+        self.assertEqual((usable, app.chat_input[0].disabled), (["New session"], True))
         self.click(app, "New session")
-        self.assertEqual((self.tile(app, "Tick"), len(app.chat_message)), ("0", 0))
+        self.click(app, "Step")
+        self.assertEqual((self.tile(app, "Tick"), len(app.error)), ("1", 0))
 
-    def test_the_autopilots_ticks_stand_among_the_persons_turns_and_a_failed_one_says_so(self):
-        app = self.run_app(
-            AIMessage("Hello."), LOOK, AIMessage("Held J3."), OVERLOADED, AIMessage("I held J3.")
-        )
-        self.send(app, "Hi")
-        self.autopilot(app, 2)
-        self.assertIn("Finished 2 ticks", self.captions(app.sidebar))
+    def test_a_plant_without_a_policy_says_so_and_where_its_orders_end_only_messages_work(self):
+        Path("orders.csv").write_text("tick,sku,qty,due_in,price\n1,F001-001,5,9,90\n")
+        orders = '[orders]\nsource = "csv"\npath = "orders.csv"\n'
+        text = f'extends = "{CONFIGS / "small.toml"}"\nname = "short"\n{orders}'
+        Path("short.toml").write_text(text)
+        app = self.run_app(AIMessage("Hello."), config="short.toml", planner=None)
+        self.assertIn("It runs on family\\_batch, since there is no", self.captions(app.sidebar))
+        command = "python -m digital_factory.training --config short.toml"
+        self.assertEqual(app.sidebar.code[0].value, command)
 
-        self.send(app, "What did you do?")
+        self.rest(self.autopilot(app, 5))
+        self.click(app, "Step")
+        self.rest(self.send(app, "Hi"))
 
-        tick = ["autopilot", "assistant"]
-        self.assertEqual(
-            [m.name for m in app.chat_message],
-            ["user", "assistant", *tick, *tick, "fallback", "user", "assistant"],
-        )
-        (error,) = app.error
-        self.assertEqual(error.value, "The turn failed: overloaded")
-        captions = self.captions(app.main)
-        self.assertIn("The planner's schedule stood.", captions)
-        self.assertIn("Autopilot (2 of 2): review this tick's schedule. |", captions)
-        self.assertEqual(self.tile(app, "Tick"), "4")
-        # Claude is told of the ticks with the person's message, which is shown without that.
-        self.assertIn("- Tick 1: Held J3.", self.llm.calls[-1][-1].text)
-        self.assertIn("What did you do?", [m.value for m in app.main.markdown])
-
-    def test_stop_lets_the_running_tick_finish_and_starts_no_other(self):
-        app = self.run_app()
-        # As after a click on Stop: the script run was cut short, the turn went on in its thread.
-        turn = chat.ChatTurn("Autopilot (1 of 5)", autopilot=True)
-        run = chat.TurnRun(turn, app.session_state["view"])
-        run.done.set()
-        app.session_state["run"] = run
-        app.session_state["autopilot"] = chat.AutopilotRun(total=5, step=1, stop=True)
-
-        app.run()
-
-        self.assertIn("Stopped by you after 1 of 5 ticks", self.captions(app.sidebar))
-        self.assertEqual([m.name for m in app.chat_message], ["autopilot", "assistant"])
-        self.assertEqual(self.llm.calls, [])
-
-    def test_a_failure_of_the_plant_stops_the_autopilot_and_the_page_goes_on(self):
-        app = self.run_app(AIMessage("Fine."), AIMessage("Fine again."))
-
-        def broken():
-            raise RuntimeError("the feed is down")
-
-        plant = app.session_state["agent"].tools.plant
-        with patch.object(plant, "tick", broken), patch.object(threading, "excepthook"):
-            self.autopilot(app, 3)
-
-        failure = "the planner or the plant failed \\(RuntimeError: the feed is down\\)"
-        self.assertEqual([e.value for e in app.error], [f"The turn failed: {failure}"])
-        self.assertIn(f"Stopped in tick 1 of 3: {failure}", self.captions(app.sidebar))
-        self.assertEqual(self.tile(app, "Tick"), "0")
-        self.send(app, "Go on")
-        self.assertEqual(self.tile(app, "Tick"), "1")
-
-    def test_no_message_is_sent_when_the_plant_has_no_tick_left(self):
-        app = self.run_app()
-        plant = app.session_state["agent"].tools.plant
-
-        with patch.object(plant, "check_run", side_effect=ValueError("The orders end here.")):
-            self.send(app, "Go on")
-
-        self.assertIn("Not sent: each message is a tick", app.warning[0].value)
-        self.assertEqual((self.llm.calls, len(app.chat_message)), ([], 0))
+        self.assertEqual(self.captions(app.main).count("the order history ends at tick 1"), 2)
+        self.assertIn("No tick can be worked.", self.captions(app.main))
+        self.assertEqual((app.main.markdown[-1].value, self.tile(app, "Tick")), ("Hello.", "1"))
 
     def test_a_config_that_cannot_be_used_is_a_message(self):
-        path = Path("bad.toml")  # in the test's own folder
-        path.write_text('name = "bad"\n')
-        os.environ[CONFIG_VARIABLE] = str(path)
-        app = AppTest.from_file(APP, default_timeout=30).run()
-
-        self.assertFalse(app.exception, app.exception)
+        Path("bad.toml").write_text('name = "bad"\n')  # in the test's own folder
+        app = self.run_app(config="bad.toml")
         self.assertIn("The plant can't start", app.error[0].value)
 
     def test_on_the_large_plant_the_tables_and_the_chat_are_cut(self):
-        # Seed 0: after ten ticks there are more than two of each to cut.
-        seeded = partial(chat.new_agent, seed=0)
-        self.enterContext(patch.multiple(chat, TABLE_ROWS=2, CHAT_TURNS=2, new_agent=seeded))
-        app = self.run_app(*[AIMessage("Fine.")] * 10, config="large")
+        self.enterContext(patch.object(sidebar, "TABLE_ROWS", 2))
+        self.enterContext(patch.object(chat, "CHAT_ENTRIES", 1))
+        # After ten ticks there are more than two of each to cut.
+        app = self.run_app(config=CONFIGS / "large.toml")
 
-        self.autopilot(app, 10)
+        self.rest(self.autopilot(app, 10))
+        self.click(app, "Step")
+        longest = max(self.loop.plant.snapshot().machines, key=lambda machine: len(machine.queue))
+        app.sidebar.selectbox[0].set_value(longest.name)
+        self.draw(app)
 
         orders, queue = (table.value for table in app.sidebar.dataframe)
         self.assertEqual((len(orders), len(queue)), (2, 2))
@@ -190,8 +265,8 @@ class TestChatApp(InTemporaryFolder):
             self.captions(app.sidebar),
             r"And 18 more machines\. \| And \d+ more orders?\. \| And \d+ more jobs?\.",
         )
-        self.assertIn("8 earlier turns not shown.", self.captions(app.main))
-        self.assertEqual(len(app.chat_message), 2 * 2)
+        self.assertIn("1 earlier item not shown.", self.captions(app.main))
+        self.assertEqual(self.names(app), ["step"])
 
 
 class TestSessionHistory(InTemporaryFolder):
@@ -219,7 +294,7 @@ class TestSessionHistory(InTemporaryFolder):
 
 class TestText(unittest.TestCase):
     def test_a_reply_is_not_misread_as_markdown(self):
-        shown = chat.md("From ~$9 to <$5\nin `F1 $2`")
+        shown = md("From ~$9 to <$5\nin `F1 $2`")
         self.assertEqual(shown, "From \\~\\$9 to \\<\\$5  \nin `F1 $2`")
 
 

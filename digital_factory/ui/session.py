@@ -6,6 +6,7 @@ planner's schedule at every tick.
 """
 
 import os
+import shlex
 import shutil
 import tempfile
 import weakref
@@ -20,13 +21,22 @@ from digital_factory.plant.history import History, TickLog
 from digital_factory.plant.interface import Plant
 from digital_factory.policies.base import PlannerSettings
 from digital_factory.policies.loop import ControlLoop
-from digital_factory.policies.registry import REVIEWED_PLANNER, default_planner, make_planner
+from digital_factory.policies.policy_files import TRAINING_COMMAND
+from digital_factory.policies.registry import (
+    REVIEWED_PLANNER,
+    RL_PLANNER,
+    default_planner,
+    make_planner,
+)
 
 # The plant's history and the decision log, in the working directory.
 DB_PATH = "factory.db"
 
 # The environment variable that names the plant's config file.
 CONFIG_VARIABLE = "DIGITAL_FACTORY_CONFIG"
+
+# Why a plant runs on another planner than the RL planner when nobody named one.
+NO_POLICY = f"there is no trained policy of this plant for the {RL_PLANNER} planner"
 
 
 class SessionHistory(History):
@@ -59,6 +69,11 @@ def config_path() -> str:
     """The plant's config file when the user names none: the one in DIGITAL_FACTORY_CONFIG, or
     configs/small.toml."""
     return os.environ.get(CONFIG_VARIABLE) or str(DEFAULT_CONFIG_PATH)
+
+
+def training_command(config_path: str) -> str:
+    """The command that trains a policy for the plant of this config."""
+    return TRAINING_COMMAND.replace("<config file>", shlex.quote(config_path))
 
 
 def new_operator(

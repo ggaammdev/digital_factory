@@ -175,6 +175,16 @@ class TestAutopilot(CommandLineTest):
             "Stopped in tick 0: the planner or the plant failed (RuntimeError: the feed is down).",
         )
 
+    def test_so_does_one_in_a_tool_of_claudes_which_claude_was_told_of(self):
+        repair = tool_calls(("repair_machine", {"machine": "M01"}))
+        with (
+            patch.object(ControlLoop, "_plan_again", side_effect=RuntimeError("the feed is down")),
+            self.assertLogs("digital_factory.agent", "ERROR"),
+            self.assertRaises(SystemExit) as end,
+        ):
+            self.run_main(FIXED, ["Repair M01"], repair, AIMessage("It failed."))
+        self.assertIn("Stopped during Claude's turn: the planner or", end.exception.code)
+
 
 class TestStart(CommandLineTest):
     def test_a_plant_without_a_policy_runs_on_family_batch_until_its_orders_end(self):

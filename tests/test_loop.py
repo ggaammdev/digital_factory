@@ -129,6 +129,35 @@ class TestChanges(LoopTest):
         self.assertEqual(loop.plant.snapshot().tick, 0)
 
 
+class TestFailure(LoopTest):
+    def test_a_failure_halfway_leaves_the_loop_broken_and_a_refusal_does_not(self):
+        def fail(*args):
+            raise ValueError("the feed is down")
+
+        loop = self.loop(EmulatedPlant(load(ROOT / "configs" / "small.toml"), seed=0))
+        job = loop.plant.snapshot().jobs[-1].id
+        refused = (
+            lambda: loop.start(0),
+            lambda: loop.set_cover("F009", 1),
+            lambda: loop.drop_lock(job),
+        )
+        for refuse in refused:
+            self.assertRaises(ValueError, refuse)
+        self.assertFalse(loop.change(Action("release_job", {"job": job})).ok)
+        self.assertIsNone(loop.broken)
+
+        loop._plan = fail  # as any exception of the planner's
+        with self.assertRaisesRegex(ValueError, "the feed is down"):
+            loop.change(Action("hold_job", {"job": job}))
+
+        self.assertIsInstance(loop.broken, ValueError)
+        state, hold = loop.plant.snapshot(), Action("hold_job", {"job": job})
+        for go_on in (loop.step, lambda: loop.change(hold), *refused):
+            with self.assertRaisesRegex(RuntimeError, "failed halfway .* the feed is down"):
+                go_on()
+        self.assertEqual(loop.plant.snapshot(), state)
+
+
 class TestAutopilot(LoopTest):
     def test_it_counts_down_and_a_pause_leaves_the_plant_where_it_was(self):
         loop = self.loop(self.plant([]))

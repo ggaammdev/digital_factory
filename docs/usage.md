@@ -2,20 +2,24 @@
 
 Every command and its options, and how to write a plant config. Do the [setup](../README.md#setup) first, and run everything from the repository root.
 
-The chat UI calls Claude on every tick, and the command line on every message you send. That is **billed to your Claude account**, and the evaluation harness's ceiling doesn't cover it. Both run `configs/small.toml` unless `DIGITAL_FACTORY_CONFIG` names another config, and both write the plant's history and the decision log to `factory.db` in the working directory. A later session overwrites an earlier one's ticks there. A file written by an older version is kept, renamed to `factory.db.bak-<version>`.
+In the chat page and the command line a planner runs the plant, which is free. Only your messages call Claude. They are **billed to your Claude account**, and the evaluation harness's ceiling doesn't cover them. Without credentials all the rest works. Both run `configs/small.toml` unless `DIGITAL_FACTORY_CONFIG` names another config, and both write the plant's history and the decision log to `factory.db` in the working directory. A later session overwrites an earlier one's ticks there. A file written by an older version is kept, renamed to `factory.db.bak-<version>`.
 
 To use another Claude model than `claude-opus-5-5` in both, set `DIGITAL_FACTORY_MODEL`, for example `export DIGITAL_FACTORY_MODEL="claude-sonnet-5-5"`.
 
-## Chat UI (paid)
+## Chat page
 
 ```bash
 streamlit run app.py
 DIGITAL_FACTORY_CONFIG=configs/large.toml streamlit run app.py   # another plant
 ```
 
-This opens a chat page in your browser. Ask "What needs attention?", or tell Claude what to change. Each message is one tick. Claude's reply appears as it is written, and each tool call is a step you can open to see its input and result.
+This opens the page in your browser. In the sidebar, **Step** works one tick, and **Start** has the autopilot work as many as **Ticks to run** says, 1 to 500, at two a second. **Pause** ends the run. The chat shows a run as one entry: how far it is, what it brought and how it ended.
 
-The sidebar has the autopilot: set **Ticks to run** (up to 50) and click **Start autopilot**. Below it, the sidebar shows the plant: cash, open, late and at-risk orders, on-time delivery and fill rate so far, each machine's health and queue, and the orders that need attention.
+Ask Claude about the plant, such as "What needs attention?", or have something changed, such as "Make job J12 next on its machine" or "Run 20 ticks". Claude's reply appears as it is written, and each tool call is a step you can open to see its input and result. A message doesn't move the plant's clock. You can send one while the autopilot runs: the plant waits while Claude answers, and then the run goes on.
+
+A job that Claude moves for you is locked where it was put, and the planner plans the others around it until it is made. The sidebar lists the jobs that are locked or held, with a button to **Drop** the lock or **Release** the job. It also shows cash, open, late and at-risk orders, on-time delivery and fill rate so far, each machine's health and queue, and the orders that need attention.
+
+The planner is `rl`, a reinforcement-learning planner, or `family_batch` for a plant without a trained policy. The foot of the sidebar names it, and says how to train a policy if there is none.
 
 Each browser tab has its own plant and conversation. **New session**, or reloading the page, starts over with a new random seed.
 

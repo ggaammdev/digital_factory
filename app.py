@@ -1,4 +1,4 @@
-"""Launcher for the chat UI:
+"""Launcher for the chat page:
 
     streamlit run app.py
 
