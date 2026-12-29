@@ -1,6 +1,9 @@
-"""Text and numbers as the chat page writes them."""
+"""Text and numbers as the chat page and the command line write them."""
 
 import re
+
+from digital_factory.plant.config import plural
+from digital_factory.policies.base import PlannerSettings
 
 
 def md(text: str) -> str:
@@ -31,6 +34,17 @@ def money(value: float) -> str:
     if value >= 10_000:
         return f"{sign}${value / 1_000:.1f}K"
     return f"{sign}${value:,.0f}"
+
+
+def stock_cover(settings: PlannerSettings) -> str | None:
+    """The stock cover in force, or the lowest and the highest if the families' differ; None for a
+    plant that makes nothing to stock."""
+    covers = settings.stock_cover.values()
+    if not covers:
+        return None
+    low, high = min(covers), max(covers)
+    ticks = plural(high, "tick")
+    return f"Stock cover: {ticks if low == high else f'{low} to {ticks}'}."
 
 
 def signed_money(value: float) -> str:

@@ -23,7 +23,7 @@ from digital_factory.plant.emulated import EmulatedPlant
 from digital_factory.plant.history import History
 from digital_factory.policies.base import PlannerSettings, planner_tick
 from digital_factory.ui import chat, sidebar
-from digital_factory.ui.formatting import md
+from digital_factory.ui.formatting import md, stock_cover
 from digital_factory.ui.session import CONFIG_VARIABLE, DB_PATH, SessionHistory, new_operator
 from tests.test_agent import (
     CONFIGS,
@@ -53,8 +53,8 @@ class InTemporaryFolder(unittest.TestCase):
 class TestChatPage(InTemporaryFolder):
     def run_app(self, *replies, config=CONFIGS / "small.toml", planner="hand_set", llm=None):
         """Start the page on a plant with seed 0, and a scripted model that gives these replies in
-        order. `hand_set` needs no PyTorch; the page itself names no planner. The autopilot runs
-        without waiting."""
+        order. `hand_set` needs no PyTorch; the page itself names no planner, and without a config
+        it takes its own. The autopilot runs without waiting."""
         os.environ[CONFIG_VARIABLE] = str(config)
         self.llm = llm or ScriptedChatModel(replies=list(replies))
 
@@ -203,8 +203,12 @@ class TestChatPage(InTemporaryFolder):
     def test_without_credentials_all_but_claude_works_and_a_message_says_what_is_missing(self):
         api = MockClaudeAPI([])
         claude = make_claude("claude-opus-5-5", http_client=api.client())
-        app = self.run_app(planner=None, llm=claude)  # the page's own planner: the RL planner
-        self.assertIn("Planner rl, a reinforcement-learning planner", self.captions(app.sidebar))
+        app = self.run_app(config="", planner=None, llm=claude)  # the page's own plant and planner
+        self.assertIn(
+            "Plant small\\_cover18, seed 0. Stock cover: 18 ticks. "
+            "Planner rl, a reinforcement-learning planner.",
+            self.captions(app.sidebar),
+        )
 
         self.rest(self.send(app, "Hello"))
         self.assertIn("No credentials for Claude were found", app.error[0].value)
@@ -301,6 +305,10 @@ class TestText(unittest.TestCase):
     def test_a_reply_is_not_misread_as_markdown(self):
         shown = md("From ~$9 to <$5\nin `F1 $2`")
         self.assertEqual(shown, "From \\~\\$9 to \\<\\$5  \nin `F1 $2`")
+
+    def test_stock_covers_that_differ_are_a_range_and_a_plant_without_any_shows_none(self):
+        shown = [stock_cover(PlannerSettings(covers)) for covers in ({"F1": 18, "F2": 6}, {})]
+        self.assertEqual(shown, ["Stock cover: 6 to 18 ticks.", None])
 
 
 if __name__ == "__main__":

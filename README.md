@@ -45,23 +45,22 @@ Type a message in the chat page or at the prompt, such as "What needs attention?
 
 ## Results
 
-The RL planner against two planners that need no training: `hand_set`, and `family_batch`, a dispatch rule. All faced the same orders. The figures are means over runs of 50 ticks, about two days of plant time:
+The RL planner against two planners that need no training, `hand_set` and the dispatch rule `family_batch`, on the same orders. The figures are means over runs of 200 ticks, about eight days. All kept 18 ticks of expected demand in stock, the app's [stock cover](docs/how-it-works.md#the-stock-cover). The [evaluation report](docs/evaluation.md) has the full results, at 6 ticks too.
 
 | Plant | Planner | Profit | Fill rate (sales from stock) | On-time delivery |
 |---|---|---:|---:|---:|
-| Small (20 SKUs), 100 runs | `rl`, the RL planner | $22,664 | 69.2% | 97.1% |
-| | `hand_set` | $21,757 | 77.9% | 96.7% |
-| | `family_batch` | $16,498 | 84.7% | 87.4% |
-| Large (5,000 SKUs), 20 runs | `rl`, the RL planner | $240,639 | 74.5% | 97.8% |
-| | `hand_set` | $216,354 | 83.9% | 98.8% |
-| | `family_batch` | $225,614 | 85.6% | 92.0% |
+| Small (20 SKUs), 40 runs | `rl`, the RL planner | $148,020 | 88.7% | 97.3% |
+| | `hand_set` | $146,748 | 90.8% | 97.3% |
+| | `family_batch` | $120,153 | 92.1% | 87.7% |
+| Large (5,000 SKUs), 12 runs | `rl`, the RL planner | $1,259,363 | 90.6% | 96.3% |
+| | `hand_set` | $1,251,286 | 92.1% | 97.7% |
+| | `family_batch` | $1,136,055 | 93.7% | 88.7% |
 
-- **It earned clearly more than the dispatch rule on both plants, but delivered less from stock**: its fill rate was 10.8 to 15.8 points lower in every set of runs. A company that sells from stock may well object to that.
-- **On the small plant it isn't clearly better than `hand_set`**: over 200 ticks the two earned about the same. On the large plant it is.
+- **It earned clearly more than the dispatch rule on both plants, but delivered less from stock**: its fill rate was 3.4 and 3.1 points lower. A company that sells from stock may well object to that.
+- **It isn't clearly better than `hand_set` on either plant**, and delivered less from stock. At 6 ticks it was, on the large one.
+- **In a short run more stock earns less**: over 50 ticks the RL planner made 13.5% and 14.7% less than at 6.
 - **The plant's rules are invented**, and the policies were trained in the same emulated plant they are measured in.
 - **Claude is little measured**: 47 of 48 messages passed a check of the chat, in 4 conversations, and its review of every tick had one run on each plant. These are examples, not rates.
-
-The [evaluation report](docs/evaluation.md) has the full results.
 
 ## From emulated plant to digital twin
 

@@ -23,7 +23,7 @@ from digital_factory.plant.interface import JobView, MachineView, OrderView
 from digital_factory.plant.summary import is_at_risk, is_late
 from digital_factory.policies.loop import MAX_AUTOPILOT_TICKS
 from digital_factory.policies.registry import RL_PLANNER
-from digital_factory.ui.formatting import md_literal, money, percent, signed_money
+from digital_factory.ui.formatting import md_literal, money, percent, signed_money, stock_cover
 from digital_factory.ui.session import NO_POLICY
 from digital_factory.ui.worker import Published, View, Worker
 
@@ -77,7 +77,7 @@ def draw(now: Published, about: About, end_session: Callable[[], None]) -> None:
     with st.container():
         render_queue(state)
     st.divider()
-    render_about(about)
+    render_about(about, state)
     st.button(
         "New session",
         icon=":material/restart_alt:",
@@ -424,12 +424,13 @@ def render_queue(state: State) -> None:
 # --- The session ----------------------------------------------------------------
 
 
-def render_about(about: About) -> None:
+def render_about(about: About, state: State) -> None:
     kind = ", a reinforcement-learning planner" if about.planner == RL_PLANNER else ""
     st.caption(
-        f"Plant {md_literal(about.plant)}, seed {about.seed}. "
+        f"Plant {md_literal(about.plant)}, seed {about.seed}. {stock_cover(state.settings) or ''} "
         f"Planner {md_literal(about.planner)}{kind}. Model {md_literal(about.model)}.",
-        help="The seed fixes the plant's orders. A new session picks a new one.",
+        help="The seed fixes the plant's orders. A new session picks a new one. The stock cover "
+        "is how many ticks of expected demand the planner keeps in stock.",
     )
     if about.training:
         st.caption(f"It runs on {md_literal(about.planner)}, since {NO_POLICY}. To train one:")

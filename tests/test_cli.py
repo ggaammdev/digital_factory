@@ -83,7 +83,11 @@ class TestWithoutCredentials(CommandLineTest):
             llm=claude,
         )
 
-        self.assertIn("Plant: small, an emulated plant. Seed: 0.\nPlanner: rl, a reinf", output)
+        self.assertIn(
+            "Plant: small_cover18, an emulated plant. Seed: 0.\nStock cover: 18 ticks.\n"
+            "Planner: rl, a reinf",
+            output,
+        )
         self.assertEqual(output.count("\nTick "), 20 + 1 + 2 + 1)  # and the status
         self.assertIn("\n[Autopilot] Finished 20 ticks.\n[Autopilot] In all: 4", output)
         self.assertEqual(output.count("Type 'autopilot N', with N the ticks to run"), 2)
@@ -91,7 +95,7 @@ class TestWithoutCredentials(CommandLineTest):
         self.assertIn("or log in with `ant auth login`", output)
         self.assertEqual(api.requests, [])
         self.assertIn("\nTick 23. Cash $", output)
-        self.assertTrue(output.endswith("\nNo job is locked or held.\n"))
+        self.assertTrue(output.endswith("\nStock cover: 18 ticks.\nNo job is locked or held.\n"))
         rows = DecisionLog("factory.db").read()
         self.assertEqual([r["tick"] for r in rows if r["who"] == "planner:rl"], [*range(24)])
 

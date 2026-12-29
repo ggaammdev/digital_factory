@@ -27,7 +27,7 @@ All planners do the same work each tick:
 
 1. **Repairs.** They repair broken machines, and worn ones that aren't running a job, as far as the cash goes.
 2. **Jobs for orders.** They make one job for each SKU with new orders.
-3. **Jobs for stock.** For each SKU made to stock, they compare the units in stock and in jobs with the family's stock cover: a number of ticks of expected demand, 6 on the small and the large plant. If they fall short, they queue a job for the shortfall, or for the family's largest order if that is more. A SKU that sells very rarely gets none.
+3. **Jobs for stock.** For each SKU made to stock, they compare the units in stock and in jobs with the family's [stock cover](#the-stock-cover), a number of ticks of expected demand. If they fall short, they queue a job for the shortfall, or for the family's largest order if that is more. A SKU that sells very rarely gets none.
 
 They differ in how the jobs are put in order:
 
@@ -43,6 +43,15 @@ The first three follow a **dispatch rule**: they place a job once and never move
 
 `first_come`, `earliest_due`, `family_batch` and `hand_set` are **benchmark planners** too: the RL planner is measured against them on the same orders.
 
+### The stock cover
+
+The stock cover says how much a planner keeps in stock: so many ticks of each product's expected demand. It is a setting of each product family, and you can have Claude change it while the plant runs. More cover means fewer lost sales, and more money spent on materials beforehand.
+
+- **The app's plants keep 18 ticks:** the small one, on which it starts (`configs/small_cover18.toml`), and the large one (`configs/large_cover18.toml`).
+- **How 18 was chosen:** the RL planner ran each plant at 6, 9, 12, 15, 18 and 24 ticks, for 200 ticks a run. Of the covers within 1% of the highest mean profit, the one with the highest fill rate was taken. By that rule 18 is the best of those tried on both plants, though on the large one 15 earned slightly more. The seeds of these runs are not those of the results in the evaluation report.
+- **6 ticks** is the cover in `configs/small.toml` and `configs/large.toml`. The first tables of the evaluation report are at 6, and the RL planner was trained at 6.
+- **In a short run more stock earns less.** Its materials are paid for at once, and what is left at the end counts for nothing. Over 50 ticks the RL planner earned 13.5% less at 18 ticks than at 6 on the small plant, and 14.7% less on the large one. Over 200 ticks it earned 5.1% and 2.0% more, at a fill rate 22.0 and 18.6 points higher.
+
 ### The RL planner
 
 `rl` is a reinforcement-learning planner, trained with PPO (Stable-Baselines3) in the emulated plant. It runs the plant unless you name another planner.
@@ -53,7 +62,7 @@ The first three follow a **dispatch rule**: they place a job once and never move
 - **A policy fits one plant.** The small and the large plant have one each. A plant without one runs on `family_batch`, and the app says so and names the command that trains one.
 - **Its reasons can't be read out of the network.** Ask Claude why a job is behind another, and it looks up the choice: the share of its preference the network gave each of the two jobs, and the facts it saw that differ.
 
-In the [evaluation report](evaluation.md) it earned clearly more than `family_batch` on both plants, but sold less from stock: its fill rate was 10.8 to 15.8 points lower. On the small plant the training shows no clear gain over `hand_set`.
+In the [evaluation report](evaluation.md) it earned clearly more than `family_batch` on both plants, but sold less from stock: its fill rate was 0.7 to 3.4 points lower at a stock cover of 18 ticks, and 10.8 to 15.8 points lower at 6. The training shows a clear gain over `hand_set` only on the large plant at 6 ticks, and none at 18.
 
 ### How it is trained
 

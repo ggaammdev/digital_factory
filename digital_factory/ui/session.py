@@ -35,6 +35,10 @@ DB_PATH = "factory.db"
 # The environment variable that names the plant's config file.
 CONFIG_VARIABLE = "DIGITAL_FACTORY_CONFIG"
 
+# The plant of the page and the command lines when nobody names one: the small plant at the stock
+# cover chosen for it. The evaluation and the training keep DEFAULT_CONFIG_PATH.
+APP_CONFIG_PATH = DEFAULT_CONFIG_PATH.with_name("small_cover18.toml")
+
 # Why a plant runs on another planner than the RL planner when nobody named one.
 NO_POLICY = f"there is no trained policy of this plant for the {RL_PLANNER} planner"
 
@@ -67,8 +71,8 @@ class SessionHistory(History):
 
 def config_path() -> str:
     """The plant's config file when the user names none: the one in DIGITAL_FACTORY_CONFIG, or
-    configs/small.toml."""
-    return os.environ.get(CONFIG_VARIABLE) or str(DEFAULT_CONFIG_PATH)
+    configs/small_cover18.toml."""
+    return os.environ.get(CONFIG_VARIABLE) or str(APP_CONFIG_PATH)
 
 
 def training_command(config_path: str) -> str:

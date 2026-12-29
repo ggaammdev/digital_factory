@@ -111,15 +111,17 @@ digital_factory/
   ui/
     chat.py                 the Streamlit chat page: its session, the chat, and how the page is drawn again while the plant runs
     sidebar.py              the page's sidebar: the autopilot, the plant's totals and tables, and the locked and held jobs
-    formatting.py           text and numbers as the page writes them
+    formatting.py           text and numbers as the page and the command line write them
     worker.py               Worker: the one thread that runs a session's plant and has Claude answer, and what it publishes for the page
     cli.py                  the command line: a planner runs the plant, and a person steps it, sets the autopilot and talks to the operator
     review_cli.py           the command line of Claude's review (--review): supervised mode and closed-loop control
     session.py              what they start a session with: the plant's config, a new operator or review on a new plant, and its history
 app.py                      launcher for the chat page: streamlit run app.py
 configs/
-  small.toml                the default plant: 20 SKUs, 4 machines; written by make_plant_config.py
+  small.toml                20 SKUs, 4 machines; written by make_plant_config.py. The default of the evaluation and the training
   large.toml                5,000 SKUs, 20 machines; written by make_plant_config.py
+  small_cover18.toml        small.toml with a stock cover of 18 ticks instead of 6. The default of the chat page and the command line
+  large_cover18.toml        large.toml with a stock cover of 18 ticks instead of 6
   small_limited.toml        small.toml with write-back limits on Claude's changes
   large_no_stock.toml       large.toml with no stock kept
   orders/sample_week.csv    a synthetic week of orders to replay on the small plant

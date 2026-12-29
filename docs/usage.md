@@ -4,7 +4,7 @@ Every command and its options, and how to write a plant config. Do the [setup](.
 
 In the chat page and the command line a planner runs the plant, which is free. Only your messages call Claude. They are **billed to your Claude account**, and the evaluation harness's ceiling doesn't cover them. Without credentials all the rest works. These hold for both:
 
-- **The plant** is `configs/small.toml`, unless `DIGITAL_FACTORY_CONFIG` names another config.
+- **The plant** is `configs/small_cover18.toml`, the small plant with a [stock cover](how-it-works.md#the-stock-cover) of 18 ticks, unless `DIGITAL_FACTORY_CONFIG` names another config. The evaluation and the training keep `configs/small.toml`, with 6 ticks, as their default: the evaluation report's first tables are about that plant.
 - **The planner** is `rl`, a reinforcement-learning planner, trained with PPO (Stable-Baselines3) in the emulated plant. A plant without a trained policy runs on `family_batch`, and the app says so and how to train one.
 - **The Claude model** is `claude-opus-5-5`, unless `DIGITAL_FACTORY_MODEL` names another, such as `claude-sonnet-5-5`.
 - **The plant's history and the decision log** go to `factory.db` in the working directory. A later session overwrites an earlier one's ticks there. A file written by an older version is kept, renamed to `factory.db.bak-<version>`.
@@ -13,14 +13,14 @@ In the chat page and the command line a planner runs the plant, which is free. O
 
 ```bash
 streamlit run app.py
-DIGITAL_FACTORY_CONFIG=configs/large.toml streamlit run app.py   # another plant
+DIGITAL_FACTORY_CONFIG=configs/large_cover18.toml streamlit run app.py   # the large plant
 ```
 
 This opens the page in your browser. In the sidebar, **Step** works one tick, and **Start** has the autopilot work as many as **Ticks to run** says, 1 to 500, at two a second. **Pause** ends the run. The chat shows a run as one entry: how far it is, what it brought and how it ended.
 
 Ask Claude about the plant, such as "What needs attention?", or have something changed, such as "Make job J12 next on its machine" or "Run 20 ticks". Claude's reply appears as it is written, and each tool call is a step you can open to see its input and result. A message doesn't move the plant's clock. You can send one while the autopilot runs: the plant waits while Claude answers, and then the run goes on.
 
-A job that Claude moves for you is locked where it was put, and the planner plans the others around it until it is made. The sidebar lists the jobs that are locked or held, with a button to **Drop** the lock or **Release** the job. It also shows cash, open, late and at-risk orders, on-time delivery and fill rate so far, each machine's health and queue, and the orders that need attention. Its foot names the plant, its seed, the planner and the model.
+A job that Claude moves for you is locked where it was put, and the planner plans the others around it until it is made. The sidebar lists the jobs that are locked or held, with a button to **Drop** the lock or **Release** the job. It also shows cash, open, late and at-risk orders, on-time delivery and fill rate so far, each machine's health and queue, and the orders that need attention. Its foot names the plant, its seed, the stock cover in force, the planner and the model.
 
 Each browser tab has its own plant and conversation. **New session**, or reloading the page, starts over with a new random seed.
 
@@ -33,7 +33,7 @@ python -m digital_factory --seed 0 --autopilot 20   # 20 ticks, then the prompt
 
 At the prompt you step the plant, set the autopilot and talk to Claude.
 
-- `--config PATH`: the plant config.
+- `--config PATH`: the plant config, such as `configs/large_cover18.toml` for the large plant.
 - `--seed N`: the plant's seed (default: a random one, printed at the start).
 - `--planner NAME`: the planner that runs the plant: `rl`, `hand_set`, `family_batch`, `earliest_due` or `first_come`. [How it works](how-it-works.md#the-planners) says how they differ.
 - `--autopilot TICKS`: run this many ticks, 1 to 500, before the prompt.
@@ -43,7 +43,7 @@ These commands are free:
 
 | At the prompt | What it does |
 |---|---|
-| `status` | Prints an overview of the plant. |
+| `status` | Prints an overview of the plant, and the stock cover in force. |
 | `step` | Runs one tick. |
 | `autopilot N` | Runs N ticks, 1 to 500, and prints a line for each. Ctrl+C pauses after the current tick; press it again to quit at once. |
 | `locks` | Lists the jobs that are locked or held. |
@@ -58,7 +58,7 @@ Any other line is a message to Claude. Ask about the plant, or have something ch
 python -m digital_factory --review
 ```
 
-Here a planner schedules each tick and Claude reviews the schedule, so every tick is billed: about $0.02 on the small plant and $0.05 on the large one. It takes `--config`, `--seed` and `--autopilot` too, and `--planner NAME` is the planner whose schedule Claude reviews: `family_batch` (default), `earliest_due` or `first_come`.
+Here a planner schedules each tick and Claude reviews the schedule, so every tick is billed: about $0.02 on the small plant and $0.05 on the large one, measured at a stock cover of 6 ticks. It takes `--config`, `--seed` and `--autopilot` too, and `--planner NAME` is the planner whose schedule Claude reviews: `family_batch` (default), `earliest_due` or `first_come`.
 
 At the prompt, `autopilot N` runs N ticks of closed-loop control, `status` prints an overview without calling Claude, and `exit` or `quit` ends the session. Any other line is a message to Claude, and one tick. Ctrl+C stops the autopilot after the current tick; press it again to stop at once.
 
@@ -106,8 +106,10 @@ python -m digital_factory.evaluation budget
 
 ## Plant configs
 
-| | `configs/small.toml` (default) | `configs/large.toml` |
+| | The small plant | The large plant |
 |---|---|---|
+| With a stock cover of 18 ticks | `configs/small_cover18.toml` (the app's default) | `configs/large_cover18.toml` |
+| With a stock cover of 6 ticks | `configs/small.toml` (the evaluation's and the training's default) | `configs/large.toml` |
 | SKUs | 20 | 5,000 |
 | Product families | 4, of which 2 made to stock | 40, of which 10 made to stock |
 | SKUs made to stock | 10, which take half of the orders | 50, which take 60% of the orders |
@@ -116,7 +118,7 @@ python -m digital_factory.evaluation budget
 | Starting cash | $37,974 | $244,641 |
 | Running cost | $934 a tick | $3,434 a tick |
 
-Two more are variants: `configs/small_limited.toml` is the small plant with write-back limits, and `configs/large_no_stock.toml` is the large plant with no stock kept, for one row of the evaluation report.
+Two more are variants: `configs/small_limited.toml` is the small plant at 6 ticks with write-back limits, and `configs/large_no_stock.toml` is the large plant with no stock kept, for one row of the evaluation report.
 
 **To add a plant**, generate its config from the shape you want, then run the planners on it, which is free:
 
@@ -153,7 +155,7 @@ python -m digital_factory.training --config configs/medium.toml
 - **How long it takes:** about 6 minutes for the small plant and 10 for the large one, on an Apple M1 with 6 processes. `--processes N` sets another number of processes. It needs no graphics card.
 - **What it prints:** every 50,000 steps, how the policy does against `family_batch` on orders that it isn't trained on. A step is one choice of a job.
 - **What it writes:** the best policy, `digital_factory/policies/models/medium.zip`, over an earlier one, and the facts about it in `medium.json` beside it. From then on the app runs the plant with it. `--out FILE.zip` writes elsewhere, where the app doesn't look.
-- **Check that it pays:** run `--who planners` with `--seeds 0-19`, and compare `rl` with `family_batch` and `hand_set`, in the fill rate as well as the profit. On the small plant the training shows no clear gain over `hand_set`.
+- **Check that it pays:** run `--who planners` with `--seeds 0-19`, and compare `rl` with `family_batch` and `hand_set`, in the fill rate as well as the profit. At a stock cover of 18 ticks the training shows no clear gain over `hand_set` on either included plant, and at 6 only on the large one.
 - **Train again when you change the plant.** The policy is found by the config's `name`, and nothing notices that the plant has changed. Delete the plant's stored runs too, or they are skipped. A config that is the same plant under another name can use its policy with `trained_planner = "medium"`.
 
 The [developer notes](dev.md#training-and-policy-files) explain the settings and the files.

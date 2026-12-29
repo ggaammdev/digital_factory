@@ -487,6 +487,10 @@ class CommandLineTest(unittest.TestCase):
             stored = json.loads((run / "result.json").read_text())
             self.assertEqual(stored["config"], "small_cover9")
 
+    def test_without_a_config_the_harness_runs_the_published_plant(self):
+        args = cli._parser().parse_args(["run", "--who", "planners"])
+        self.assertEqual(args.config.name, "small")  # the app starts on small_cover18
+
     def test_a_run_on_claude_without_paid_exits_with_2_and_does_nothing(self):
         with tempfile.TemporaryDirectory() as runs:
             for command in (("run", "--who", "agent"), ("shadow",)):

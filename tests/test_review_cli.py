@@ -122,6 +122,7 @@ class TestMain(AgentTest):
         # Tick 2 before the person's turn, tick 3 after it, neither planned yet.
         self.assertEqual(output.count("The planner this tick: nothing yet."), 2)
         self.assertIn("\nTick 3. Cash $", output)
+        self.assertEqual(output.count("\nStock cover: 18 ticks.\n"), 3)  # at the start too
         self.assertEqual(len(self.llm.calls), 3)
         asked = self.llm.calls[-1][-1].text
         self.assertIn("the autopilot ran ticks 0 to 1.", asked)

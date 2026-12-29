@@ -35,7 +35,9 @@ from digital_factory.plant.config import (
 from digital_factory.plant.interface import Plant
 from digital_factory.plant.orders import OrderError, source
 from digital_factory.plant.summary import is_at_risk, is_late
+from digital_factory.policies.base import PlannerSettings
 from digital_factory.policies.registry import DISPATCH_PLANNERS, REVIEWED_PLANNER
+from digital_factory.ui.formatting import stock_cover
 from digital_factory.ui.session import config_path, new_agent, no_tick_reason
 
 
@@ -47,6 +49,12 @@ def print_step(event: AgentEvent, changes: Collection[str] = CHANGE_KINDS) -> No
         print(f"  -> {event.tool_name}({json.dumps(event.tool_args)})", flush=True)
     elif event.kind == "tool_result" and (event.is_error or event.tool_name in changes):
         print(f"  <- {event.text.partition('\n')[0]}", flush=True)
+
+
+def print_cover(settings: PlannerSettings) -> None:
+    """Print the stock cover in force, if the plant has one."""
+    if cover := stock_cover(settings):
+        print(cover)
 
 
 def tick_outcome(turn: Turn) -> str:
@@ -163,6 +171,7 @@ def _prompt(agent: FactoryAgent, loop: ClosedLoop, session_id: str) -> None:
             return
         if text.lower() == "status":
             print(agent.tools.status_text())
+            print_cover(agent.tools.settings)
         elif ticks:
             run_autopilot(agent, loop, ticks)
         elif text:  # an empty line isn't a message: the API refuses one, and the turn would fail
@@ -183,7 +192,8 @@ def add_plant_options(parser: argparse.ArgumentParser) -> None:
         "--config",
         metavar="PATH",
         default=config_path(),
-        help="the plant's config file (default: DIGITAL_FACTORY_CONFIG, or configs/small.toml)",
+        help="the plant's config file (default: DIGITAL_FACTORY_CONFIG, or "
+        "configs/small_cover18.toml)",
     )
     parser.add_argument(
         "--seed",
@@ -236,6 +246,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     agent, loop = new_agent(config, args.planner, args.seed), ClosedLoop()
     print("--- Digital Factory ---")
     print(f"Plant: {config.name}, an emulated plant. Seed: {agent.tools.plant.seed}")
+    print_cover(agent.tools.settings)
     print(f"Planner: {args.planner}. Its schedule is reviewed by {agent.model_name}.")
     print("Type a message to direct the review: each one is a tick of the plant.")
     print("Type 'status' to see the plant, 'autopilot N' to let the review run on its own")

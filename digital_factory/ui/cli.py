@@ -173,6 +173,7 @@ def carry_out(operator: Operator, text: str) -> None:
     match typed:
         case ["status"]:
             print(operator.tools.status_text())
+            review_cli.print_cover(loop.settings)
         case ["step"]:
             step(loop)
         case ["autopilot"] | ["autopilot", _]:
@@ -341,6 +342,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     with _failure_ends_the_command("at the start"):
         operator = new_operator(config, name, args.seed)
     print(f"Plant: {config.name}, an emulated plant. Seed: {operator.loop.plant.seed}.")
+    review_cli.print_cover(operator.loop.settings)
     print(_planner_line(args, name))
     print(f"Commands: {COMMANDS}.")
     print(f"Anything else you type is a message to Claude ({operator.model_name}). Messages are")
