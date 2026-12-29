@@ -102,6 +102,7 @@ digital_factory/
     report.py               write_report: docs/evaluation.md, written from the runs' result.json files; its opening, its summary and its limits
     report_measured.py      its sections on what was measured and how to reproduce it
     report_planners.py      its sections on the planners: each plant, more seeds and longer runs, the stock sales lost
+    report_stock.py         its section on the stock cover: what each one brings, which was chosen and how, and the planners at it
     report_training.py      its section on the RL planner's training, from the facts beside the policies
     report_chat.py          its section on the check of the chat
     report_review.py        its sections on Claude's review and on the costs

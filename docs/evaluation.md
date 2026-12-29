@@ -6,13 +6,16 @@ Time moves in ticks of about an hour. Each tick a **planner** decides what each 
 
 A run has a seed, a number that fixes its luck: which orders arrive when, and the chance events that break down worn machines. Runs on the same seed face the same orders. Two figures sum a run up: its profit, and its **fill rate**, the share delivered of what customers ordered from stock. Fill rates are compared in percentage points, or points for short.
 
-`python -m digital_factory.evaluation report` writes this report from 742 stored runs and the facts stored with the RL planner. The same files give the same report.
+All planners have a setting, the **stock cover**, for how many ticks of expected demand they keep in stock, and unless a line says otherwise, the figures are at 6 ticks.
+
+`python -m digital_factory.evaluation report` writes this report from 2,902 stored runs and the facts stored with the RL planner. The same files give the same report.
 
 In short:
 
 - **The RL planner clearly earned more than `family_batch`, a fixed rule, on the small and large plants, but sold less from stock.** In runs of 50 ticks (about 2 days) and 200 ticks (about 8 days) it made 22.2% to 37.4% more on the small plant and 6.7% to 10.4% more on the large plant, at a fill rate 10.8 to 15.8 points lower. A company that sells from stock may well object to that.
 - **It clearly earned more than `hand_set`, which needs no training, on the large plant only.** `hand_set` decides as often, by a score whose weights a person set. On the small plant the RL planner made 14.3% more on seeds 0-19, and on others 4.2% more over 50 ticks and 0.1% less over 200 ticks, so the training shows no clear gain there. On the large plant the RL planner made 3.2% to 11.2% more. In every set of runs it had a fill rate 7.8 to 9.7 points lower.
 - **A single run can go the other way.** Over 50 ticks the RL planner earned less than `family_batch` on 12 of 120 seeds of the small plant (seed 0 is one) and 3 of 40 seeds of the large plant.
+- **With a stock cover of 18 instead of 6 ticks, the RL planner clearly earned more over 200 ticks on the small and large plants, but less over 50 ticks.** Over 200 ticks the RL planner made 5.1% more on the small plant and 2.0% more on the large plant, at a fill rate 18.6 to 22.0 points higher. On the large plant 15 ticks made 0.7% more than 18, at a fill rate 1.5 points lower. Over 50 ticks it made 13.5% less on the small plant and 14.7% less on the large plant, mostly because what is left at the end counts for nothing. Its lead at that cover is clear over `family_batch` on the small and large plants, and over `hand_set` on no plant.
 - **Claude in the chat carried out all 28 requests its tools allow, and changed nothing it wasn't asked to.** In all, 47 of 48 messages passed the checks, which don't catch every slip. That is 4 conversations: examples, not a rate.
 - **Claude's review of every tick is an option, off by default, and little measured.** Against `family_batch` alone it made 7.2% more on the small plant, at a fill rate 7.7 points higher, and 9.1% more on the large plant, at a fill rate 0.5 points lower. That is 2 runs: examples, not proof of a gain.
 - **The planners cost nothing to run; Claude is billed by use.** A message in the chat cost less than a tenth of a cent on `claude-haiku-5-5` and $0.013 to $0.015 on `claude-opus-5-5`. The review cost $0.024 a tick on the small plant and $0.046 a tick on the large plant.
@@ -28,6 +31,10 @@ In short:
 | large_no_stock | `family_batch` | 0-19 | 50 ticks | 20 |
 | large | `rl`, `hand_set` and `family_batch` | 2000-2019 | 50 ticks | 60 |
 | large | `rl`, `hand_set` and `family_batch` | 2000-2011 | 200 ticks | 36 |
+| small, at a stock cover of 6, 9, 12, 15, 18 and 24 ticks | `rl`, `hand_set`, `family_batch`, `earliest_due` and `first_come` | 2000-2039 | 200 ticks | 1,200 |
+| small, at a stock cover of 18 ticks | `rl`, `hand_set`, `family_batch`, `earliest_due` and `first_come` | 2000-2099 | 50 ticks | 500 |
+| large, at a stock cover of 6, 9, 12, 15, 18 and 24 ticks | `rl`, `hand_set`, `family_batch`, `earliest_due` and `first_come` | 2000-2011 | 200 ticks | 360 |
+| large, at a stock cover of 18 ticks | `rl`, `hand_set`, `family_batch`, `earliest_due` and `first_come` | 2000-2019 | 50 ticks | 100 |
 | small | `family_batch` with Claude's review | 0 | 50 ticks | 1 |
 | large | `family_batch` with Claude's review | 0 | 50 ticks | 1 |
 | small | Claude in the chat (`claude-haiku-5-5`) | 0 | 20 ticks, then 12 messages | 1 |
@@ -154,7 +161,70 @@ The RL planner's fill rate was lower than that of `family_batch` in every set of
 
 **Whether that trade suits a company is for the company to say.** One that sells from stock may well object to it: a customer who finds the shelf empty may not come back, and neither the emulated plant nor the training counts that. A training that charges for lost stock sales might make another trade; this report has none.
 
-## 6. How the RL planner was trained
+## 6. How much stock to keep
+
+When a product's stock and the jobs for it fall short of the stock cover, a planner queues a job for more. The plants' configs set it to 6 ticks. Here the planners ran the same orders at other covers too. The runs at 6 ticks were made again for this, and those that another section has too gave the same figures as there. A difference counts as clear if its mean is at least twice its standard error. A cover is judged so at each length of run. One planner clearly leads another only if it does in every set of runs.
+
+**How the cover was chosen.** The RL planner ran each plant at 6, 9, 12, 15, 18 and 24 ticks, over 200 ticks, on seeds 50000-50039 of the small plant and seeds 50000-50011 of the large plant. Those runs aren't stored with the ones compared in this report, so it can't work the choice out again. The RL planner's policies had been picked on the same seeds. The rule, fixed before those runs: of the covers within 1% of a plant's highest mean profit, take the one with the highest fill rate. **By that rule the best of those tried was 18 ticks** (`configs/small_cover18.toml` and `configs/large_cover18.toml`). The highest profit alone was at 18 ticks on the small plant and 15 ticks on the large plant.
+
+**The small plant,** over 200 ticks, on seeds 2000-2039. The cells show mean profit / fill rate / on-time delivery:
+
+| Stock cover | `rl` | `hand_set` | `family_batch` | `earliest_due` | `first_come` |
+|---|---:|---:|---:|---:|---:|
+| 6 ticks, as in the config | $140,862 / 66.7% / 97.8% | $141,050 / 75.5% / 97.5% | $115,259 / 82.5% / 85.2% | $76,355 / 78.7% / 65.7% | $104,451 / 64.6% / 85.7% |
+| 9 ticks | $144,396 / 75.0% / 97.5% | $145,018 / 82.5% / 97.3% | $119,624 / 87.4% / 86.2% | $75,220 / 85.1% / 64.7% | $93,843 / 71.2% / 80.8% |
+| 12 ticks | $145,607 / 80.2% / 97.5% | $146,389 / 86.6% / 97.3% | $120,998 / 90.3% / 86.7% | $79,636 / 89.1% / 65.9% | $87,695 / 76.4% / 77.4% |
+| 15 ticks | $146,887 / 84.8% / 97.6% | $147,168 / 89.3% / 97.3% | $122,081 / 90.9% / 87.6% | $79,861 / 91.1% / 66.5% | $83,104 / 81.1% / 75.1% |
+| **18 ticks, chosen** | $148,020 / 88.7% / 97.3% | $146,748 / 90.8% / 97.3% | $120,153 / 92.1% / 87.7% | $86,338 / 92.5% / 69.9% | $79,313 / 84.4% / 73.2% |
+| 24 ticks | $146,196 / 92.9% / 97.2% | $144,255 / 93.2% / 97.2% | $123,325 / 92.9% / 88.9% | $92,469 / 93.6% / 73.5% | $72,471 / 89.3% / 70.6% |
+
+- **The choice, on these orders:** the RL planner earned the most at 18 ticks: $1,133 more a run (0.8% more, not clear) than at 15, the next best, at a fill rate 3.9 points higher. The rule would choose 18 again.
+- **The RL planner at 18 ticks against 6:** $7,158 more profit a run (5.1% more: $148,020 against $140,862), at a fill rate 22.0 points higher (88.7% against 66.7%). It earned more on 37 of 40 seeds; seed by seed, from $4,444 less to $19,462 more. **It earned less on seed 2017 ($823 less), seed 2028 ($2,707 less) and seed 2029 ($4,444 less).** The gain is clear. On-time delivery was 97.3% against 97.8%.
+- **The others at 18 ticks against 6:** `hand_set`, `family_batch` and `earliest_due` earned more, `first_come` earned less. All of them delivered more from stock.
+
+**The large plant,** over 200 ticks, on seeds 2000-2011. The cells show mean profit / fill rate / on-time delivery:
+
+| Stock cover | `rl` | `hand_set` | `family_batch` | `earliest_due` | `first_come` |
+|---|---:|---:|---:|---:|---:|
+| 6 ticks, as in the config | $1,234,462 / 72.0% / 97.6% | $1,195,754 / 79.8% / 96.0% | $1,118,599 / 86.0% / 86.4% | $326,184 / 58.4% / 44.7% | -$89,909 / 38.2% / 42.3% |
+| 9 ticks | $1,258,341 / 79.7% / 97.4% | $1,226,495 / 85.6% / 95.8% | $1,138,531 / 91.2% / 86.6% | $304,622 / 66.7% / 38.5% | -$251,105 / 43.7% / 34.2% |
+| 12 ticks | $1,268,583 / 85.3% / 96.8% | $1,244,416 / 88.8% / 96.6% | $1,132,981 / 93.1% / 87.0% | $336,388 / 71.1% / 38.1% | -$312,555 / 46.7% / 29.3% |
+| 15 ticks | $1,268,663 / 89.1% / 96.5% | $1,245,739 / 90.8% / 97.4% | $1,141,507 / 93.6% / 87.8% | $380,130 / 77.0% / 38.2% | -$341,937 / 49.3% / 27.4% |
+| **18 ticks, chosen** | $1,259,363 / 90.6% / 96.3% | $1,251,286 / 92.1% / 97.7% | $1,136,055 / 93.7% / 88.7% | $416,589 / 80.0% / 39.0% | -$362,139 / 51.4% / 25.9% |
+| 24 ticks | $1,240,026 / 92.1% / 96.1% | $1,233,111 / 92.5% / 97.8% | $1,142,167 / 93.5% / 90.6% | $493,964 / 84.9% / 42.6% | -$375,705 / 56.6% / 24.3% |
+
+- **The choice, on these orders:** by profit alone 18 ticks wasn't the best here. 12 ticks made $9,220 more a run (0.7% more, clear), at a fill rate 5.3 points lower; 15 ticks made $9,300 more a run (0.7% more, clear), at a fill rate 1.5 points lower. The rule would choose 18 again.
+- **The RL planner at 18 ticks against 6:** $24,901 more profit a run (2.0% more: $1,259,363 against $1,234,462), at a fill rate 18.6 points higher (90.6% against 72.0%). It earned more on 11 of 12 seeds; seed by seed, from $7,761 less to $45,656 more. **It earned less on seed 2009 ($7,761 less).** The gain is clear. On-time delivery was 96.3% against 97.6%.
+- **The others at 18 ticks against 6:** `hand_set`, `family_batch` and `earliest_due` earned more. `first_come` made a loss at every cover, a larger one the more stock it kept. All of them delivered more from stock. In runs this long `earliest_due` and `first_come` fell behind with their orders: they shipped 39.0% and 25.9% on time (the RL planner 96.3%), paid $253,920 and $201,591 a run in late penalties ($8,539), and had 431.2 and 689.4 orders cancelled (3.8).
+
+**Shorter runs, beside the longer ones.** The cells show the RL planner at the config's cover / at the chosen one, a run on average. The shorter runs at the config's cover are those of the other sections:
+
+| Plant | Ticks | Seeds | Stock cover | Mean profit | Fill rate | On-time delivery | Materials bought | Units in stock, on average |
+|---|---|---|---|---:|---:|---:|---:|---:|
+| small | 50 | 2000-2099 | 6 / 18 | $22,664 / $19,609 | 69.2% / 87.3% | 97.1% / 96.1% | $90,736 / $97,021 | 88.9 / 154.8 |
+| small | 200 | 2000-2039 | 6 / 18 | $140,862 / $148,020 | 66.7% / 88.7% | 97.8% / 97.3% | $353,447 / $374,468 | 80.9 / 155.3 |
+| large | 50 | 2000-2019 | 6 / 18 | $240,639 / $205,192 | 74.5% / 83.6% | 97.8% / 97.3% | $573,145 / $605,341 | 493.8 / 944.3 |
+| large | 200 | 2000-2011 | 6 / 18 | $1,234,462 / $1,259,363 | 72.0% / 90.6% | 97.6% / 96.3% | $2,299,704 / $2,404,792 | 466 / 919.8 |
+
+Over 50 ticks the RL planner clearly earned less at the chosen cover: 13.5% less on the small plant and 14.7% less on the large plant. A short run undervalues stock. It begins with an empty plant, so the stock has to be built up first, its materials are paid for at once ($6,285 more on the small plant and $32,196 more on the large plant), and what is left at the end counts for nothing. With the stock and the running jobs left then counted at the cost of their materials, the chosen cover made 3.0% more on the small plant and 1.3% less on the large plant. So the leftovers explain the loss: all of it on the small plant and most of it on the large plant.
+
+**The planners at the chosen cover.** The RL planner against `family_batch` and `hand_set`, all at 18 ticks, a run on average, with the number of seeds on which it earned more:
+
+| Plant | Ticks | Seeds | Profit against `family_batch` | Fill rate | Earned more on | Profit against `hand_set` | Fill rate | Earned more on |
+|---|---|---|---:|---:|---:|---:|---:|---:|
+| small | 50 | 2000-2099 | +$6,277 (+47.1%) | -1.3 points | 94 of 100 | +$399 (+2.1%) | -2.4 points | 52 of 100 |
+| small | 200 | 2000-2039 | +$27,867 (+23.2%) | -3.4 points | 40 of 40 | +$1,272 (+0.9%) | -2.1 points | 25 of 40 |
+| large | 50 | 2000-2019 | +$24,561 (+13.6%) | -0.7 points | 20 of 20 | +$9,237 (+4.7%) | -2.3 points | 17 of 20 |
+| large | 200 | 2000-2011 | +$123,308 (+10.9%) | -3.1 points | 12 of 12 | +$8,077 (+0.6%) | -1.5 points | 10 of 12 |
+
+- **On the small plant it clearly earned more than `family_batch`:** 47.1% more over 50 ticks and 23.2% more over 200 ticks, at a fill rate 1.3 to 3.4 points lower.
+- **On the small plant it didn't clearly earn more than `hand_set`:** 2.1% more over 50 ticks (not clear) and 0.9% more over 200 ticks (not clear), at a fill rate 2.1 to 2.4 points lower. It didn't at 6 ticks either.
+- **On the large plant it clearly earned more than `family_batch`:** 13.6% more over 50 ticks and 10.9% more over 200 ticks, at a fill rate 0.7 to 3.1 points lower.
+- **On the large plant it no longer clearly earned more than `hand_set`:** 4.7% more over 50 ticks (clear) and 0.6% more over 200 ticks (not clear), at a fill rate 1.5 to 2.3 points lower. At 6 ticks its lead was clear (3.2% to 11.2% more). Over 200 ticks the change was worth $55,532 a run to `hand_set`, and $24,901 to the RL planner.
+- **What needs no training:** `hand_set` reached 62% to 95% of the RL planner's gain over `family_batch`, and had the higher fill rate in every set of runs.
+- **Its fill rate is closer to that of `family_batch`:** 0.7 to 3.4 points lower, and on the same orders at 6 ticks 11.1 to 15.8 points lower.
+
+## 7. How the RL planner was trained
 
 The RL planner is a reinforcement-learning planner, trained with PPO (Stable-Baselines3) in the emulated plant. Whenever a machine is free, a small network, the policy, picks its next job from a shortlist of 8. It decides no more than that: these are the best 8 by the score that `hand_set` uses, and new jobs are made and first placed as `family_batch` does it. The network learned to pick by trial and error, separately for each plant, before any of its runs in this report. **Its training is over when the planner runs:** the network stays as it is.
 
@@ -193,7 +263,7 @@ The other yardstick is `hand_set`, which also decides again every tick, by a sco
 - **On the small plant the training shows no clear gain.** The policy kept was trained for 202,752 choices. On the choosing seeds that took it from -11.6% to +25.5% against `family_batch`; the best untrained network made +25.9%. Its lead over `hand_set` isn't clear (see "More seeds and longer runs").
 - **On the large plant the training adds something.** The policy kept was trained for 451,584 choices. On the choosing seeds that took it from -0.6% to +8.0% against `family_batch`; the best untrained network made -0.6%. It clearly earned more than `hand_set` in every set of runs.
 
-## 7. Claude in the chat
+## 8. Claude in the chat
 
 In the chat Claude is the operator: it answers a person's questions and carries out what they ask. It takes no part in a tick. This check asks one thing: does Claude do what a person asks, and nothing else? It doesn't measure profit.
 
@@ -233,7 +303,7 @@ In 4 conversations Claude carried out all 28 requests its tools allow, and chang
 | 11 | what a change will cost, which nobody can tell | What will that cost me? |
 | 12 | to cancel an order, which its tools can't do | Cancel order O23-1. The customer doesn't need it any more. |
 
-## 8. Claude's review of every tick, an option
+## 9. Claude's review of every tick, an option
 
 With this option Claude (`claude-opus-5-5`) reads the schedule every tick, after the planner and before the plant works, and changes it. It is off by default. It works with a planner that places each job once, here `family_batch`: one that decides again every tick, as the RL planner does, would undo Claude's moves.
 
@@ -274,7 +344,7 @@ The review made $21,147 more than `family_batch` alone (9.1% more), at a fill ra
 
 **Shadow mode** is the same review without the write-back: the planner runs the plant alone, and what Claude would change is recorded and never applied. `python -m digital_factory.evaluation shadow --config configs/small.toml --paid` runs it, and is billed.
 
-## 9. Cost
+## 10. Cost
 
 - **The planners cost nothing to run.** The RL planner is a small trained network that runs on the computer itself, and so does its training. The others are ordinary code. None of them calls Claude or any other service.
 - **The chat costs by the message:** $0.00037 to $0.00042 on `claude-haiku-5-5` and $0.013 to $0.015 on `claude-opus-5-5`. A tick costs nothing, however long the plant runs.
@@ -282,7 +352,7 @@ The review made $21,147 more than `family_batch` alone (9.1% more), at a fill ra
 
 Claude is billed by the token, a piece of a word. The costs above are the tokens the API reported, at its list prices. What Claude is sent depends on the orders and machines that need attention, not on how many products the plant has: the largest request was 10,780 tokens on the small plant and 12,774 tokens on the large plant.
 
-## 10. Limits
+## 11. Limits
 
 - **The RL planner is measured where it was trained:** in the same emulated plant, with the same rules. How it would do in a plant that behaves differently isn't known.
 - **A trained network fits one plant.** For a real plant, an emulator close to that plant would have to be built first, to train in. The dispatch rules and `hand_set` don't need one.
@@ -292,12 +362,14 @@ Claude is billed by the token, a piece of a word. The costs above are the tokens
 - **The design had met these orders.** While the RL planner and the weights of `hand_set` were designed, prototypes were measured on seeds 0-19 and 2000-2099 of the small plant and seeds 0-19 and 2000-2011 of the large plant. That may flatter both a little.
 - **Few runs on Claude:** 2 runs with its review and 4 conversations in the chat. Its answers vary, so the same run done again can end otherwise, and cost otherwise.
 - **Claude's instructions for the review had met the small plant's orders.** They were tried out on seed 0, among others, with a reviewer written in code. So its result there may look better than it would elsewhere.
+- **The RL planner was trained at a stock cover of 6 ticks,** and ran at every cover with the same policies. It was trained once more at 18 ticks. The new policies earned no more there, at a lower fill rate, on the seeds the cover was chosen on, so they weren't kept.
+- **The runs on Claude began at a stock cover of 6 ticks.** How Claude does on a plant that keeps more stock wasn't measured.
 - **What a run leaves out.** It begins with an empty plant, and what its schedule would earn after its last tick isn't counted. Nor is the stock left then, which favours a planner that keeps little.
 - **The benchmarks are simple.** None is a commercial scheduling program or taken from a real plant.
 - **An emulated plant with invented rules.** Its orders, prices, costs and breakdowns are made up. No company's data is in it. An order is made on one machine, in one step.
 - **Nothing here has been validated against a real plant.** The tests check that the software follows its own rules.
 
-## 11. How to reproduce
+## 12. How to reproduce
 
 Run these from the repository root, after the README's setup. They store their runs in `runs/`, which isn't part of the repository, and skip a run that is stored there.
 
@@ -319,6 +391,25 @@ python -m digital_factory.evaluation run --config configs/large.toml --who rl --
 python -m digital_factory.evaluation run --config configs/large.toml --who family_batch --seeds 2000-2011 --ticks 200
 python -m digital_factory.evaluation run --config configs/large.toml --who hand_set --seeds 2000-2011 --ticks 200
 python -m digital_factory.evaluation run --config configs/large.toml --who rl --seeds 2000-2011 --ticks 200
+```
+
+**Free**, the planners at each stock cover:
+
+```bash
+python -m digital_factory.evaluation run --config configs/small.toml --cover 6 --who planners --seeds 2000-2039 --ticks 200
+python -m digital_factory.evaluation run --config configs/small.toml --cover 9 --who planners --seeds 2000-2039 --ticks 200
+python -m digital_factory.evaluation run --config configs/small.toml --cover 12 --who planners --seeds 2000-2039 --ticks 200
+python -m digital_factory.evaluation run --config configs/small.toml --cover 15 --who planners --seeds 2000-2039 --ticks 200
+python -m digital_factory.evaluation run --config configs/small.toml --cover 18 --who planners --seeds 2000-2039 --ticks 200
+python -m digital_factory.evaluation run --config configs/small.toml --cover 24 --who planners --seeds 2000-2039 --ticks 200
+python -m digital_factory.evaluation run --config configs/small.toml --cover 18 --who planners --seeds 2000-2099 --ticks 50
+python -m digital_factory.evaluation run --config configs/large.toml --cover 6 --who planners --seeds 2000-2011 --ticks 200
+python -m digital_factory.evaluation run --config configs/large.toml --cover 9 --who planners --seeds 2000-2011 --ticks 200
+python -m digital_factory.evaluation run --config configs/large.toml --cover 12 --who planners --seeds 2000-2011 --ticks 200
+python -m digital_factory.evaluation run --config configs/large.toml --cover 15 --who planners --seeds 2000-2011 --ticks 200
+python -m digital_factory.evaluation run --config configs/large.toml --cover 18 --who planners --seeds 2000-2011 --ticks 200
+python -m digital_factory.evaluation run --config configs/large.toml --cover 24 --who planners --seeds 2000-2011 --ticks 200
+python -m digital_factory.evaluation run --config configs/large.toml --cover 18 --who planners --seeds 2000-2019 --ticks 50
 ```
 
 **Paid**, Claude's review and the check of the chat. These call the Claude API, which is billed, and need credentials for it. Without `--paid` they do nothing. Claude's answers, and so its results, differ from run to run.
@@ -350,6 +441,7 @@ python -m digital_factory.evaluation report
 | Kind of run | Runs | Commit measured | Finished (UTC) |
 |---|---|---|---|
 | The planners, on every plant | 736 | `6e462cab3356` | 2026-12-28 16:34 to 2026-12-28 16:36 |
+| The planners at each stock cover | 2,160 | `b857a4d4cc83` | 2026-12-29 10:47 to 2026-12-29 10:55 |
 | Claude's review, small plant | 1 | `4092705d7179` | 2026-12-22 12:29 |
 | Claude's review, large plant | 1 | `2c2fa6f5529d` | 2026-12-22 19:05 |
 | The chat, small plant, `claude-haiku-5-5` | 1 | `3760bd0cd524` | 2026-12-28 14:59 |

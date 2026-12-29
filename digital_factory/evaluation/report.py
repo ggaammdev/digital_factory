@@ -9,15 +9,17 @@ clock, and runs no planner.
 Every number, date, commit, seed and model in the report comes from those files
 or from the constants the code runs on, and so does every sentence that
 compares two deciders: it changes, or goes, when the runs no longer bear it
-out. The same files give the same bytes. Three things that no file holds are
+out. The same files give the same bytes. Five things that no file holds are
 noted in the code, each beside what it is about: the seeds on which Claude's
 instruction and the RL planner's design were tried (`ADVICE_TRIED_ON` and
-`DESIGN_TRIED_ON` here), and what a person found by reading the chat's replies
-(`report_chat.py`).
+`DESIGN_TRIED_ON` here), what a person found by reading the chat's replies
+(`report_chat.py`), how each plant's stock cover was chosen, and what was left
+at the end of the short runs at it (both in `report_stock.py`).
 
 The sections are written in modules of their own: `report_measured.py` (what
 was measured, and how to do it again), `report_planners.py`,
-`report_training.py`, `report_chat.py` and `report_review.py` (with the costs).
+`report_stock.py`, `report_training.py`, `report_chat.py` and
+`report_review.py` (with the costs).
 The opening, the summary and the limits are here. `report_runs.py` holds the
 runs as they are compared, and `report_text.py` the formats. A section without
 runs is left out.
@@ -47,11 +49,28 @@ from digital_factory.evaluation.report_review import (
 from digital_factory.evaluation.report_runs import (
     HAND_SET,
     RULE,
+    Covers,
     Evidence,
     Plant,
+    cover_of,
     fill_words,
     load_evidence,
     profit_words,
+)
+from digital_factory.evaluation.report_stock import (
+    STOCK,
+    TRAINED_AGAIN_AT,
+    better,
+    chosen_named,
+    costs_at_first,
+    left_at_the_end,
+    lengths,
+    on_each,
+    own_named,
+    shorter,
+    stock_section,
+    ticks_named,
+    trained_at,
 )
 from digital_factory.evaluation.report_text import code, length, price, seeds_named, span
 from digital_factory.evaluation.report_training import training_section, trainings
@@ -93,6 +112,7 @@ def render(evidence: Evidence) -> str:
         *((f"The {plant.name} plant", plant_section(plant, evidence)) for plant in evidence.plants),
         (MORE_SEEDS, more_section(evidence)),
         ("The stock sales the RL planner loses", lost_stock_section(evidence)),
+        (STOCK, stock_section(evidence)),
         ("How the RL planner was trained", training_section(evidence)),
         ("Claude in the chat", chat_section(evidence.chats)),
         ("Claude's review of every tick, an option", review_section(evidence)),
@@ -136,8 +156,22 @@ def intro(evidence: Evidence) -> list[str]:
         "customers ordered from stock. Fill rates are compared in percentage points, or points "
         "for short.",
         "",
-        f"`{COMMAND} report` writes this report from {plural(len(evidence.runs), 'stored run')} "
+        *_at_which_cover(evidence),
+        f"`{COMMAND} report` writes this report from {len(evidence.runs):,} stored runs "
         "and the facts stored with the RL planner. The same files give the same report.",
+        "",
+    ]
+
+
+def _at_which_cover(evidence: Evidence) -> list[str]:
+    """The stock cover behind the figures, if the report has runs at others too."""
+    own = {plant.name: cover_of(plant.name) for plant in evidence.plants}
+    if not evidence.covers or None in own.values():
+        return []
+    return [
+        "All planners have a setting, the **stock cover**, for how many ticks of expected demand "
+        "they keep in stock, and unless a line says otherwise, the figures are at "
+        f"{ticks_named(own)}.",
         "",
     ]
 
@@ -148,6 +182,7 @@ def in_short(evidence: Evidence) -> list[str]:
         _over_the_rule(evidence),
         _over_no_training(evidence),
         *_single_runs(evidence.plants),
+        *_stock_cover(evidence.covers),
         *_claude(evidence),
         _cost(evidence),
     ]
@@ -156,8 +191,12 @@ def in_short(evidence: Evidence) -> list[str]:
 
 def _where(plants: Sequence[Plant], theirs: str) -> str:
     """The plants on which the RL planner clearly earned more than another."""
-    won = [plant.name for plant in plants if plant.leads(theirs)]
-    if len(won) == len(plants):
+    return _on([plant.name for plant in plants if plant.leads(theirs)], len(plants))
+
+
+def _on(won: Sequence[str], of: int) -> str:
+    """'on the small plant only', where that is one `of` several."""
+    if len(won) == of:
         return f"on the {names(won)} plant{'s' if len(won) > 1 else ''}"
     return f"on the {names(won)} plant only" if won else "on no plant"
 
@@ -209,6 +248,39 @@ def _single_runs(plants: Sequence[Plant]) -> list[str]:
         f"**A single run can go the other way.** Over {DEFAULT_TICKS} ticks the RL planner earned "
         f"less than {code(RULE)} on {names(behind)}."
     ]
+
+
+def _stock_cover(covers: Sequence[Covers]) -> list[str]:
+    """What the RL planner makes at the chosen stock cover, in longer and in shorter runs, and how
+    it compares there."""
+    if not covers:
+        return []
+    gains, less = [(one, one.gain()) for one in covers], shorter(covers)
+    won = _on([one.name for one, c in gains if c.leads], len(covers))
+    but = f", but less over {lengths(less)}" if costs_at_first(covers) else ""
+    chosen = chosen_named(covers).removesuffix(" ticks")
+    text = f"**With a stock cover of {chosen} instead of {own_named(covers)}, the RL "
+    text += f"planner clearly earned more over {lengths(gains)} {won}{but}.** Over "
+    text += f"{lengths(gains)} the RL planner made {on_each(gains)}, at "
+    text += f"{fill_words(*(c for _, c in gains))}."
+    for one in covers:
+        if found := better(one):
+            cover = max(found, key=lambda cover: found[cover].gap)
+            text += (
+                f" On the {one.name} plant {cover} ticks made {profit_words(found[cover])} than "
+            )
+            text += f"{one.chosen}, at {fill_words(found[cover])}."
+    if but:
+        text += f" Over {lengths(less)} it made {on_each(less)}"
+        parts = [part for _, _, part in left_at_the_end(less)]
+        why = ", mostly because what is left at the end counts for nothing"
+        text += f"{why if parts and 'part' not in parts else ''}."
+    rule, hand_set = (
+        _on([one.name for one in covers if one.at_chosen.leads(name)], len(covers))
+        for name in (RULE, HAND_SET)
+    )
+    text += f" Its lead at that cover is clear over {code(RULE)} {rule}, and over {code(HAND_SET)} "
+    return [f"{text}{hand_set}."]
 
 
 def _claude(evidence: Evidence) -> list[str]:
@@ -272,6 +344,7 @@ def limits(evidence: Evidence) -> list[str]:
         "differently and turn a close choice, which changes what follows.",
         *_design(evidence),
         *_limits_of_claude(evidence),
+        *_limits_of_covers(evidence),
         "- **What a run leaves out.** It begins with an empty plant, and what its schedule would "
         "earn after its last tick isn't counted. Nor is the stock left then, which favours a "
         "planner that keeps little.",
@@ -318,4 +391,27 @@ def _limits_of_claude(evidence: Evidence) -> list[str]:
                 "reviewer written in code. So its result there may look better than it would "
                 "elsewhere."
             )
+    return lines
+
+
+def _limits_of_covers(evidence: Evidence) -> list[str]:
+    """At which stock cover the policies were trained, and at which the runs on Claude began."""
+    lines = []
+    trained = {one.name: trained_at(one) for one in evidence.covers}
+    others = [one for one in evidence.covers if trained[one.name] not in (None, one.chosen)]
+    if others:
+        at = ticks_named({one.name: trained[one.name] for one in others})
+        line = f"- **The RL planner was trained at a stock cover of {at},** and ran at every cover "
+        line += "with the same policies."
+        if again := [one for one in others if TRAINED_AGAIN_AT.get(one.name) == one.chosen]:
+            line += f" It was trained once more at {chosen_named(again)}. The new policies earned "
+            line += "no more there, at a lower fill rate, on the seeds the cover was chosen on, so "
+            line += "they weren't kept."
+        lines.append(line)
+    ran = {run.config: cover_of(run.config) for run in evidence.paid_runs}
+    if evidence.covers and ran and None not in ran.values():
+        lines.append(
+            f"- **The runs on Claude began at a stock cover of {ticks_named(ran)}.** How Claude "
+            "does on a plant that keeps more stock wasn't measured."
+        )
     return lines

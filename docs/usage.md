@@ -84,7 +84,7 @@ python -m digital_factory.evaluation shadow --config configs/small.toml --seeds 
 - `--config PATH`: the plant config (default `configs/small.toml`).
 - `--seeds` (not `chat`): such as `0-19` or `0-2,7` (default `0`).
 - `--ticks` (not `chat`): ticks per run (default 50).
-- `--cover N` (only `run`, and not with `--who agent`): run the plant with a stock cover of N ticks, a whole number from 0, for every family made to stock (default: the config's own covers). The runs are stored under the config name `<name>_cover<N>`, and the evaluation report leaves them out.
+- `--cover N` (only `run`, and not with `--who agent`): run the plant with a stock cover of N ticks, a whole number from 0, for every family made to stock (default: the config's own covers). The runs are stored under the config name `<name>_cover<N>`, and the evaluation report has a section of its own on them, "How much stock to keep".
 - `--planner NAME` (only for a review): the planner whose schedule Claude reviews (default `family_batch`).
 - `--model`: the Claude model (default `claude-opus-5-5`). Only models whose price the budget guard knows can run: this one and `claude-haiku-5-5`.
 - `--paid`: allow runs on Claude.
@@ -101,7 +101,7 @@ python -m digital_factory.evaluation budget
 ```
 
 - `records` exports a run's tick records, one JSON line per tick. Without `--out` it prints them.
-- `report` writes the evaluation report from the runs in `runs/`, over the one in `docs/`. It compares planners only on seeds that `rl`, `hand_set` and `family_batch` all ran, for 50 ticks or more. It takes the paid checks of the chat, and of Claude's review only paid runs of 50 ticks on the default model and planner. It names the runs it leaves out. `--runs FOLDER` and `--out FILE` choose other paths.
+- `report` writes the evaluation report from the runs in `runs/`, over the one in `docs/`. It compares planners only on seeds that `rl`, `hand_set` and `family_batch` all ran, for 50 ticks or more. It compares stock covers only for a plant whose chosen cover has a config, such as `configs/small_cover18.toml`, on the seeds of the longest runs at that cover, and needs runs with `--cover` at the plant's own cover too. It takes the paid checks of the chat, and of Claude's review only paid runs of 50 ticks on the default model and planner. It names the runs it leaves out. `--runs FOLDER` and `--out FILE` choose other paths.
 - `budget` prints what paid runs have spent, what remains, and an estimate per model. The "stages" it prints are groups of past paid runs, not the stages on the way to a digital twin. `--settle` enters a paid run that was killed in the ledger, and `--runs-dir FOLDER` names another runs folder.
 
 ## Plant configs

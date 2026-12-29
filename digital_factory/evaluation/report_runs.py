@@ -7,7 +7,8 @@ about: the RL planner and the two it is measured against (`COMPARED`). The
 other planners are in a set only on seeds that every planner ran, so that a few
 runs more don't split it. The runs on a config named `<plant>_no_stock` are
 among the plant's, since only the stock kept differs. Those on one named
-`<plant>_cover<N>`, the plant at another stock cover, are left out.
+`<plant>_cover<N>`, the plant at a stock cover of N ticks, are kept apart from
+them, in `Covers`: only one section of the report is about them.
 
 `load_evidence` reads the `result.json` of every run folder. What can't be
 compared is left out, with the reason.
@@ -30,6 +31,7 @@ from digital_factory.policies.policy_files import has_policy
 from digital_factory.policies.registry import PLANNER_NAMES, REVIEWED_PLANNER, RL_PLANNER
 
 NO_STOCK = "_no_stock"  # how the name of a plant's config with no stock kept ends
+COVER = "_cover"  # what stands between the plant and the ticks in a name `has_cover_name` knows
 # Those the RL planner is measured against: the best dispatch rule, and deciding again every tick
 # without a trained network.
 RULE, HAND_SET = "family_batch", "hand_set"
@@ -236,11 +238,51 @@ class Plant:
 
 
 @dataclass(frozen=True)
+class Covers:
+    """A plant's runs at several stock covers. `sets` has a set for each cover, all on the same
+    orders: those of the longest runs at the cover chosen for the plant."""
+
+    plant: Plant  # at the cover its config has, as in the rest of the report
+    at_chosen: Plant  # with every set of runs at the chosen cover
+    own: int  # the cover its config has
+    chosen: int
+    sets: Mapping[int, RunSet]
+
+    @property
+    def name(self) -> str:
+        return self.plant.name
+
+    @property
+    def ticks(self) -> int:
+        return self.sets[self.chosen].ticks
+
+    @property
+    def every(self) -> list[tuple[int, RunSet]]:
+        """All its sets of runs, each after its cover: the other runs at the chosen one last."""
+        same = self.sets[self.chosen]
+        others = [r for r in self.at_chosen.sets if (r.ticks, r.seeds) != (same.ticks, same.seeds)]
+        return [*self.sets.items(), *((self.chosen, runs) for runs in others)]
+
+    def gain(self, who: str = RL_PLANNER) -> Comparison:
+        """What a planner made at the chosen cover against the plant's own."""
+        return Comparison(self.sets[self.chosen].planner(who), self.sets[self.own].planner(who))
+
+    @property
+    def beside(self) -> list[tuple[RunSet, RunSet]]:
+        """The runs at the plant's own cover and at the chosen one, for each set of runs there that
+        has both on the same orders: the shortest first."""
+        at_own = (self.sets[self.own], *self.plant.sets)
+        found = [(_same_orders(runs, at_own), runs) for runs in self.at_chosen.sets]
+        return sorted((pair for pair in found if pair[0]), key=lambda pair: pair[1].ticks)
+
+
+@dataclass(frozen=True)
 class Evidence:
     """What the report is written from."""
 
     plants: tuple[Plant, ...]  # the one with the fewest machines first
     chats: tuple[Run, ...]
+    covers: tuple[Covers, ...]  # in the order of the plants
     left_out: tuple[tuple[str, Run], ...]  # with the reason
 
     @property
@@ -250,11 +292,7 @@ class Evidence:
     @property
     def sets(self) -> list[tuple[list[str], RunSet]]:
         """Every set of planners' runs, with its cells under `SET_HEADS`."""
-        return [
-            ([plant.name, str(runs.ticks), names(spans(runs.seeds))], runs)
-            for plant in self.plants
-            for runs in plant.sets
-        ]
+        return [(cells(plant.name, runs), runs) for plant in self.plants for runs in plant.sets]
 
     def against(self, theirs: str) -> list[Comparison]:
         """The RL planner against another, in every set on every plant."""
@@ -265,12 +303,23 @@ class Evidence:
         return [run for _, runs in self.sets for group in runs.groups for run in group.runs]
 
     @property
+    def cover_runs(self) -> list[Run]:
+        """The planners' runs at a stock cover that their config's name says."""
+        sets = [runs for covers in self.covers for _, runs in covers.every]
+        return [run for runs in sets for group in runs.groups for run in group.runs]
+
+    @property
     def paid_runs(self) -> list[Run]:
         return [run for _, review in self.reviewed for run in review.runs] + list(self.chats)
 
     @property
     def runs(self) -> list[Run]:
-        return self.planner_runs + self.paid_runs
+        return self.planner_runs + self.cover_runs + self.paid_runs
+
+
+def cells(plant: str, runs: RunSet) -> list[str]:
+    """A set of runs as a table names it, under `SET_HEADS`."""
+    return [plant, str(runs.ticks), names(spans(runs.seeds))]
 
 
 def by_profit(groups: Iterable[Group]) -> tuple[Group, ...]:
@@ -294,28 +343,36 @@ def load_evidence(runs_dir: Path) -> Evidence:
     }
     why = "on seeds that the planners compared here didn't all run"
     left += [(why, run) for run in alone if run.folder not in used]
-    if not sets:
+    own = {name: its for name, its in sets.items() if not has_cover_name(name)}
+    if not own:
         raise NoRuns(f"No runs of {', '.join(sorted(COMPARED))} on the same seeds in {runs_dir}.")
     paid = [run for run in usable if run.result["model"] is not None]
     plants = sorted(
-        (_plant(name, its, [r for r in paid if r.config == name]) for name, its in sets.items()),
+        (_plant(name, its, [r for r in paid if r.config == name]) for name, its in own.items()),
         key=lambda plant: len(plant.config.machines),
     )
     chats = [run for plant in plants for run in paid if run.chat and run.config == plant.name]
-    evidence = Evidence(tuple(plants), tuple(chats), ())
+    covers = tuple(found for plant in plants if (found := _covers(plant, sets)))
+    evidence = Evidence(tuple(plants), tuple(chats), covers, ())
     why = "by Claude on a plant or seed that the planners didn't run"
     left += [(why, run) for run in paid if run not in evidence.paid_runs]
+    used -= {run.folder for run in evidence.cover_runs}
+    why = "at a stock cover, on seeds or a length that the covers aren't compared on"
+    left += [(why, r) for r in alone if r.folder in used and has_cover_name(r.config)]
     return replace(evidence, left_out=tuple(left))
 
 
 def _why_left_out(run: Run) -> str | None:
     """Why a run can't be compared with any other, or None."""
     result, review = run.result, run.result["model"] is not None and not run.chat
+    plant, cover = _at_cover(run.config)
     default = (DEFAULT_MODEL, REVIEWED_PLANNER, DEFAULT_TICKS)
     reasons = {
-        "with one stock cover set for the whole plant": has_cover_name(run.config),
-        "on a plant that isn't in `configs/`": not _config_file(run.config).is_file(),
-        "on a plant whose policy isn't in the repository": not _trained(run.plant),
+        "by Claude at a stock cover set for the whole plant": cover is not None and result["model"],
+        "on a plant that isn't in `configs/`": not _config_file(plant).is_file(),
+        "on a plant whose policy isn't in the repository": not _trained(
+            plant.removesuffix(NO_STOCK)
+        ),
         "in shadow mode, where the planner alone runs the plant": result.get("driver"),
         "incomplete": not result["complete"],
         "by a stand-in for Claude": result["model"] and not result["paid"],
@@ -360,6 +417,49 @@ def _plant(name: str, sets: Sequence[RunSet], paid: Iterable[Run]) -> Plant:
     more = sorted((r for r in sets if r is not main), key=lambda runs: (runs.ticks, runs.seeds))
     review = tuple(run for run in paid if not run.chat and run.seed in main.seeds)
     return Plant(load(_config_file(name)), main, tuple(more), Group(review) if review else None)
+
+
+def _covers(plant: Plant, sets: Mapping[str, Sequence[RunSet]]) -> Covers | None:
+    """The plant's runs at several stock covers, from the sets by config name. None unless some are
+    at the cover chosen for the plant, the one with a config file, and some at the plant's own."""
+    its = {}
+    for name, found in sets.items():
+        base, cover = _at_cover(name)
+        if cover is not None and base == plant.name:
+            its[cover] = found
+    files = {cover: f"{plant.name}{COVER}{cover}" for cover in sorted(its)}
+    chosen = next((cover for cover, name in files.items() if _config_file(name).is_file()), None)
+    own = cover_of(plant.name)
+    if chosen in (None, own) or own not in its:
+        return None
+    at_chosen = _plant(files[chosen], its[chosen], ())
+    longest = max(at_chosen.sets, key=lambda runs: (runs.ticks, len(runs.groups)))
+    same = {cover: runs for cover in files if (runs := _same_orders(longest, its[cover]))}
+    return Covers(plant, at_chosen, own, chosen, same) if own in same else None
+
+
+def _same_orders(as_in: RunSet, sets: Iterable[RunSet]) -> RunSet | None:
+    """The runs of one of the sets on the seeds of another, for as many ticks."""
+    for runs in sets:
+        if runs.ticks == as_in.ticks and {*as_in.seeds} <= {*runs.seeds}:
+            return runs.on(as_in.seeds)
+    return None
+
+
+def _at_cover(config: str) -> tuple[str, int | None]:
+    """The plant in a config's name, and the stock cover if the name says one: ('small', 12)."""
+    if not has_cover_name(config):
+        return config, None
+    plant, _, ticks = config.rpartition(COVER)
+    return plant, int(ticks)
+
+
+def cover_of(config: str) -> int | None:
+    """The stock cover that all families made to stock have in a config of the repository; None if
+    they differ, or if there is none."""
+    families = load(_config_file(config)).families
+    found = {family.stock_cover for family in families if family.kind == "stock"}
+    return found.pop() if len(found) == 1 else None
 
 
 def _config_file(config: str) -> Path:

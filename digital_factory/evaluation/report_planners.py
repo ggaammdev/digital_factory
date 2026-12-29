@@ -6,7 +6,7 @@ the RL planner earns more while it delivers less from stock, and neither figure
 tells that alone.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import NamedTuple
 
 from digital_factory.evaluation.chat_script import SEED
@@ -18,6 +18,7 @@ from digital_factory.evaluation.report_runs import (
     Evidence,
     Group,
     Plant,
+    RunSet,
     fill_words,
     profit_words,
 )
@@ -39,6 +40,7 @@ from digital_factory.policies.registry import RL_PLANNER
 
 MORE_SEEDS = "More seeds and longer runs"
 MOST_LISTED = 8  # seeds named one by one; of more, only the worst
+BOTH = (RULE, HAND_SET)  # those the RL planner is measured against, as the tables name them
 AS_PUNCTUAL = 2  # percentage points between two on-time deliveries that count as about the same
 
 
@@ -94,7 +96,7 @@ def plant_section(plant: Plant, evidence: Evidence) -> list[str]:
         *table(head, rows),
         "The RL planner, on the same orders:",
         "",
-        *(f"- **Against {code(name)}:** {_versus(c)}" for name, c in against.items()),
+        *(f"- **Against {code(name)}:** {versus(c)}" for name, c in against.items()),
         "",
         *_first_lead(plant),
         *_seed_of_the_runs_on_claude(against, evidence),
@@ -102,7 +104,7 @@ def plant_section(plant: Plant, evidence: Evidence) -> list[str]:
     ]
 
 
-def _versus(c: Comparison) -> str:
+def versus(c: Comparison) -> str:
     """How one planner did against another: profit with the fill rate, then seed by seed, and where
     it did worse, each seed with its amount unless there are many."""
     gaps = c.gaps
@@ -172,16 +174,6 @@ def more_section(evidence: Evidence) -> list[str]:
     rows = [
         [*cells, g.label, money(g.profit), *shown(g)] for cells, runs in others for g in runs.groups
     ]
-    both = (RULE, HAND_SET)
-    beside = [
-        cells + [cell for c in map(runs.compare, both) for cell in (*signed(c), c.better)]
-        for cells, runs in evidence.sets
-    ]
-    heads = [
-        head
-        for name in both
-        for head in (f"Profit against {code(name)}", "Fill rate", "Earned more on")
-    ]
     lengths = names(length(ticks) for ticks in sorted({runs.ticks for _, runs in others}))
     return [
         "A few seeds can favour one planner by luck. And a run begins with an empty plant, so a "
@@ -192,13 +184,27 @@ def more_section(evidence: Evidence) -> list[str]:
         "The RL planner against the other two in every set of runs, a run on average, with the "
         "number of seeds on which it earned more:",
         "",
-        *table((*SET_HEADS, *heads), beside, left=3),
+        *beside_both(evidence.sets),
         "What follows. A lead counts as clear if, in every set of runs, the mean difference is at "
         "least twice its standard error, a measure of what the luck of the seeds does to it:",
         "",
-        *(_conclusion(plant, name) for plant in evidence.plants for name in both),
+        *(_conclusion(plant, name) for plant in evidence.plants for name in BOTH),
         "",
     ]
+
+
+def beside_both(sets: Iterable[tuple[list[str], RunSet]]) -> list[str]:
+    """A table of the RL planner against the other two, a row for each set of runs."""
+    rows = [
+        cells + [cell for c in map(runs.compare, BOTH) for cell in (*signed(c), c.better)]
+        for cells, runs in sets
+    ]
+    heads = [
+        head
+        for name in BOTH
+        for head in (f"Profit against {code(name)}", "Fill rate", "Earned more on")
+    ]
+    return table((*SET_HEADS, *heads), rows, left=3)
 
 
 def _conclusion(plant: Plant, name: str) -> str:

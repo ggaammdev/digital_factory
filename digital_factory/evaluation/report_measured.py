@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from digital_factory.agent.claude import DEFAULT_MODEL
 from digital_factory.evaluation.harness import DEFAULT_TICKS
 from digital_factory.evaluation.report_review import COMMAND, other_commits
-from digital_factory.evaluation.report_runs import Evidence, Group, Plant, Run
+from digital_factory.evaluation.report_runs import Covers, Evidence, Group, Plant, Run, RunSet
 from digital_factory.evaluation.report_text import (
     code,
     config_path,
@@ -68,6 +68,8 @@ def measured_section(evidence: Evidence) -> list[str]:
         for plant in evidence.plants
         for ticks, name, groups in _by_config(plant)
     ]
+    for covers in evidence.covers:
+        rows += _by_cover(covers)
     rows += [
         [plant.name, review.label, names(spans(review.seeds)), f"{DEFAULT_TICKS} ticks"]
         + [_count([review])]
@@ -88,8 +90,21 @@ def _by_config(plant: Plant) -> Iterable[tuple[int, str, list[Group]]]:
             yield runs.ticks, config, [g for g in runs.groups if g.runs[0].config == config]
 
 
+def _by_cover(covers: Covers) -> Iterable[list[str]]:
+    """The rows of a plant's runs at several stock covers: those on the same orders in one."""
+    found: dict[tuple[str, str], list[tuple[int, RunSet]]] = {}
+    for cover, runs in covers.every:
+        found.setdefault((names(spans(runs.seeds)), f"{runs.ticks} ticks"), []).append(
+            (cover, runs)
+        )
+    for where, its in found.items():
+        groups = [group for _, runs in its for group in runs.groups]
+        config = f"{covers.name}, at a stock cover of {names(str(cover) for cover, _ in its)} ticks"
+        yield [config, _in_order(groups), *where, _count(groups)]
+
+
 def _count(groups: Sequence[Group]) -> str:
-    return str(sum(len(group.runs) for group in groups))
+    return f"{sum(len(group.runs) for group in groups):,}"
 
 
 def _in_order(groups: Sequence[Group]) -> str:
@@ -135,6 +150,7 @@ def reproduce_section(evidence: Evidence) -> list[str]:
             "little:",
             _planner_commands(evidence),
         ),
+        *_commands("**Free**, the planners at each stock cover:", _cover_commands(evidence)),
         *_commands(
             "**Paid**, Claude's review and the check of the chat. These call the Claude API, "
             "which is billed, and need credentials for it. Without `--paid` they do nothing. "
@@ -157,23 +173,44 @@ def _commands(text: str, commands: Sequence[str]) -> list[str]:
 
 def _planner_commands(evidence: Evidence) -> list[str]:
     """The `run` commands of the planners alone: one for all of them where every one ran."""
-    commands = []
-    for ticks, config, groups in (one for plant in evidence.plants for one in _by_config(plant)):
-        planners = {group.planner for group in groups}
-        options = f"--seeds {','.join(spans(groups[0].seeds))} --ticks {ticks}"
-        for who in ["planners"] if planners == set(PLANNER_NAMES) else sorted(planners):
-            commands.append(f"{COMMAND} run --config {config_path(config)} --who {who} {options}")
-    return commands
+    return [
+        command
+        for plant in evidence.plants
+        for ticks, config, groups in _by_config(plant)
+        for command in _run_commands(f"--config {config_path(config)}", ticks, groups)
+    ]
+
+
+def _cover_commands(evidence: Evidence) -> list[str]:
+    return [
+        command
+        for covers in evidence.covers
+        for cover, runs in covers.every
+        for command in _run_commands(
+            f"--config {config_path(covers.name)} --cover {cover}", runs.ticks, runs.groups
+        )
+    ]
+
+
+def _run_commands(plant: str, ticks: int, groups: Sequence[Group]) -> list[str]:
+    planners = {group.planner for group in groups}
+    options = f"--seeds {','.join(spans(groups[0].seeds))} --ticks {ticks}"
+    return [
+        f"{COMMAND} run {plant} --who {who} {options}"
+        for who in (["planners"] if planners == set(PLANNER_NAMES) else sorted(planners))
+    ]
 
 
 def _versions(evidence: Evidence) -> list[str]:
     """Which commit each run measured and when, and how to see what changed between."""
     kinds = [("The planners, on every plant", evidence.planner_runs)]
+    if evidence.covers:
+        kinds.append(("The planners at each stock cover", evidence.cover_runs))
     for plant, review in evidence.reviewed:
         kinds.append((f"Claude's review, {plant.name} plant", list(review.runs)))
     for run in evidence.chats:
         kinds.append((f"The chat, {run.config} plant, {code(run.result['model'])}", [run]))
-    rows = [[kind, str(len(runs)), _measured(runs), _finished(runs)] for kind, runs in kinds]
+    rows = [[kind, f"{len(runs):,}", _measured(runs), _finished(runs)] for kind, runs in kinds]
     diffs = [
         f"git diff {old[:7]} {new[:7]} -- {config_path(config)} digital_factory/plant "
         "digital_factory/policies"

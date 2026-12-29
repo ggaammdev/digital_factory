@@ -26,7 +26,16 @@ RULE, HAND_SET, RL = "planner-family_batch", "planner-hand_set", "planner-rl"
 
 
 def result(
-    config, who, seed, profit, on_time=80.0, fill=60.0, ticks=50, stock=50.0, penalties=100.0
+    config,
+    who,
+    seed,
+    profit,
+    on_time=80.0,
+    fill=60.0,
+    ticks=50,
+    stock=50.0,
+    penalties=100.0,
+    materials=1000.0,
 ):
     """A run's result.json as the harness writes it, with the fields the report reads."""
     data = {
@@ -42,6 +51,7 @@ def result(
             "profit": profit,
             "revenue": 2 * profit,
             "penalties": penalties,
+            "materials_cost": materials,
             "orders_placed": 10,
             "on_time_delivery_pct": on_time,
             "fill_rate_pct": fill,
@@ -287,6 +297,56 @@ class ReportTest(unittest.TestCase):
             "against 60.0%.",
         )
 
+    def test_the_stock_covers_in_a_section_that_leaves_the_others_as_they_are(self):
+        self.store_planners([1500.0, 3600.0], [900.0, 3000.0], [1000.0, 3100.0])
+        self.store(chat(HAIKU, [message(1, "How is it?")]))
+        before = self.report()
+        # Only 18 has a config file. At 12 a little more is earned than there, but less delivered.
+        long = {"first": 2000, "ticks": 200}
+        rule = [800.0, 900.0]
+        self.store_planners([1000.0, 1100.0], [900.0, 1010.0], rule, config="small_cover6", **long)
+        at_12 = {"config": "small_cover12", "fill": 55.0}
+        self.store_planners([1200.0, 1310.0], [1100.0, 1200.0], rule, **at_12, **long)
+        at_18 = {"config": "small_cover18", "fill": 65.0, "materials": 1500.0}
+        self.store_planners([1195.0, 1303.0], [1200.0, 1290.0], rule, **at_18, **long)
+        self.store_planners([1400.0, 3480.0], [1390.0, 3490.0], [900.0, 3000.0], **at_18)
+        text = self.report()
+        self.assert_all_in(
+            text,
+            "## 4. How much stock to keep",
+            "| 6 ticks, as in the config | $1,050 / 45.0% / 95.0% | $955 / 50.0% / 94.0% |",
+            "| 12 ticks | $1,255 / 55.0% / 95.0% |",
+            "| **18 ticks, chosen** | $1,249 / 65.0% / 95.0% |",
+            "by profit alone 18 ticks wasn't the best here. 12 ticks made $6 more a run (0.5% "
+            "more, clear), at a fill rate 10.0 points lower. The rule would choose 18 again.",
+            "- **The others at 18 ticks against 6:** `hand_set` earned more.",
+            "- **The RL planner at 18 ticks against 6:** $199 more profit a run (19.0% more:",
+            "clearly earned more over 200 ticks on the small plant, but less over 50 ticks.**",
+            "| small | 50 | 0-1 | 6 / 18 | $2,550 / $2,440 | 45.0% / 65.0% | 95.0% / 95.0% | "
+            "$1,000 / $1,500 |",
+            "Over 50 ticks the RL planner clearly earned less at the chosen cover: 4.3% less on",
+            "**On the small plant it no longer clearly earned more than `hand_set`:** 0.0% more "
+            "over 50 ticks (not clear) and 0.3% more over 200 ticks (not clear), at a fill rate "
+            "15.0 points higher. At 6 ticks its lead was clear",
+            "| small, at a stock cover of 6, 12 and 18 ticks | `rl`, `hand_set` and `family_batch`"
+            " | 2000-2001 | 200 ticks | 18 |",
+            "from 31 stored runs",
+            "**The RL planner was trained at a stock cover of 6 ticks,**",
+            "**The runs on Claude began at a stock cover of 6 ticks.**",
+            "and unless a line says otherwise, the figures are at 6 ticks.",
+            "No stored run is left out.",
+        )
+        self.assertNotIn("were made again for this", text)  # none of them is in another section
+        self.assertNotIn("the leftovers explain", text)  # that was measured in other runs
+        lines = [line for line in text.splitlines() if " --cover " in line]
+        found = [_parser().parse_args(shlex.split(line)[3:]) for line in lines]
+        covers = [(args.cover, args.ticks) for args in found if args.who == "rl"]
+        self.assertEqual(covers, [(6, 200), (12, 200), (18, 200), (18, 50)])
+        old, new = (dict(re.findall(r"## \d+\. (.+)\n([^#]+)", one)) for one in (before, text))
+        changed = [title for title, body in old.items() if new[title] != body]
+        seeds_named = ["What was measured", "How the RL planner was trained"]
+        self.assertEqual(changed, [*seeds_named, "Limits", "How to reproduce"])
+
     def test_runs_that_cannot_be_compared_are_left_out_by_name(self):
         self.store(result("small", REVIEW, 0, 11_111.0) | {"complete": False})
         self.store(result("small", "planner-earliest_due", 0, 22_222.0, ticks=12))
@@ -296,18 +356,26 @@ class ReportTest(unittest.TestCase):
         self.store(result("small", REVIEW, 9, 66_666.0))
         self.store(result("other", RL, 0, 77_777.0))
         self.store(result("small_cover12", RL, 0, 88_888.0))
+        self.store(result("small_cover18", REVIEW, 0, 99_999.0))
+        self.store_planners([800_008.0], [800_008.0], [800_008.0], config="small_cover9")
         text = self.report()
         self.assert_all_in(
             text,
             f"- Incomplete: `small__{REVIEW}__seed0`.",
             "- Shorter than 50 ticks: `small__planner-earliest_due__seed0__12ticks`.",
             f"- By a stand-in for Claude: `small__{REVIEW}__seed1`.",
-            "- On seeds that the planners compared here didn't all run: `small__planner-first_",
+            "- On seeds that the planners compared here didn't all run: `small__planner-first_come"
+            "__seed7` and `small_cover12__planner-rl__seed0`.",
             f"- In shadow mode, where the planner alone runs the plant: `small__shadow-{OPUS}",
             f"- By Claude on a plant or seed that the planners didn't run: `small__{REVIEW}__s",
             "- On a plant that isn't in `configs/`: `other__planner-rl__seed0`.",
-            "- With one stock cover set for the whole plant: `small_cover12__planner-rl__seed0`.",
+            f"- By Claude at a stock cover set for the whole plant: `small_cover18__{REVIEW}__s",
+            "- At a stock cover, on seeds or a length that the covers aren't compared on: "
+            "`small_cover9__planner-family_batch__seed0`, `small_cover9__planner-hand_set__seed0` "
+            "and `small_cover9__planner-rl__seed0`.",
         )
+        self.assertNotIn("How much stock to keep", text)
+        self.assertNotIn("800,008", text)
         self.assertIsNone(re.search(r"\$(\d)\1,\1{3}", text))
 
     def test_every_command_in_it_can_be_given_as_printed(self):
