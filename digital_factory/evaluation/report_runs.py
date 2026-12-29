@@ -32,6 +32,9 @@ from digital_factory.policies.registry import PLANNER_NAMES, REVIEWED_PLANNER, R
 
 NO_STOCK = "_no_stock"  # how the name of a plant's config with no stock kept ends
 COVER = "_cover"  # what stands between the plant and the ticks in a name `has_cover_name` knows
+# By plant config, the stock cover chosen for it, which has a config file. `report_stock.py` says
+# how it was chosen. The files alone don't tell: anybody may add one for another cover.
+CHOSEN_COVER = {"small": 18, "large": 18}
 # Those the RL planner is measured against: the best dispatch rule, and deciding again every tick
 # without a trained network.
 RULE, HAND_SET = "family_batch", "hand_set"
@@ -421,16 +424,15 @@ def _plant(name: str, sets: Sequence[RunSet], paid: Iterable[Run]) -> Plant:
 
 def _covers(plant: Plant, sets: Mapping[str, Sequence[RunSet]]) -> Covers | None:
     """The plant's runs at several stock covers, from the sets by config name. None unless some are
-    at the cover chosen for the plant, the one with a config file, and some at the plant's own."""
+    at the cover chosen for the plant and some at its own."""
     its = {}
     for name, found in sets.items():
         base, cover = _at_cover(name)
         if cover is not None and base == plant.name:
             its[cover] = found
     files = {cover: f"{plant.name}{COVER}{cover}" for cover in sorted(its)}
-    chosen = next((cover for cover, name in files.items() if _config_file(name).is_file()), None)
-    own = cover_of(plant.name)
-    if chosen in (None, own) or own not in its:
+    chosen, own = CHOSEN_COVER.get(plant.name), cover_of(plant.name)
+    if chosen == own or chosen not in its or own not in its:
         return None
     at_chosen = _plant(files[chosen], its[chosen], ())
     longest = max(at_chosen.sets, key=lambda runs: (runs.ticks, len(runs.groups)))

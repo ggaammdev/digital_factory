@@ -101,7 +101,7 @@ python -m digital_factory.evaluation budget
 ```
 
 - `records` exports a run's tick records, one JSON line per tick. Without `--out` it prints them.
-- `report` writes the evaluation report from the runs in `runs/`, over the one in `docs/`. It compares planners only on seeds that `rl`, `hand_set` and `family_batch` all ran, for 50 ticks or more. It compares stock covers only for a plant whose chosen cover has a config, such as `configs/small_cover18.toml`, on the seeds of the longest runs at that cover, and needs runs with `--cover` at the plant's own cover too. It takes the paid checks of the chat, and of Claude's review only paid runs of 50 ticks on the default model and planner. It names the runs it leaves out. `--runs FOLDER` and `--out FILE` choose other paths.
+- `report` writes the evaluation report from the runs in `runs/`, over the one in `docs/`. It compares planners only on seeds that `rl`, `hand_set` and `family_batch` all ran, for 50 ticks or more. It compares stock covers only for the small and the large plant, on the seeds of the longest runs at the cover chosen for them, 18 ticks, and needs runs with `--cover` at the plant's own cover too. It takes the paid checks of the chat, and of Claude's review only paid runs of 50 ticks on the default model and planner. It names the runs it leaves out. `--runs FOLDER` and `--out FILE` choose other paths.
 - `budget` prints what paid runs have spent, what remains, and an estimate per model. The "stages" it prints are groups of past paid runs, not the stages on the way to a digital twin. `--settle` enters a paid run that was killed in the ledger, and `--runs-dir FOLDER` names another runs folder.
 
 ## Plant configs

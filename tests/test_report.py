@@ -9,7 +9,9 @@ import shlex
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+from digital_factory.evaluation import report_runs
 from digital_factory.evaluation.__main__ import _parser, main
 from digital_factory.evaluation.report import write_report
 from digital_factory.evaluation.report_measured import PLANNER_WORDS
@@ -336,6 +338,11 @@ class ReportTest(unittest.TestCase):
             "and unless a line says otherwise, the figures are at 6 ticks.",
             "No stored run is left out.",
         )
+        file_of = report_runs._config_file  # a config file for another cover doesn't make it chosen
+        with patch.object(
+            report_runs, "_config_file", lambda name: file_of(name.replace("cover12", "cover18"))
+        ):
+            self.assertEqual(self.report(), text)
         self.assertNotIn("were made again for this", text)  # none of them is in another section
         self.assertNotIn("the leftovers explain", text)  # that was measured in other runs
         lines = [line for line in text.splitlines() if " --cover " in line]
