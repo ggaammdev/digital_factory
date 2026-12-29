@@ -86,6 +86,11 @@ class TestChatPage(InTemporaryFolder):
         self.button(app, name).click()
         return self.draw(app)
 
+    def step(self, app):
+        """Work a tick, and draw the page once it is done: a click waits for it only a moment, too
+        short on a busy machine."""
+        return self.rest(self.click(app, "Step"))
+
     def send(self, app, text):
         app.chat_input[0].set_value(text)
         return self.draw(app)
@@ -184,9 +189,9 @@ class TestChatPage(InTemporaryFolder):
             ],
         )
 
-        self.click(app, "release-J3")
-        self.click(app, "Step")
-        self.click(app, "Step")
+        self.rest(self.click(app, "release-J3"))
+        self.step(app)
+        self.step(app)
         self.assertEqual(self.names(app)[-2:], ["person", "step"])
         self.assertIn("Stepped ticks 0 to 1: ", self.captions(app.main))
         self.assertEqual(self.tile(app, "Tick"), "2")
@@ -203,7 +208,7 @@ class TestChatPage(InTemporaryFolder):
 
         self.rest(self.send(app, "Hello"))
         self.assertIn("No credentials for Claude were found", app.error[0].value)
-        self.click(app, "Step")
+        self.step(app)
 
         self.assertEqual((self.tile(app, "Tick"), api.requests), ("1", []))
 
@@ -213,14 +218,14 @@ class TestChatPage(InTemporaryFolder):
             patch.object(self.loop.plant, "forecast", side_effect=RuntimeError("the feed is down")),
             self.assertLogs("digital_factory.ui.worker", "ERROR"),
         ):
-            self.click(app, "Step")
+            self.step(app)
 
         failure = "At tick 0 the planner or the plant failed \\(RuntimeError: the feed is down\\)"
         self.assertIn(failure, app.error[0].value)
         usable = [button.label for button in app.button if not button.disabled]
         self.assertEqual((usable, app.chat_input[0].disabled), (["New session"], True))
         self.click(app, "New session")
-        self.click(app, "Step")
+        self.step(app)
         self.assertEqual((self.tile(app, "Tick"), len(app.error)), ("1", 0))
 
     def test_a_plant_without_a_policy_says_so_and_where_its_orders_end_only_messages_work(self):
@@ -234,7 +239,7 @@ class TestChatPage(InTemporaryFolder):
         self.assertEqual(app.sidebar.code[0].value, command)
 
         self.rest(self.autopilot(app, 5))
-        self.click(app, "Step")
+        self.step(app)
         self.rest(self.send(app, "Hi"))
 
         self.assertEqual(self.captions(app.main).count("the order history ends at tick 1"), 2)
@@ -253,7 +258,7 @@ class TestChatPage(InTemporaryFolder):
         app = self.run_app(config=CONFIGS / "large.toml")
 
         self.rest(self.autopilot(app, 10))
-        self.click(app, "Step")
+        self.step(app)
         longest = max(self.loop.plant.snapshot().machines, key=lambda machine: len(machine.queue))
         app.sidebar.selectbox[0].set_value(longest.name)
         self.draw(app)
