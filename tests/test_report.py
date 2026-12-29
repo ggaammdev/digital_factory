@@ -295,6 +295,7 @@ class ReportTest(unittest.TestCase):
         self.store(result("small", f"shadow-{OPUS}-vs-family_batch", 0, 55_555.0))
         self.store(result("small", REVIEW, 9, 66_666.0))
         self.store(result("other", RL, 0, 77_777.0))
+        self.store(result("small_cover12", RL, 0, 88_888.0))
         text = self.report()
         self.assert_all_in(
             text,
@@ -305,6 +306,7 @@ class ReportTest(unittest.TestCase):
             f"- In shadow mode, where the planner alone runs the plant: `small__shadow-{OPUS}",
             f"- By Claude on a plant or seed that the planners didn't run: `small__{REVIEW}__s",
             "- On a plant that isn't in `configs/`: `other__planner-rl__seed0`.",
+            "- With one stock cover set for the whole plant: `small_cover12__planner-rl__seed0`.",
         )
         self.assertIsNone(re.search(r"\$(\d)\1,\1{3}", text))
 

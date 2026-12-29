@@ -19,6 +19,10 @@ carry the names of the file's keys.
 - `trained_planner`, optional: the name of the policy file the RL planner uses
   for this plant (`policies/policy_files.py`), a plain name without a path.
   Without it, the file is named after the config.
+- `stock_cover`, optional: one stock cover for the whole plant, in ticks of
+  expected demand, a whole number from 0. It replaces the `stock_cover` of
+  every family made to stock as the file is read, so the config has no field
+  of its own for it. `with_cover` does the same to a config already read.
 
 A config file may start with `extends = "<file>"`, a path relative to it: it
 then takes every top-level key of that file, a table or list of tables as a
@@ -34,7 +38,7 @@ import os
 import re
 import tomllib
 from collections.abc import Iterable
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, replace
 from functools import cached_property
 from pathlib import Path
 from typing import Any
@@ -54,6 +58,9 @@ CHANGE_KINDS = ("move_job", "hold_job", "release_job", "repair_machine", "set_st
 # A family's keys for one kind only: made to order, and made to stock.
 ORDER_KEYS = ("due_in", "rush_share", "rush_due_in", "rush_premium", "late_penalty", "cancel_after")
 STOCK_KEYS = ("stock_cover",)
+
+# How the name of a plant's config at another stock cover ends (`with_cover`).
+_COVER_NAME = re.compile(r"_cover[0-9]+$")
 
 # Leeway for a share of SKUs that floating point puts a hair above a whole number.
 _ROUNDING = 1e-9
@@ -329,6 +336,45 @@ def load(path: str | os.PathLike[str]) -> PlantConfig:
         raise ConfigError(f"{path}: {_reason(error)}") from error
 
 
+def with_cover(config: PlantConfig, ticks: int) -> PlantConfig:
+    """The same plant with `ticks` as the stock cover of every family made to stock.
+
+    It is named `<name>_cover<ticks>` and keeps the plant's policy, so it equals
+    what `load` reads from a file that extends this config's and sets those
+    two and `stock_cover`. Raises ConfigError if `ticks` is negative, if the
+    plant makes nothing to stock, or if the config has a cover in its name
+    already.
+    """
+    if has_cover_name(config.name):
+        raise ConfigError(
+            f"The config {config.name!r} already has a stock cover in its name: "
+            "start from the config without one."
+        )
+    if ticks < 0:
+        raise ConfigError(f"The stock cover must be zero or more, not {ticks}.")
+    return replace(
+        config,
+        name=f"{config.name}_cover{ticks}",
+        families=_at_cover(config.families, ticks),
+        trained_planner=config.policy_name,
+    )
+
+
+def has_cover_name(name: str) -> bool:
+    """Whether a config's name says its stock cover, as `with_cover` names it."""
+    return _COVER_NAME.search(name) is not None
+
+
+def _at_cover(families: tuple[FamilyConfig, ...], ticks: int) -> tuple[FamilyConfig, ...]:
+    """The families, with `ticks` as the stock cover of each one made to stock."""
+    if all(family.kind != "stock" for family in families):
+        raise ConfigError("'stock_cover' is for families made to stock, and the plant has none.")
+    return tuple(
+        replace(family, stock_cover=ticks) if family.kind == "stock" else family
+        for family in families
+    )
+
+
 def _toml(path: Path) -> dict[str, Any]:
     with open(path, "rb") as f:
         return tomllib.load(f)
@@ -479,7 +525,8 @@ def _check_table(data: Any, where: str) -> None:
 
 
 def _plant(data: dict[str, Any], folder: Path) -> PlantConfig:
-    table = _Table(data, "", _keys(PlantConfig), optional=("limits", "trained_planner"))
+    optional = ("limits", "trained_planner", "stock_cover")
+    table = _Table(data, "", (*_keys(PlantConfig), "stock_cover"), optional)
     groups = tuple(
         GroupConfig(name=_Table(item, where, _keys(GroupConfig)).text("name"))
         for item, where in table.items("groups")
@@ -492,6 +539,8 @@ def _plant(data: dict[str, Any], folder: Path) -> PlantConfig:
     _unique_names(machines, "machines")
     _unique_names(families, "families")
     _check_groups(known, machines, families)
+    if "stock_cover" in table.data:
+        families = _at_cover(families, table.whole("stock_cover", zero=True))
     return PlantConfig(
         name=table.text("name"),
         starting_cash=table.number("starting_cash"),

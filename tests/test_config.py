@@ -7,7 +7,7 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 
-from digital_factory.plant.config import ConfigError, load
+from digital_factory.plant.config import ConfigError, load, with_cover
 from digital_factory.plant.generate import Shape, generate
 
 CONFIGS = Path(__file__).resolve().parents[1] / "configs"
@@ -151,6 +151,28 @@ class TestConfigErrors(unittest.TestCase):
             path.write_text(f'extends = "small.toml"\ntrained_planner = "{wrong}"\n')
             with self.assertRaisesRegex(ConfigError, "'trained_planner' must be a"):
                 load(path)
+
+    def test_one_stock_cover_for_the_plant_is_the_same_from_a_file_and_in_memory(self):
+        path = self.folder / "cover.toml"
+        variant = 'extends = "small.toml"\nname = "small_cover12"\ntrained_planner = "small"\n'
+        path.write_text(f"{variant}stock_cover = 12\n")
+        small, config = load(self.folder / "small.toml"), load(path)
+
+        self.assertEqual(config, with_cover(small, 12))
+        self.assertEqual([f.stock_cover for f in config.families], [None, 12, None, 12])
+        self.assertEqual([f.stock_cover for f in small.families], [None, 6, None, 6])
+        for wrong in ("-1", "1.5", "true"):
+            path.write_text(f"{variant}stock_cover = {wrong}\n")
+            with self.assertRaisesRegex(ConfigError, "'stock_cover' must be"):
+                load(path)
+        to_order = tuple(f for f in small.families if f.kind == "order")
+        for plant, ticks, message in (
+            (config, 9, "'small_cover12' already has"),
+            (small, -1, "must be zero or more"),
+            (replace(small, families=to_order), 9, "the plant has none"),
+        ):
+            with self.assertRaisesRegex(ConfigError, message):
+                with_cover(plant, ticks)
 
 
 if __name__ == "__main__":

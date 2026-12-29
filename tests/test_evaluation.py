@@ -461,6 +461,32 @@ class CommandLineTest(unittest.TestCase):
                     "rl is left out: the plant 'bare' has no policy" in out, bool(left_out)
                 )
 
+    def test_planners_run_at_another_stock_cover_and_nothing_else_does(self):
+        with tempfile.TemporaryDirectory() as folder:
+            runs, covered = Path(folder) / "runs", Path(folder) / "covered.toml"
+            small = ROOT / "configs" / "small.toml"
+            covered.write_text(f'extends = "{small}"\nname = "small_cover12"\n')
+            args = ("--ticks", "1", "--runs-dir", str(runs))
+            for wrong, why in (
+                (("run", "--who", "agent", "--cover", "9"), "not for --who agent"),
+                (("run", "--who", "rl", "--cover", "-1"), "must be zero or more"),
+                (("run", "--who", "rl", "--cover", "1.5"), "invalid int value"),
+                (("run", "--who", "rl", "--cover", "9", "--config", str(covered)), "already has"),
+                (("shadow", "--cover", "9"), "unrecognized arguments"),
+            ):
+                error = io.StringIO()
+                with contextlib.redirect_stderr(error):
+                    self.assertEqual(self.command(*wrong, *args), (2, ""))
+                self.assertIn(why, error.getvalue())
+            self.assertFalse(runs.exists())
+
+            code, _ = self.command("run", "--who", "rl", "--cover", "9", *args)
+            self.assertEqual(code, 0)
+            (run,) = runs.iterdir()
+            self.assertEqual(run.name, "small_cover9__planner-rl__seed0__1ticks")
+            stored = json.loads((run / "result.json").read_text())
+            self.assertEqual(stored["config"], "small_cover9")
+
     def test_a_run_on_claude_without_paid_exits_with_2_and_does_nothing(self):
         with tempfile.TemporaryDirectory() as runs:
             for command in (("run", "--who", "agent"), ("shadow",)):

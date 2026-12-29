@@ -84,6 +84,7 @@ python -m digital_factory.evaluation shadow --config configs/small.toml --seeds 
 - `--config PATH`: the plant config (default `configs/small.toml`).
 - `--seeds` (not `chat`): such as `0-19` or `0-2,7` (default `0`).
 - `--ticks` (not `chat`): ticks per run (default 50).
+- `--cover N` (only `run`, and not with `--who agent`): run the plant with a stock cover of N ticks, a whole number from 0, for every family made to stock (default: the config's own covers). The runs are stored under the config name `<name>_cover<N>`, and the evaluation report leaves them out.
 - `--planner NAME` (only for a review): the planner whose schedule Claude reviews (default `family_batch`).
 - `--model`: the Claude model (default `claude-opus-5-5`). Only models whose price the budget guard knows can run: this one and `claude-haiku-5-5`.
 - `--paid`: allow runs on Claude.
@@ -129,6 +130,17 @@ This writes `configs/medium.toml`. The generator draws each family's cost, price
 You can also write or edit a config by hand. A mistake in it is reported with the name of the key.
 
 A config can start with `extends = "<file>"`, a path relative to it. It then takes every top-level key of that file, except those it sets itself, which replace them whole. Only one level is allowed. Give each config its own `name`, because the evaluation harness names a run's folder after it.
+
+A family made to stock has a `stock_cover`: how much of each product the planner keeps in stock, in ticks of expected demand. The optional top-level key `stock_cover`, a whole number from 0, sets it for all of them at once. This is the small plant with a cover of 12:
+
+```toml
+extends = "small.toml"
+name = "small_cover12"
+trained_planner = "small"  # the same machines and products, so the small plant's policy
+stock_cover = 12
+```
+
+`run --cover 12 --config configs/small.toml` runs the same plant without a file.
 
 ### Training a policy for your own plant
 

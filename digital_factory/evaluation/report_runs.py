@@ -6,7 +6,8 @@ seeds for the same number of ticks. A set needs the three planners the report is
 about: the RL planner and the two it is measured against (`COMPARED`). The
 other planners are in a set only on seeds that every planner ran, so that a few
 runs more don't split it. The runs on a config named `<plant>_no_stock` are
-among the plant's, since only the stock kept differs.
+among the plant's, since only the stock kept differs. Those on one named
+`<plant>_cover<N>`, the plant at another stock cover, are left out.
 
 `load_evidence` reads the `result.json` of every run folder. What can't be
 compared is left out, with the reason.
@@ -24,7 +25,7 @@ from typing import Any
 from digital_factory.agent.claude import DEFAULT_MODEL
 from digital_factory.evaluation.harness import DEFAULT_TICKS, RESULT_FILE, RUNS_DIR
 from digital_factory.evaluation.report_text import code, config_path, money, more, spans
-from digital_factory.plant.config import PlantConfig, load, names
+from digital_factory.plant.config import PlantConfig, has_cover_name, load, names
 from digital_factory.policies.policy_files import has_policy
 from digital_factory.policies.registry import PLANNER_NAMES, REVIEWED_PLANNER, RL_PLANNER
 
@@ -312,6 +313,7 @@ def _why_left_out(run: Run) -> str | None:
     result, review = run.result, run.result["model"] is not None and not run.chat
     default = (DEFAULT_MODEL, REVIEWED_PLANNER, DEFAULT_TICKS)
     reasons = {
+        "with one stock cover set for the whole plant": has_cover_name(run.config),
         "on a plant that isn't in `configs/`": not _config_file(run.config).is_file(),
         "on a plant whose policy isn't in the repository": not _trained(run.plant),
         "in shadow mode, where the planner alone runs the plant": result.get("driver"),

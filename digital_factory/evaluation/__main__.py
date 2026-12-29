@@ -2,7 +2,7 @@
 of the chat, the runs' tick records, the report on them, and the budget.
 
 run --config configs/small.toml --who planners|<planner> --seeds 0-19 --ticks 50
-    [--runs-dir runs]
+    [--cover N] [--runs-dir runs]
 run --who agent [--planner P] [--model M] --paid [--config ...] [--seeds ...] [--ticks ...]
 shadow [--planner P] [--model M] --paid [--config ...] [--seeds ...] [--ticks ...]
 chat [--config configs/small.toml] [--model M] --paid|--recheck [--runs-dir runs]
@@ -53,6 +53,7 @@ from digital_factory.plant.config import (
     load,
     names,
     plural,
+    with_cover,
 )
 from digital_factory.policies.policy_files import TRAINING_COMMAND
 from digital_factory.policies.registry import (
@@ -115,6 +116,13 @@ def _parser() -> argparse.ArgumentParser:
         f"one planner's name, or '{AGENT}' for Claude's review in closed-loop control (billed)",
     )
     _add_run_arguments(run)
+    run.add_argument(
+        "--cover",
+        type=int,
+        metavar="N",
+        help="run the planners with a stock cover of N ticks for every family made to stock, under "
+        f"the config name <name>_cover<N> (default: the config's own covers); not for '{AGENT}'",
+    )
     shadow = commands.add_parser(
         "shadow", help="run Claude's review in shadow mode, beside a planner (billed)"
     )
@@ -479,6 +487,17 @@ def show_budget(args: argparse.Namespace) -> int:
     return 0
 
 
+def _set_cover(args: argparse.Namespace) -> None:
+    """Put the plant at the stock cover of `run --cover`, or stop with a usage error, before
+    anything else, if it can't be."""
+    if args.who == AGENT:
+        _parser().error(f"--cover is for runs of the planners alone, not for --who {AGENT}")
+    try:
+        args.config = with_cover(args.config, args.cover)
+    except ConfigError as error:
+        _parser().error(f"--cover: {error}")
+
+
 def _check_run_args(args: argparse.Namespace) -> None:
     """Stop with a usage error, before any run, if the runs can't be done as asked."""
     if args.ticks < 1:
@@ -510,6 +529,8 @@ def _prepare_paid_runs() -> None:
 
 def main(argv: Sequence[str] | None = None) -> None:
     args = _parser().parse_args(argv)
+    if args.command == "run" and args.cover is not None:
+        _set_cover(args)
     if _calls_claude(args) and not args.paid:
         print(f"Refused: {PAID_REFUSAL}", file=sys.stderr)
         sys.exit(2)
