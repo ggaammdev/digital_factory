@@ -1,0 +1,12 @@
+# The small plant with more stock: every family made to stock has a stock cover of 18 ticks of
+# expected demand, where small.toml has 6. Nothing else differs.
+#
+# 18 is the best of the covers tried: 6, 9, 12, 15, 18 and 24. The RL planner ran the plant at
+# each for 200 ticks on 40 seeds that no result is reported on, and 18 made the highest mean
+# profit. Of 12, 15 and 18, whose profits are within 1% of each other, it also has the highest
+# fill rate.
+
+extends = "small.toml"  # relative to this file
+name = "small_cover18"  # its own name, so its evaluation runs get their own folders
+trained_planner = "small"  # the policy of small.toml: it is the same plant
+stock_cover = 18
