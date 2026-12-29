@@ -9,12 +9,13 @@ clock, and runs no planner.
 Every number, date, commit, seed and model in the report comes from those files
 or from the constants the code runs on, and so does every sentence that
 compares two deciders: it changes, or goes, when the runs no longer bear it
-out. The same files give the same bytes. Five things that no file holds are
+out. The same files give the same bytes. Six things that no file holds are
 noted in the code, each beside what it is about: the seeds on which Claude's
 instruction and the RL planner's design were tried (`ADVICE_TRIED_ON` and
 `DESIGN_TRIED_ON` here), what a person found by reading the chat's replies
-(`report_chat.py`), how each plant's stock cover was chosen, and what was left
-at the end of the short runs at it (both in `report_stock.py`).
+(`report_chat.py`), how each plant's stock cover was chosen, what was left at
+the end of the short runs at it, and that a cover which varies was tried (all
+three in `report_stock.py`).
 
 The sections are written in modules of their own: `report_measured.py` (what
 was measured, and how to do it again), `report_planners.py`,

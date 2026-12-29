@@ -336,6 +336,7 @@ class ReportTest(unittest.TestCase):
             "**The RL planner was trained at a stock cover of 6 ticks,**",
             "**The runs on Claude began at a stock cover of 6 ticks.**",
             "and unless a line says otherwise, the figures are at 6 ticks.",
+            "it didn't clearly earn more than the best fixed cover",
             "No stored run is left out.",
         )
         file_of = report_runs._config_file  # a config file for another cover doesn't make it chosen

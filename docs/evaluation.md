@@ -224,6 +224,8 @@ Over 50 ticks the RL planner clearly earned less at the chosen cover: 13.5% less
 - **What needs no training:** `hand_set` reached 62% to 95% of the RL planner's gain over `family_batch`, and had the higher fill rate in every set of runs.
 - **Its fill rate is closer to that of `family_batch`:** 0.7 to 3.4 points lower, and on the same orders at 6 ticks 11.1 to 15.8 points lower.
 
+**A cover that changes while the plant runs** was tried too: a simple rule set it for each product family by the work waiting and the margin. Over 200 ticks, on orders it wasn't tuned on, it didn't clearly earn more than the best fixed cover, so the cover stays fixed. Those runs aren't stored with the ones compared in this report.
+
 ## 7. How the RL planner was trained
 
 The RL planner is a reinforcement-learning planner, trained with PPO (Stable-Baselines3) in the emulated plant. Whenever a machine is free, a small network, the policy, picks its next job from a shortlist of 8. It decides no more than that: these are the best 8 by the score that `hand_set` uses, and new jobs are made and first placed as `family_batch` does it. The network learned to pick by trial and error, separately for each plant, before any of its runs in this report. **Its training is over when the planner runs:** the network stays as it is.

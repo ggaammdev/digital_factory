@@ -71,6 +71,10 @@ WITH_LEFTOVERS = {
     ("small", 6, 18, 50): (range(2000, 2100), 3.0),
     ("large", 6, 18, 50): (range(2000, 2020), -1.3),
 }
+# The plants on which a rule that varies the cover was tried against the best fixed one: 4 numbers
+# (a constant, order work waiting, stock work waiting, margin), tuned on other orders than those it
+# was measured on. Over 200 ticks its mean profit was within one standard error of the other's.
+VARIED_ON = {"small", "large"}
 LATE = 50  # % of orders on time: a planner with less has fallen behind
 
 MATERIALS = Measure("Materials bought", "materials_cost", money)
@@ -99,6 +103,7 @@ def stock_section(evidence: Evidence) -> list[str]:
         *(line for covers in evidence.covers for line in _on_plant(covers)),
         *_shorter_runs(evidence.covers),
         *_planners(evidence.covers),
+        *_varied(evidence.covers),
     ]
 
 
@@ -420,6 +425,19 @@ def _why_less(found: Sequence[tuple[Covers, Comparison]]) -> list[str]:
             f"materials, the chosen cover made {made}. So the leftovers explain the loss: {parts}."
         )
     return [text, ""]
+
+
+def _varied(covers: Iterable[Covers]) -> list[str]:
+    """That a cover which changes while the plant runs was tried, and brought nothing clear."""
+    if not {one.name for one in covers} <= VARIED_ON:
+        return []
+    return [
+        "**A cover that changes while the plant runs** was tried too: a simple rule set it for "
+        "each product family by the work waiting and the margin. Over 200 ticks, on orders it "
+        "wasn't tuned on, it didn't clearly earn more than the best fixed cover, so the cover "
+        "stays fixed. Those runs aren't stored with the ones compared in this report.",
+        "",
+    ]
 
 
 # The planners at the chosen cover ------------------------------------------------
